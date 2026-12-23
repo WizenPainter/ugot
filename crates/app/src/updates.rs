@@ -21,7 +21,12 @@ impl Version {
         let v = Self([p.next()??, p.next()??, p.next()??]);
         p.next().is_none().then_some(v)
     }
-    pub fn own() -> Self { Self::read(env!("CARGO_PKG_VERSION")).unwrap_or(Self([0; 3])) }
+    pub fn own() -> Self {
+        // So that a test can go from a pretended old version to one that is out.
+        #[cfg(feature = "driver")]
+        if let Some(v) = std::env::var("UGOT_TEST_OWN").ok().and_then(|v| Self::read(&v)) { return v }
+        Self::read(env!("CARGO_PKG_VERSION")).unwrap_or(Self([0; 3]))
+    }
 }
 impl std::fmt::Display for Version { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}.{}.{}", self.0[0], self.0[1], self.0[2]) } }
 
