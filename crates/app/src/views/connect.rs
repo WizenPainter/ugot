@@ -569,7 +569,7 @@ impl Connect {
             .child(self.heading("Connect Outlook", Some("Outlook.com, Hotmail, Live and Microsoft 365. Microsoft asks for your password on its own page, and Ugot never sees it.".into()), cx))
             .child(self.row("Address", &self.f.email, cx))
             .child(Button::new("microsoft").primary().w_full().label("Sign in with Microsoft").on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Microsoft, cx))))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Your browser opens. Microsoft’s page calls the app “inlark”, whose public registration Ugot uses. Allow it, and you come back here."))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Your browser opens. Allow Ugot on Microsoft’s page, and you come back here."))
             .child(v_flex().gap_2().text_xs().text_color(cx.theme().muted_foreground)
                 .child(div().child("Signed in, but the mailbox stays closed? Outlook.com keeps IMAP off until you turn on “Let devices and apps use IMAP”."))
                 .child(h_flex().child(Button::new("ms-imap").small().outline().label("Open Outlook settings").on_click(|_, _, cx| cx.open_url("https://outlook.live.com/mail/0/options/mail/forwarding")))))

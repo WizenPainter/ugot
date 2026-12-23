@@ -17,9 +17,9 @@ use url::Url;
 
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 const GMAIL_SCOPE: &str = "https://mail.google.com/";
-/// The public registration of inlark (github.com/inlark/inlark), an open source mail app, used at the owner's wish so that
-/// nobody needs an Azure account. Microsoft's page therefore says "inlark". A registration of our own only changes this line.
-pub const MICROSOFT_CLIENT: &str = "75e89ace-e7ac-4516-9e1c-daf835270869";
+/// Ugot's own registration with Microsoft. It is public by design: sign-in is protected by PKCE, not by a secret.
+/// Its return address is `http://localhost`, for any organization and personal accounts. A fork should register its own.
+pub const MICROSOFT_CLIENT: &str = "a77effaa-80c7-4ff6-b368-a046ba3bc5a9";
 // A Microsoft token works for one service, so every request names the one it is for.
 const MAIL_SCOPES: &str = "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
@@ -119,9 +119,9 @@ impl Tokens {
         let io = |e: std::io::Error| Error::Network(format!("could not wait for the browser: {e}"));
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(io)?;
         listener.set_nonblocking(true).map_err(io)?;
-        // Both providers ignore the port for a loopback address but compare the rest, so this is exactly what is registered.
-        let path = if provider == Provider::Microsoft { "/" } else { "" };
-        let redirect = format!("http://127.0.0.1:{}{path}", listener.local_addr().map_err(io)?.port());
+        // Both providers ignore the port but compare the rest. Microsoft has "http://localhost" and refuses the number; Google wants the number.
+        let port = listener.local_addr().map_err(io)?.port();
+        let redirect = if provider == Provider::Microsoft { format!("http://localhost:{port}/") } else { format!("http://127.0.0.1:{port}") };
         let (state, verifier) = (random()?, random()?);
         let mut url = Url::parse(&self.services.of(provider).auth_url).map_err(|e| Error::Invalid(e.to_string()))?;
         {

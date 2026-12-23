@@ -50,7 +50,7 @@ A firewall such as LuLu asks about each new build.
 Accounts with a password only need the address and password, or an app password where the provider wants one.
 
 - **Google**: an app password. Sign-in in the browser is optional and needs a registration: Google Cloud console, enable the Gmail API, create an OAuth client of type "Desktop app". While the project's publishing status is "Testing", Google ends each sign-in after 7 days.
-- **Microsoft**: "Sign in with Microsoft", nothing to register. Ugot uses the public registration of inlark (`MICROSOFT_CLIENT` in `crates/mail/src/oauth.rs`), so Microsoft's page shows that name. Mailboxes without SMTP send through Microsoft Graph.
+- **Microsoft**: "Sign in with Microsoft", nothing to register. A fork should use a registration of its own (`MICROSOFT_CLIENT` in `crates/mail/src/oauth.rs`). Some work accounts need their administrator to allow Ugot first. Mailboxes without SMTP send through Microsoft Graph.
 
 ### Names and groups
 

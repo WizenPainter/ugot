@@ -713,7 +713,7 @@ fn a_sign_in_can_fail_be_cancelled_and_be_dropped() {
     let s = oauth();
     let flow = s.engine.begin_oauth(Provider::Microsoft, None).unwrap();
     let back = param(&flow.url, "redirect_uri");
-    assert!(back.starts_with("http://127.0.0.1:") && back.ends_with('/'));
+    assert!(back.starts_with("http://localhost:") && back.ends_with('/'));
     assert!(param(&flow.url, "scope").contains("https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"));
     visit(&flow.url, &format!("state={}&error=access_denied", param(&flow.url, "state")));
     assert!(block_on(flow.finish()).unwrap_err().to_string().contains("cancelled"));

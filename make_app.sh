@@ -3,7 +3,8 @@
 # one, because the Keychain ties saved passwords to the signature.
 set -e
 cd "$(dirname "$0")"
-./check.sh build --release
+# Paths in the program name the source, not the home folder of whoever built it.
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=ugot --remap-path-prefix=$HOME=home" ./check.sh build --release
 V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/'); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 APP="$T/Ugot.app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/app/release/ugot "$APP/Contents/MacOS/ugot"
