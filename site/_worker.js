@@ -1,0 +1,41 @@
+// The waitlist for Ugot Cloud. Everything else on the site is a plain file.
+// Kept per person: the address, the price they picked if any, and the time (D1 table `people`).
+// `tries` slows floods down: a hash of the sender's network address, removed by the first sign-up after an hour.
+const PRICES = ['', '0', '5', '10', '20'];
+const EMAIL = /^[^\s@<>",;:\\()[\]]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+
+async function join(request, env) {
+  const here = new URL(request.url), wantsJson = (request.headers.get('accept') || '').includes('application/json');
+  const answer = (status, say) => wantsJson
+    ? Response.json({ ok: status === 200, say }, { status, headers: { 'cache-control': 'no-store' } })
+    : new Response(`<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ugot Cloud waitlist</title><body style="font:20px/1.5 system-ui;max-width:32em;margin:20vh auto;padding:0 20px"><p>${say}</p><p><a href="/">Back to Ugot</a></p>`,
+      { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'x-content-type-options': 'nosniff' } });
+  if (request.method !== 'POST') return answer(405, 'Please use the form on the Ugot page.');
+  if (request.headers.get('origin') !== here.origin) return answer(403, 'Please use the form on the Ugot page.');
+  if (Number(request.headers.get('content-length') || 1e9) > 4096) return answer(413, 'That is too long.');
+  let form;
+  try { form = await request.formData(); } catch { return answer(400, 'That did not arrive in one piece. Please try again.'); }
+  const text = name => { const v = form.get(name); return typeof v === 'string' ? v.trim() : ''; };
+  const email = text('email').toLowerCase(), price = text('price');
+  const done = () => answer(200, 'You are on the list. We will write once, when Ugot Cloud opens.');
+  if (text('company')) return done();                       // a field people cannot see: only programs fill it in
+  if (email.length > 254 || !EMAIL.test(email) || !PRICES.includes(price)) return answer(400, 'That does not look like an email address.');
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ugot ' + request.headers.get('cf-connecting-ip')));
+    const who = [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+    const [, , seen] = await env.WAITLIST.batch([
+      env.WAITLIST.prepare('DELETE FROM tries WHERE at < ?').bind(now - 3600),
+      env.WAITLIST.prepare('INSERT INTO tries(who, at) VALUES(?, ?)').bind(who, now),
+      env.WAITLIST.prepare('SELECT count(*) AS n FROM tries WHERE who = ?').bind(who),
+    ]);
+    if (seen.results[0].n > 10) return answer(429, 'Too many tries. Please come back in an hour.');
+    // Signing up again changes nothing except a price picked this time, and never tells that the address was known.
+    await env.WAITLIST.prepare("INSERT INTO people(email, price) VALUES(?1, ?2) ON CONFLICT(email) DO UPDATE SET price = ?2 WHERE ?2 <> ''").bind(email, price).run();
+    return done();
+  } catch (e) { console.error(e); return answer(503, 'The list is not reachable right now. Please try again later.'); }
+}
+
+export default {
+  fetch: (request, env) => new URL(request.url).pathname === '/api/waitlist' ? join(request, env) : env.ASSETS.fetch(request),
+};

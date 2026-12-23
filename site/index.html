@@ -28,6 +28,11 @@ a{color:inherit;text-underline-offset:4px;text-decoration-thickness:1.5px}
 h1,h2{font-weight:800;letter-spacing:-.045em;line-height:1;text-wrap:balance}
 h1{font-size:clamp(50px,9.6vw,124px);line-height:.94}
 h1 svg{height:.875em;margin:0 -.06em 0 0;vertical-align:baseline}
+h1 span{display:inline-block}.mail{color:var(--red)}
+@media(prefers-reduced-motion:no-preference){
+h1 svg{animation:in .5s .1s cubic-bezier(.2,.9,.3,1) both}.got{animation:in .5s .4s cubic-bezier(.2,.9,.3,1) both}.mail{animation:in .5s .75s cubic-bezier(.2,.9,.3,1) both}
+.flag{transform-origin:60px 37px;animation:flag .45s 1.15s cubic-bezier(.3,1.7,.5,1) both}}
+@keyframes in{from{opacity:0;transform:translateY(.22em)}}@keyframes flag{from{transform:rotate(90deg)}}
 h2{font-size:clamp(36px,5.2vw,64px)}
 h3{font-size:21px;line-height:1.25;letter-spacing:-.015em}
 p{text-wrap:pretty}
@@ -67,6 +72,18 @@ kbd{font:700 .84em Grotesk,sans-serif;background:#fff;border-radius:6px;padding:
 .plan strong{font-size:clamp(32px,3.6vw,44px);line-height:1;letter-spacing:-.04em}
 .plan pre{width:100%;background:var(--ink);color:#fff;border-radius:14px;padding:16px 18px;overflow-x:auto;font:14px/1.7 ui-monospace,"SF Mono",Menlo,monospace}
 .plan .btn{margin-top:auto}
+.cloud{background:var(--yellow)}
+form{width:100%;display:grid;gap:14px;margin-top:auto}
+form label,legend{font-weight:700;font-size:16px}
+fieldset{border:0;padding:0}legend{padding:0 0 8px}
+.mailto{display:flex;flex-wrap:wrap;gap:10px;margin-top:-6px}
+input[type=email]{flex:1 1 220px;min-height:54px;padding:0 18px;border:2px solid var(--ink);border-radius:14px;background:#fff;color:var(--ink);font:500 18px Grotesk,sans-serif}input::placeholder{color:#75695f}
+form .btn{border:0;font:700 18px Grotesk,sans-serif;cursor:pointer;margin:0}form .btn:disabled{opacity:.6}
+.pick{display:flex;flex-wrap:wrap;gap:8px}.pick label{position:relative;font-weight:600}.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
+.pick span{display:flex;align-items:center;min-height:44px;padding:0 16px;border:2px solid var(--ink);border-radius:12px}.pick input:checked+span{background:var(--ink);color:#fff}.pick input:focus-visible+span{outline:3px solid var(--red);outline-offset:3px}
+form small{font-size:15px;line-height:1.45}.trap{position:absolute;left:-9999px}
+[role=status]{font-weight:700}[role=status]:empty{display:none}[role=status].yes{font-size:21px;line-height:1.3;outline:0}
+form.done>:not([role=status]){display:none}
 .ask{padding-top:0}.ask .in{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:32px 80px}
 details{border-bottom:1.5px solid var(--line)}
 summary{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:20px 0;font-weight:700;font-size:20px;letter-spacing:-.01em;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
@@ -81,10 +98,10 @@ footer nav{height:auto;flex-wrap:wrap;color:#cfc6be}footer nav span{margin-right
 </style>
 </head>
 <body>
-<header><nav class="in" aria-label="Main"><a class="word" href="/" aria-label="Ugot"><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg>got</a><a class="x" href="#features">Features</a><a class="x" href="#plans">Plans</a><a class="x" href="#questions">Questions</a><a class="btn" href="https://github.com/WizenPainter/ugot">GitHub</a></nav></header>
+<header><nav class="in" aria-label="Main"><a class="word" href="/" aria-label="Ugot"><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg>got</a><a class="x" href="#features">Features</a><a class="x" href="#plans">Plans</a><a class="x" href="#cloud">Waitlist</a><a class="x" href="#questions">Questions</a><a class="btn" href="https://github.com/WizenPainter/ugot">GitHub</a></nav></header>
 <main>
 <div class="hero in">
-<h1 aria-label="U got mail. Get it done."><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg> got mail.<br>Get it done.</h1>
+<h1 aria-label="U got mail. Get it done."><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path class="flag" fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg> <span class="got">got</span> <span class="mail">mail.</span><br>Get it done.</h1>
 <p>Gmail, Outlook, Hotmail and your own domains in one native Mac app. Every action is a key away, and your mail stays on your Mac.</p>
 <div class="go"><a class="btn" href="https://github.com/WizenPainter/ugot">Get the source</a><a href="#plans">When can I download it?</a></div>
 <figure class="film"><video src="/hero.mp4" poster="/hero.webp" width="1600" height="1130" muted loop playsinline controls preload="auto" aria-label="Ugot in use: two conversations are archived, one is snoozed until Friday at nine, one is starred, and the theme is changed, all from the keyboard"></video></figure>
@@ -111,7 +128,15 @@ footer nav{height:auto;flex-wrap:wrap;color:#cfc6be}footer nav span{margin-right
 <section id="plans"><div class="in"><h2>Free on your Mac</h2><div class="plans">
 <div class="plan"><h3>Ugot for Mac</h3><strong>Free, open source</strong><p>The whole app, with as many accounts as you like. The ready-made download is not out yet. With Rust and Xcode, you can build it today on macOS 13 or later.</p><pre tabindex="0">git clone https://github.com/WizenPainter/ugot
 cd ugot &amp;&amp; ./make_app.sh</pre><a class="btn" href="https://github.com/WizenPainter/ugot">Open on GitHub</a></div>
-<div class="plan"><h3>Ugot Cloud</h3><strong>Planned, paid</strong><p>A hosted version for what a sleeping Mac cannot do: send later while it is closed, remind you anywhere, and keep several devices the same.</p><p>It is not available yet, and the app does not need it. To hear about releases, choose Watch, then Custom, then Releases, on GitHub.</p></div>
+<div class="plan cloud" id="cloud"><h3>Ugot Cloud</h3><strong>Want it? Tell us</strong><p>A paid, hosted version for what a sleeping Mac cannot do: send later while it is closed, remind you anywhere, and keep several devices the same. We build it if enough people want it.</p>
+<form id="waitlist" action="/api/waitlist" method="post">
+<label for="email">Your email address</label>
+<div class="mailto"><input id="email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@example.com"><button class="btn">Join the waitlist</button></div>
+<fieldset><legend>What would you pay a month? (optional)</legend><div class="pick"><label><input type="radio" name="price" value="0"><span>Nothing</span></label><label><input type="radio" name="price" value="5"><span>$5</span></label><label><input type="radio" name="price" value="10"><span>$10</span></label><label><input type="radio" name="price" value="20"><span>$20 or more</span></label></div></fieldset>
+<div class="trap" aria-hidden="true"><label>Company<input name="company" tabindex="-1" autocomplete="off"></label></div>
+<small>We keep your address and your answer, write once when it opens, and share them with nobody.</small>
+<p role="status"></p>
+</form></div>
 </div></div></section>
 <section class="ask" id="questions"><div class="in"><h2>Questions</h2><div>
 <details><summary>Which accounts work?</summary><p>Gmail and Google Workspace, Outlook, Hotmail and Microsoft 365, and any provider that offers IMAP and SMTP, including your own domain.</p></details>
@@ -123,5 +148,5 @@ cd ugot &amp;&amp; ./make_app.sh</pre><a class="btn" href="https://github.com/Wi
 </div></div></section>
 </main>
 <footer><div class="in"><div class="word" aria-hidden="true"><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg>got</div><nav aria-label="More"><span>The mail in the films is made up.</span><a href="https://github.com/WizenPainter/ugot">Source</a><a href="https://github.com/WizenPainter/ugot/issues">Report a problem</a><a href="https://github.com/WizenPainter/ugot/blob/main/SECURITY.md">Security</a></nav></div></footer>
-<script src="/films.js"></script>
+<script src="/films.js"></script><script src="/waitlist.js"></script>
 </body></html>
