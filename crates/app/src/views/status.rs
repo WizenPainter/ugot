@@ -232,10 +232,23 @@ impl Ugot {
         (o.status == SendStatus::Failed && self.status.known.of(id).sending.state == State::SignIn).then(|| self.accounts.iter().find(|a| a.id == id).cloned()).flatten()
     }
 
+    /// What is chosen under Accounts, and nothing else.
+    pub fn sync_scope(&mut self, s: &crate::app::Scope, cx: &mut Context<Self>) {
+        let Some(ids) = self.ids(s) else { return self.try_everything(cx) };
+        let name = match (s, ids.as_slice()) {
+            (_, []) => return self.say("No accounts in this group", None, false, cx),
+            (crate::app::Scope::Account(id), _) => self.accounts.iter().find(|a| a.id == *id).map(|a| a.title().to_string()),
+            (crate::app::Scope::Group(id), _) => self.group(*id).map(|g| g.name.clone()),
+            _ => None,
+        };
+        for id in ids { self.check_now(Some(id), cx) }
+        self.say(format!("Syncing {}", name.unwrap_or_default()), None, false, cx)
+    }
+
     pub fn try_everything(&mut self, cx: &mut Context<Self>) {
         let trouble = self.status.known.lines(&self.accounts, now_ms()).first().is_some_and(|l| l.0 >= Level::Trouble);
         if let Some(e) = &self.services.engine { e.sync_now() }
-        self.say(if trouble { "Trying all servers now" } else { "Checking for new mail" }, None, false, cx)
+        self.say(if trouble { "Trying all servers now" } else { "Syncing all accounts" }, None, false, cx)
     }
 }
 
@@ -265,6 +278,14 @@ mod tests {
             assert!(this.alert_clicked("status:Hotmail", window, cx) && this.status.open);
             assert!(!this.alert_clicked("thread:1", window, cx));
             this.check_now(None, cx);
+            assert_eq!(line(this), "Up to date, just now");
+            // One account syncs alone: another one's trouble stays.
+            crate::demo::trouble(&store, "outage").unwrap();
+            this.reload(cx);
+            this.sync_scope(&crate::app::Scope::Account(studio), cx);
+            assert!(line(this).starts_with("Hotmail is not answering"), "{}", line(this));
+            let hotmail = this.accounts.iter().find(|a| a.title() == "Hotmail").unwrap().id;
+            this.sync_scope(&crate::app::Scope::Account(hotmail), cx);
             assert_eq!(line(this), "Up to date, just now");
             crate::demo::trouble(&store, "sending").unwrap();
             this.reload(cx);

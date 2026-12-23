@@ -84,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::Source, "Show original message", &["cmd-alt-u"], "source headers raw"),
     c(Cmd::SaveMail, "Save original as .eml…", &[], "export source file"),
     c(Cmd::Palette, "Command palette", &["cmd-k", "cmd-shift-p"], "actions everything do anything"),
-    c(Cmd::Refresh, "Check for new mail", &["cmd-shift-n"], "sync refresh fetch"),
+    c(Cmd::Refresh, "Sync now", &["shift-r", "cmd-shift-n"], "check for new mail refresh fetch reload update get"),
     c(Cmd::Next, "Next conversation", &["j", "down"], ""),
     c(Cmd::Previous, "Previous conversation", &["k", "up"], ""),
     c(Cmd::NextUnread, "Next unread conversation", &["n"], "jump"),

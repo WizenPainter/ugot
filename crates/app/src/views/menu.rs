@@ -100,7 +100,7 @@ pub(super) fn place(p: Place, me: &Me) -> impl Fn(PopupMenu, &mut Window, &mut C
     move |menu, _, _| {
         // Its keys are "G then I"; the menu could only show the G.
         let menu = menu.item(item(&me, "Open", None, move |this, window, cx| this.go(p, this.scope.clone(), window, cx)))
-            .item(item(&me, "Check for new mail", Some(Cmd::Refresh), |this, window, cx| this.run(Cmd::Refresh, window, cx)));
+            .item(item(&me, "Sync now", Some(Cmd::Refresh), |this, window, cx| this.run(Cmd::Refresh, window, cx)));
         let menu = match p { Place::Mail(v) => menu.separator().item(item(&me, "Mark all as read", None, move |this, window, cx| this.read_all(v, &this.scope.clone(), window, cx))), _ => menu };
         match p { Place::Mail(v @ (View::Trash | View::Spam)) => menu.item(item(&me, if v == View::Spam { "Empty Spam…" } else { "Empty Trash…" }, None, move |this, window, cx| this.erase(v, None, window, cx)).danger()), _ => menu }
     }
@@ -133,9 +133,10 @@ pub(super) fn scope(s: Scope, nth: u8, me: &Me) -> impl Fn(PopupMenu, &mut Windo
     let me = me.clone();
     move |menu, window, cx| {
         let account = me.upgrade().and_then(|t| if let Scope::Account(id) = s { t.read(cx).accounts.iter().find(|a| a.id == id).cloned() } else { None });
-        let (go, read) = (s.clone(), s.clone());
+        let (go, read, sync) = (s.clone(), s.clone(), s.clone());
         let menu = menu.item(item(&me, "Open", Some(Cmd::Scope(nth)), move |this, window, cx| this.go(this.place, go.clone(), window, cx)))
-            .item(item(&me, "Check for new mail", Some(Cmd::Refresh), |this, window, cx| this.run(Cmd::Refresh, window, cx)))
+            // The key syncs everything, so only that line shows it.
+            .item(item(&me, "Sync now", (s == Scope::All).then_some(Cmd::Refresh), move |this, _, cx| this.sync_scope(&sync, cx)))
             .item(item(&me, "Mark inbox as read", None, move |this, window, cx| this.read_all(View::Inbox, &read, window, cx)))
             .separator();
         let menu = match s {

@@ -37,7 +37,7 @@ impl Ugot {
             .child(h_flex().h(px(52.)).flex_none().px_3().gap_1()
                 .child(div().flex_1().child(Input::new(&self.search).small().cleanable(true).prefix(Icon::new(IconName::Search).small()).aria_label("Search mail")))
                 .when(matches!(self.place, Place::Mail(_) | Place::Folder(_)) || !self.query.is_empty(), |d| d.child(self.unread_toggle(cx)))
-                .child(tool("refresh", IconName::RefreshCw, "Check for new mail", Cmd::Refresh, cx)))
+                .child(tool("refresh", IconName::RefreshCw, "Sync now", Cmd::Refresh, cx)))
             .child(v_flex().flex_1().min_h_0().key_context("Mail").track_focus(&self.focus)
                 .when(marked > 0, |d| d.child(self.marked_bar(marked, cx)))
                 .children(self.empty_bar(cx))
