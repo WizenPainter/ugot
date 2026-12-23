@@ -17,6 +17,8 @@ permissions:
 
 jobs:
   release:
+    # Until the secrets are here, releases are made on a Mac: set the repository variable RELEASE_HERE to true to use this.
+    if: vars.RELEASE_HERE == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +28,7 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$V" ] || { echo "::error::$GITHUB_REF_NAME is not v$V"; exit 1; }
           echo "V=$V" >> "$GITHUB_ENV"
       - name: Rust
-        run: rustup toolchain install 1.100.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-apple-darwin
       - name: Certificate
         env:
           P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -48,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$APPLE_APP_PASSWORD" ] || { echo "::error::The secrets for notarization are missing"; exit 1; }
-          ./make_app.sh && ./make_dmg.sh
+          UGOT_UNIVERSAL=1 ./make_app.sh && ./make_dmg.sh
           cp "Ugot-$V.dmg" Ugot.dmg   # the name the website links to
       - uses: actions/attest-build-provenance@v2
         with:

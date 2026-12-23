@@ -23,7 +23,7 @@ Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard.
 - **Private.** An encrypted mailbox on your Mac, no account with us, no tracking of who reads your mail.
 - **AI if you want it.** Your own key or a model on your Mac. It can write drafts, never send.
 
-Early days: there is no download yet, so build it as below. macOS 13 or later.
+**[Download for Mac](https://github.com/WizenPainter/ugot/releases/latest/download/Ugot.dmg)** (macOS 13 or later, Apple silicon and Intel, notarized by Apple), or build it as below. Early days: there is no automatic update yet, so look at the releases now and then.
 
 ## What is where
 

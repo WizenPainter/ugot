@@ -4,10 +4,14 @@
 set -e
 cd "$(dirname "$0")"
 # Paths in the program name the source, not the home folder of whoever built it.
-RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=ugot --remap-path-prefix=$HOME=home" ./check.sh build --release
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=ugot --remap-path-prefix=$HOME=home"
+./check.sh build --release
+# For downloads, also for Intel: rustup target add x86_64-apple-darwin --toolchain 1.100.1
+[ -z "${UGOT_UNIVERSAL:-}" ] || ./check.sh build --release --target x86_64-apple-darwin
 V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/'); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 APP="$T/Ugot.app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/app/release/ugot "$APP/Contents/MacOS/ugot"
+if [ -n "${UGOT_UNIVERSAL:-}" ]; then lipo -create target/app/release/ugot target/app/x86_64-apple-darwin/release/ugot -output "$APP/Contents/MacOS/ugot"
+else cp target/app/release/ugot "$APP/Contents/MacOS/ugot"; fi
 mkdir "$T/Ugot.iconset"   # icon.png is icon.svg at 1024 pixels
 for n in 16 32 128 256 512; do sips -z $n $n packaging/icon.png --out "$T/Ugot.iconset/icon_${n}x$n.png" >/dev/null; sips -z $((n*2)) $((n*2)) packaging/icon.png --out "$T/Ugot.iconset/icon_${n}x$n@2x.png" >/dev/null; done
 iconutil -c icns "$T/Ugot.iconset" -o "$APP/Contents/Resources/Ugot.icns"
