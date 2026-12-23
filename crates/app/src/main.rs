@@ -97,7 +97,7 @@ fn main() {
         #[cfg(feature = "driver")]
         real::start();
         cx.on_system_notification_response(move |r, _| { let _ = outside.unbounded_send(views::daily::Outside::Notice(r.tag.to_string(), r.action_id.map(|a| a.to_string()))); });
-        cx.set_app_identity("co.ugotmail.app", "Ugot");
+        cx.set_app_identity("co.ugotmai.app", "Ugot");
         theme::start(store.clone(), cx);
         scripts::start(if demo || test { None } else { Some(data_dir()) }, cx);
         let theirs = cx.key_bindings().borrow().bindings().len();
