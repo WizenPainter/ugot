@@ -22,7 +22,7 @@ jobs:
     # release.sh makes a tag too, so tags count only once the secrets are here and the script has set this variable.
     if: github.event_name == 'workflow_dispatch' || vars.RELEASE_HERE == 'true'
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: write
       id-token: write
@@ -49,7 +49,8 @@ jobs:
       - name: Rust
         run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-apple-darwin
       - name: What was built before
-        uses: actions/cache@v4
+        id: before
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -73,6 +74,17 @@ jobs:
           security list-keychains -d user -s "$K" $(security list-keychains -d user | tr -d '"')
       - name: Build
         run: UGOT_UNIVERSAL=1 ./make_app.sh
+      # Kept right away, so a problem with a later step does not cost the whole build again.
+      - name: Keep what was built
+        if: steps.before.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/app
+          key: ${{ steps.before.outputs.cache-primary-key }}
       - name: Disk image
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}

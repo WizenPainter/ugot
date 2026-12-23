@@ -19,7 +19,22 @@ for n in 1 2 3 4 5; do
   sleep $((n * 5))
 done
 [ -z "$ID" ] || codesign --timestamp --sign "$ID" "$DMG"
-if [ -n "${UGOT_NOTARY_PROFILE:-}" ]; then xcrun notarytool submit "$DMG" --keychain-profile "$UGOT_NOTARY_PROFILE" --wait; xcrun stapler staple "$DMG"
-elif [ -n "${APPLE_APP_PASSWORD:-}" ]; then xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait; xcrun stapler staple "$DMG"
+WHO=()
+if [ -n "${UGOT_NOTARY_PROFILE:-}" ]; then WHO=(--keychain-profile "$UGOT_NOTARY_PROFILE")
+elif [ -n "${APPLE_APP_PASSWORD:-}" ]; then WHO=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID"); fi
+# notarytool can hang for good before it has sent anything, so every step has a limit in seconds.
+limit() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"; }
+if [ ${#WHO[@]} -gt 0 ]; then
+  SENT=""; FAST=()
+  for n in 1 2 3; do
+    echo "Sending to Apple, try $n, $(date -u +%H:%M:%S) UTC"
+    limit 600 xcrun notarytool submit "$DMG" "${WHO[@]}" ${FAST[@]+"${FAST[@]}"} 2>&1 | tee "$T.log" && { SENT=$(awk '/^ *id: /{print $2; exit}' "$T.log"); [ -z "$SENT" ] || break; }
+    FAST=(--no-s3-acceleration); sleep 10
+  done
+  rm -f "$T.log"
+  [ -n "$SENT" ] || { echo "The disk image could not be sent to Apple"; exit 1; }
+  echo "Sent, $(date -u +%H:%M:%S) UTC. Waiting for Apple's answer on $SENT"
+  limit 2400 xcrun notarytool wait "$SENT" "${WHO[@]}" || { echo "No approval from Apple for $SENT"; limit 120 xcrun notarytool log "$SENT" "${WHO[@]}" || true; exit 1; }
+  xcrun stapler staple "$DMG"
 else echo "Not notarized: macOS will warn when it is opened"; fi
 echo "Built $DMG"
