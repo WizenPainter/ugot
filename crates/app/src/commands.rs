@@ -115,6 +115,7 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::Ask, "Ask your mail", &["cmd-j"], "ai question chat assistant"),
     c(Cmd::Settings, "Settings", &["cmd-,"], "preferences accounts ai mcp signature"),
     c(Cmd::Status, "Sync status", &[], "outage offline online connection server health problem outbox"),
+    #[cfg(not(feature = "store"))]
     c(Cmd::Update, "Check for updates", &[], "new version upgrade release install"),
     c(Cmd::Shortcuts, "Keyboard shortcuts", &["?"], "keys help cheat sheet hotkeys"),
     c(Cmd::Timings, "Show timings", &[], "speed performance slow milliseconds latency"),

@@ -133,7 +133,7 @@ impl Ugot {
         let forced = std::env::var_os("UGOT_TEST_UPDATE").is_some();
         #[cfg(not(feature = "driver"))]
         let forced = false;
-        if !forced && (self.services.demo || bundle().is_none()) { return }
+        if crate::STORE || !forced && (self.services.demo || bundle().is_none()) { return }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(if forced { 1 } else { 15 })).await;
             loop {
@@ -152,7 +152,7 @@ impl Ugot {
 
     /// The user asked.
     pub fn ask_for_update(&mut self, cx: &mut Context<Self>) {
-        if let Some(Update::Working(_)) = self.update { return }
+        if crate::STORE || matches!(self.update, Some(Update::Working(_))) { return }
         cx.spawn(async move |this, cx| {
             let r = cx.background_spawn(async { newest() }).await;
             let _ = this.update(cx, |this, cx| match r {
@@ -164,6 +164,7 @@ impl Ugot {
     }
 
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        if crate::STORE { return }
         let Some(Update::Ready(v)) = self.update else { return };
         let app = match place() { Ok(a) => a, Err(e) => return self.say(e, None, true, cx) };
         self.update = Some(Update::Working(v));

@@ -10,6 +10,8 @@ license.workspace = true
 driver = ["gpui-kit/driver"]
 # `ugot --bench FILE` measures the time from key to frame. See tests/bench.sh.
 bench = []
+# For the Mac App Store, see make_store.sh: no updater, no scripts, nothing that changes other apps.
+store = []
 
 [dependencies]
 ugot-core.workspace = true

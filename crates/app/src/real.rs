@@ -30,6 +30,13 @@ fn web(v: &NSView) -> Option<Retained<WKWebView>> {
 
 fn one(line: &str, mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
+    // Quick Look opens only for the window in front. A test asks for it, because it takes the focus from the user.
+    if line == "front" {
+        #[allow(deprecated)] // The newer call only asks, and is ignored for an app nobody clicked.
+        app.activateIgnoringOtherApps(true);
+        for w in app.windows().iter().filter(|w| w.contentView().is_some_and(|v| v.class().name() == c"GPUIView")) { w.makeKeyAndOrderFront(None) }
+        return;
+    }
     let Some(w) = app.windows().iter().find(|w| w.isVisible() && w.contentView().is_some_and(|v| web(&v).is_some())) else { return eprintln!("real: no window") };
     let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
     match what {

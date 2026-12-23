@@ -48,11 +48,16 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> { gpui_kit::assets::Assets.list(path) }
 }
 
+/// The version for the Mac App Store, which runs in Apple's sandbox.
+pub const STORE: bool = cfg!(feature = "store");
+
 fn support() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support") }
 
 /// The folder and the Keychain service. The app was called Courier once: a mailbox from then stays
 /// where it is, because its files may be open and its key is kept under the same name.
-fn name() -> &'static str { name_in(&support()) }
+/// The version from the App Store keeps its mail in its sandbox, but the Keychain is the same one. Under a name of its
+/// own it can never replace the keys and passwords of a Ugot from the website.
+fn name() -> &'static str { if STORE { "Ugot App Store" } else { name_in(&support()) } }
 fn name_in(support: &std::path::Path) -> &'static str {
     let has = |n: &str| support.join(n).join("mail.db").exists();
     if has("Courier") && !has("Ugot") { "Courier" } else { "Ugot" }
@@ -177,7 +182,7 @@ fn menus(cx: &mut App) {
     use commands::{Cmd, Do};
     let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| c.label), Do(cmd));
     cx.set_menus([
-        Menu::new("Ugot").items([item(Cmd::Settings), item(Cmd::Update), MenuItem::separator(), MenuItem::action("Hide Ugot", commands::Hide), MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
+        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), MenuItem::action("Hide Ugot", commands::Hide), MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
         Menu::new("File").items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action("Close Window", commands::CloseWindow)]),
         Menu::new("Edit").items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action("Cut", input::Cut, OsAction::Cut), MenuItem::os_action("Copy", input::Copy, OsAction::Copy), MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),

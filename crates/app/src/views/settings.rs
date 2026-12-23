@@ -166,6 +166,7 @@ impl Settings {
     // ----------------------------------------------------------- AI apps
 
     fn connect_app(&mut self, app: AiApp, cx: &mut Context<Self>) {
+        if crate::STORE { return }
         let Ok(exe) = std::env::current_exe() else { return self.fail("Could not find out where Ugot is", cx) };
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         (self.connecting, self.note) = (Some(app), None);
@@ -340,7 +341,9 @@ impl Settings {
                             div().id(("model", i)).px_2().py_1().rounded_sm().cursor_pointer().hover(|s| s.bg(c.accent)).child(m.clone())
                                 .on_click(move |_, window, cx| model.update(cx, |s, cx| s.set_value(name.clone(), window, cx)))
                         }))))
-                    .child(h_flex().child(Button::new("save-ai").small().primary().label("Save").on_click(cx.listener(|this, _, window, cx| this.save_ai(window, cx)))))
+                    // Sending mail to another company needs a plain yes.
+                    .when(!p.local, |d| d.child(hint(format!("When you ask for something, the mail it is about is sent to {}, under their terms. Nothing is sent until you ask.", if p.id == "custom" { "the server above" } else { p.name }))))
+                    .child(h_flex().child(Button::new("save-ai").small().primary().label(if p.local { "Save" } else { "Allow and save" }).on_click(cx.listener(|this, _, window, cx| this.save_ai(window, cx)))))
             })
     }
 
@@ -375,10 +378,10 @@ impl Settings {
                     }))
                 })))
                 .child(v_flex().gap_2().child(div().font_weight(FontWeight::MEDIUM).child("Connect"))
-                    .child(div().text_color(c.muted_foreground).child("Adds Ugot to the app’s own settings."))
-                    .child(h_flex().gap_2().flex_wrap().children(AiApp::ALL.map(|app| Button::new(app.name()).small().outline().label(app.name()).accessibility_label(format!("Connect {}", app.name()))
+                    .child(div().text_color(c.muted_foreground).child(if crate::STORE { "Copy the setup and paste it into the app’s MCP settings." } else { "Adds Ugot to the app’s own settings." }))
+                    .child(h_flex().gap_2().flex_wrap().children(AiApp::ALL.into_iter().filter(|_| !crate::STORE).map(|app| Button::new(app.name()).small().outline().label(app.name()).accessibility_label(format!("Connect {}", app.name()))
                         .loading(self.connecting == Some(app)).disabled(self.connecting.is_some()).on_click(cx.listener(move |this, _, _, cx| this.connect_app(app, cx)))))
-                        .child(Button::new("copy-setup").small().ghost().label("Copy setup for another app").on_click(cx.listener(|this, _, _, cx| match std::env::current_exe() {
+                        .child(Button::new("copy-setup").small().ghost().label(if crate::STORE { "Copy setup" } else { "Copy setup for another app" }).on_click(cx.listener(|this, _, _, cx| match std::env::current_exe() {
                             Ok(exe) => { cx.write_to_clipboard(ClipboardItem::new_string(ai_apps::setup(&exe))); cx.emit(SettingsEvent::Say("Copied. Paste it into the app’s MCP settings.".into())) }
                             Err(e) => this.fail(e, cx),
                         }))))))
@@ -391,7 +394,7 @@ impl Settings {
             .child(Switch::new("images").checked(images).label("Always show remote images").on_click(cx.listener(|this, v: &bool, _, cx| { let _ = this.services.store.set_setting("always_images", v); cx.notify() })))
             .child(div().text_color(muted).child("Senders can use images to see when and where you open a message."))
             .child(self.trouble_switch(cx))
-            .child(self.update_switch(cx))
+            .when(!crate::STORE, |d| d.child(self.update_switch(cx)))
             .child(self.inbox_tabs(cx))
     }
 
@@ -449,7 +452,7 @@ impl Render for Settings {
             .child(h_flex().h(px(52.)).flex_none().px_6().window_control_area(WindowControlArea::Drag)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Settings"))
                 .child(Button::new("close-settings").ghost().small().icon(IconName::X).tooltip("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))))
-            .child(h_flex().flex_none().flex_wrap().px_6().gap_x_5().border_b_1().border_color(c.border).children([(Tab::Accounts, "Accounts"), (Tab::Ai, "AI provider"), (Tab::Apps, "AI apps"), (Tab::Looks, "Appearance"), (Tab::Keys, "Shortcuts"), (Tab::Scripts, "Scripts"), (Tab::General, "General"), (Tab::Mail, "Mail"), (Tab::Snippets, "Snippets")].map(|(t, label)| {
+            .child(h_flex().flex_none().flex_wrap().px_6().gap_x_5().border_b_1().border_color(c.border).children([(Tab::Accounts, "Accounts"), (Tab::Ai, "AI provider"), (Tab::Apps, "AI apps"), (Tab::Looks, "Appearance"), (Tab::Keys, "Shortcuts"), (Tab::Scripts, "Scripts"), (Tab::General, "General"), (Tab::Mail, "Mail"), (Tab::Snippets, "Snippets")].into_iter().filter(|t| !(crate::STORE && t.0 == Tab::Scripts)).map(|(t, label)| {
                 let on = self.tab == t;
                 div().id(label).flex_none().whitespace_nowrap().role(Role::Tab).aria_label(label).aria_selected(on).py_2().cursor_pointer().border_b_2().border_color(if on { c.primary } else { transparent_black() }).text_color(if on { c.foreground } else { c.muted_foreground }).child(label)
                     .on_click(cx.listener(move |this, _, window, cx| { this.tab = t; this.note = None; this.keying = None; this.focus.focus(window, cx); cx.notify() })).test_support()

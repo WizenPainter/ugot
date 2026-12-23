@@ -67,13 +67,15 @@ impl Ugot {
 
     fn with(&mut self, key: Key, want: Want, window: &mut Window, cx: &mut Context<Self>) {
         match self.daily.kept.get_mut(&key) {
-            Some(Kept::Ready(p)) if p.exists() => { let p = p.clone(); self.use_file(want, p, cx) }
+            Some(Kept::Ready(p)) if p.exists() => { let p = p.clone(); self.use_file(want, p, window, cx) }
             Some(Kept::Busy(v)) => { if !v.contains(&want) { v.push(want) } }
             _ => self.fetch(key, vec![want], window, cx),
         }
     }
-    fn use_file(&mut self, want: Want, p: PathBuf, cx: &mut Context<Self>) {
+    fn use_file(&mut self, want: Want, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match want {
+            // The sandbox does not let another program read the file.
+            Want::Look if crate::STORE => window.preview_file(&p, &crate::commands::Do(crate::commands::Cmd::Look)),
             Want::Look => if let Err(e) = self.daily.look.toggle(&p) { self.say(e, None, true, cx) },
             Want::Open => cx.open_with_system(&p),
             Want::Copy => { mac::copy_file(&p); self.say("File copied", None, false, cx) }
@@ -88,13 +90,13 @@ impl Ugot {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let r = engine.attachment(key.0, a.part).await.map_err(|e| e.to_string());
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let wants = match this.daily.kept.remove(&key) { Some(Kept::Busy(w)) => w, _ => vec![] };
                 match r.and_then(|data| shelf.keep(key.0, key.1, &a.filename, &data)) {
                     Ok(p) => {
                         this.daily.kept.insert(key, Kept::Ready(p.clone()));
                         // Not over another conversation that was opened meanwhile.
-                        if this.attached().iter().any(|x| x.0 == key) { for w in wants { this.use_file(w, p.clone(), cx) } }
+                        if this.attached().iter().any(|x| x.0 == key) { for w in wants { this.use_file(w, p.clone(), window, cx) } }
                     }
                     Err(e) => if !wants.is_empty() { this.say(format!("{} could not be fetched: {e}", shown(&a.filename)), None, true, cx) },
                 }

@@ -29,7 +29,7 @@ pub fn start(data: Option<PathBuf>, cx: &mut App) { cx.set_global(Folder(data.un
 fn temporary() -> PathBuf { std::env::temp_dir().join(format!("ugot-demo-{}", std::process::id())) }
 pub fn folder(cx: &App) -> PathBuf { cx.try_global::<Folder>().map_or_else(|| temporary().join("actions"), |f| f.0.clone()) }
 
-pub fn enabled(store: &Store) -> bool { store.setting::<bool>(ENABLED).ok().flatten().unwrap_or(false) }
+pub fn enabled(store: &Store) -> bool { !crate::STORE && store.setting::<bool>(ENABLED).ok().flatten().unwrap_or(false) }
 
 /// The scripts to offer: none while the switch in Settings is off.
 pub fn offered(store: &Store, cx: &App) -> Vec<Script> { if enabled(store) { find(&folder(cx)) } else { vec![] } }
