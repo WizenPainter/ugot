@@ -1,0 +1,23 @@
+name: Engine
+# Everything but the window, on the systems Ugot does not run on yet.
+on:
+  push:
+    branches: [platforms]
+permissions:
+  contents: read
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        crate: [ugot-core, ugot-ai, ugot-mcp, ugot-mail]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Build
+        run: cargo +1.100.1 build -p ${{ matrix.crate }}
+      - name: Test
+        run: cargo +1.100.1 test -p ${{ matrix.crate }} --lib --no-fail-fast
