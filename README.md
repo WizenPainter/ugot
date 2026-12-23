@@ -10,7 +10,9 @@ Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard.
 
 [ugot.pages.dev](https://ugot.pages.dev)
 
-<img src="docs/screenshot.jpg" width="900" alt="Ugot with several accounts in the sidebar, the inbox in the middle and an open conversation on the right" />
+<a href="https://ugot.pages.dev"><img src="docs/screenshot.jpg" width="900" alt="Ugot with several accounts in the sidebar, the inbox in the middle and an open conversation on the right" /></a>
+
+[Watch it in use](https://ugot.pages.dev)
 
 </div>
 

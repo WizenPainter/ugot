@@ -44,13 +44,22 @@ pub fn store() -> Result<Store> {
     let sale = r#"<html><head><meta http-equiv="refresh" content="0;url=https://evil.example/"><style>body{background:#f3efe6}</style></head><body><table width="100%" style="padding:24px"><tr><td align="center"><h1 style="font-family:Georgia;color:#234">Autumn boots, 30% off</h1><p>Two days only, in store and online.</p><img src="https://images.example/boots.jpg" width="320" height="200" alt="Brown boots"><p><a target="_blank" href="https://shop.example/boots?utm=1" style="background:#234;color:#fff;padding:10px 22px;text-decoration:none">See the boots</a></p><img src="https://track.example/pixel.gif" width="1" height="1"><script>document.body.innerHTML='SCRIPT RAN'</script></td></tr></table></body></html>"#;
     add(1, Role::Inbox, ("Northline Shoes", "news@northline.example"), "Autumn boots, 30% off", "Autumn boots, 30% off. Two days only.", sale, 5, false, Some(Category::Promotions), vec![])?;
     add(2, Role::Inbox, ("Parcel Service (help@parcel.example)", "no-reply@parcel-track.example"), "Your parcel arrives tomorrow", "Your parcel arrives tomorrow between 10:00 and 13:00.", "<p>Your parcel arrives <b>tomorrow</b> between 10:00 and 13:00.</p>", 7, false, Some(Category::Updates), vec![])?;
-    let people = [("Ines Moreau", "ines@moreau.example"), ("Tom Becker", "tom@becker.example"), ("Priya Nair", "priya@nair.example"), ("Olu Adeyemi", "olu@adeyemi.example")];
-    let topics = ["Notes from this morning", "Invoice for October", "Question about the lease", "Photos from the weekend", "Draft of the contract", "Moving the meeting to 15:00"];
+    let people = [("Ines Moreau", "ines@moreau.example"), ("Tom Becker", "tom@becker.example"), ("Priya Nair", "priya@nair.example"), ("Olu Adeyemi", "olu@adeyemi.example"),
+        ("Carla Ruiz", "carla@ruiz.example"), ("Hugo Lindqvist", "hugo@lindqvist.example"), ("Mina Park", "mina@park.example")];
+    let topics = [
+        ("Notes from this morning", "Three things from this morning: the stairs move to the left, the client wants oak, and we need a date for the site visit."),
+        ("Invoice for October", "Attached is the invoice for October. The travel costs are on a separate line this time, as you asked."),
+        ("Question about the lease", "The landlord would extend the lease by two years if we answer this week. Does that still suit you?"),
+        ("Photos from the weekend", "I sorted the photos from the weekend. The ones by the lake came out best, have a look when you have a minute."),
+        ("Draft of the contract", "Here is the draft of the contract. I marked the two paragraphs I am not sure about in yellow."),
+        ("Moving the meeting to 15:00", "Could we move the meeting to 15:00? The train from Hamburg gets in later than planned."),
+        ("Samples have arrived", "The tile samples are here. The grey one is darker than in the catalogue, so please come and see it in daylight."),
+        ("Lunch next week?", "I am in town from Tuesday to Thursday next week. Lunch near your office?"),
+    ];
     let cats = [None, None, Some(Category::Updates), None, Some(Category::Social), Some(Category::Promotions)];
     for i in 0..400i64 {
-        let p = people[(i * 7 % 4) as usize];
-        let t = topics[(i * 5 % 6) as usize];
-        add((i % 3) as usize, Role::Inbox, p, t, &format!("Hello Alex,\n\n{t}. This is example message number {i}.\n\n{}", p.0), "", 10 + i * 5, i > 9, cats[(i * 11 % 6) as usize], vec![])?;
+        let (p, t) = (people[(i * 3 % 7) as usize], topics[(i * 5 % 8) as usize]);
+        add((i % 3) as usize, Role::Inbox, p, t.0, &format!("Hi Alex,\n\n{}\n\n{}", t.1, p.0.split(' ').next().unwrap_or_default()), "", 10 + i * 5, i > 9, cats[(i * 11 % 6) as usize], vec![])?;
     }
     let bait = r#"<p>Dear customer, your account is <b>limited</b>.</p><p><img src="https://evil.example/seen.gif"><a href="https://evil.example/login">Confirm your details</a></p>"#;
     add(0, Role::Spam, ("Account Service", "help@secure-login.example"), "Your account is limited", "Dear customer, confirm your details.", bait, 6, false, None, vec![])?;

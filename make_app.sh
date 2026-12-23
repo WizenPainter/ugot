@@ -7,7 +7,9 @@ cd "$(dirname "$0")"
 V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/'); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 APP="$T/Ugot.app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/app/release/ugot "$APP/Contents/MacOS/ugot"
-swiftc packaging/icon.swift -o "$T/icon"; "$T/icon" "$T/Ugot.iconset"; iconutil -c icns "$T/Ugot.iconset" -o "$APP/Contents/Resources/Ugot.icns"
+mkdir "$T/Ugot.iconset"   # icon.png is icon.svg at 1024 pixels
+for n in 16 32 128 256 512; do sips -z $n $n packaging/icon.png --out "$T/Ugot.iconset/icon_${n}x$n.png" >/dev/null; sips -z $((n*2)) $((n*2)) packaging/icon.png --out "$T/Ugot.iconset/icon_${n}x$n@2x.png" >/dev/null; done
+iconutil -c icns "$T/Ugot.iconset" -o "$APP/Contents/Resources/Ugot.icns"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
