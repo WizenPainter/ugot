@@ -1,35 +1,55 @@
 name: Release
 
-# A tag such as v0.1.0 builds, signs and notarizes the app here, and publishes it as a release.
+# Builds, signs and notarizes Ugot here, and publishes it. To release: raise the version in Cargo.toml, write
+# notes/VERSION.md, commit, push, then `git tag v0.1.2 && git push origin v0.1.2`.
 # The attestation ties the download to this commit: gh attestation verify Ugot.dmg -R WizenPainter/ugot
 #
-# Repository secrets: MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD (the Developer ID certificate with
-# its key), APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID (for notarization).
+# "Run workflow" is a trial: the same build, nothing published. Without the secrets it is not signed.
+# The secrets are set with packaging/ci-secrets.sh: MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD (the Developer ID
+# certificate with its key), APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID (for notarization).
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
+
+concurrency: release
 
 jobs:
   release:
-    # Until the secrets are here, releases are made on a Mac: set the repository variable RELEASE_HERE to true to use this.
-    if: vars.RELEASE_HERE == 'true'
+    # release.sh makes a tag too, so tags count only once the secrets are here and the script has set this variable.
+    if: github.event_name == 'workflow_dispatch' || vars.RELEASE_HERE == 'true'
     runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      PUBLISH: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v4
-      - name: The tag must match the version
+        with:
+          persist-credentials: false
+      - name: Version, notes and secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
         run: |
+          set -euo pipefail
           V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "V=$V" >> "$GITHUB_ENV"; echo "SIGNED=$SIGNED" >> "$GITHUB_ENV"
+          [ "$PUBLISH" = true ] || { echo "A trial of $V. Signed: $SIGNED"; exit 0; }
           [ "$GITHUB_REF_NAME" = "v$V" ] || { echo "::error::$GITHUB_REF_NAME is not v$V"; exit 1; }
-          echo "V=$V" >> "$GITHUB_ENV"
+          [ -s "notes/$V.md" ] || { echo "::error::notes/$V.md is missing"; exit 1; }
+          [ "$SIGNED" = true ] || { echo "::error::Secrets are missing"; exit 1; }
+          ! gh release view "v$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || { echo "::error::$V is already out"; exit 1; }
       - name: Rust
         run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-apple-darwin
       - name: Certificate
+        if: env.SIGNED == 'true'
         env:
           P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -43,22 +63,43 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$K" >/dev/null
           security list-keychains -d user -s "$K" $(security list-keychains -d user | tr -d '"')
       - name: Build
+        run: UGOT_UNIVERSAL=1 ./make_app.sh
+      - name: Disk image
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          [ -n "$APPLE_APP_PASSWORD" ] || { echo "::error::The secrets for notarization are missing"; exit 1; }
-          UGOT_UNIVERSAL=1 ./make_app.sh && ./make_dmg.sh
-          cp "Ugot-$V.dmg" Ugot.dmg   # the name the website links to
-      - uses: actions/attest-build-provenance@v2
+          [ "$SIGNED" = true ] || unset APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID
+          ./make_dmg.sh
+          cp "Ugot-$V.dmg" Ugot.dmg   # the name the website and the updater use
+      - name: What people will get
+        run: |
+          set -euo pipefail
+          M=$(mktemp -d); hdiutil attach -quiet -nobrowse -readonly -mountpoint "$M" Ugot.dmg; A="$M/Ugot.app"
+          lipo "$A/Contents/MacOS/ugot" -verify_arch arm64 x86_64
+          [ "$(plutil -extract CFBundleShortVersionString raw "$A/Contents/Info.plist")" = "$V" ]
+          if strings -a "$A/Contents/MacOS/ugot" | grep -q "$HOME"; then echo "::error::Paths of the builder are in the app"; exit 1; fi
+          if [ "$SIGNED" = true ]; then
+            xcrun stapler validate -q Ugot.dmg
+            spctl -a -t exec -vv "$A"
+            # The same question the updater asks.
+            codesign --verify --deep --strict -R '=anchor apple generic and identifier "co.ugotmai.app" and certificate leaf[subject.OU] = "Z69U4AQSH3"' "$A"
+          fi
+          hdiutil detach -quiet "$M"; shasum -a 256 Ugot.dmg
+      - name: Tie it to this commit
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@v2
         with:
-          subject-path: Ugot.dmg
+          subject-path: |
+            Ugot.dmg
+            Ugot-${{ env.V }}.dmg
       - name: Publish
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$V" Ugot.dmg "Ugot-$V.dmg" --title "Ugot $V" --generate-notes --latest
+        run: gh release create "v$V" Ugot.dmg "Ugot-$V.dmg" -R "$GITHUB_REPOSITORY" --verify-tag --title "Ugot $V" --notes-file "notes/$V.md" --latest
       - name: Remove the certificate
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true

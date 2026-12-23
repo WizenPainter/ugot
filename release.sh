@@ -1,11 +1,12 @@
 #!/bin/bash
-# Publish the version in Cargo.toml: ./release.sh NOTES.md
+# Publish the version in Cargo.toml from this Mac, with notes/VERSION.md. Only for when GitHub cannot: the usual way is a
+# tag, see .github/workflows/release.yml, which also proves which source a download was made from.
 # Needs a Developer ID, UGOT_NOTARY_PROFILE (see make_dmg.sh) and `gh auth login`. Every copy of Ugot offers its user
 # this version within a day, so it must be tested. The name Ugot.dmg stays: the website and the updater use it.
 set -euo pipefail
 cd "$(dirname "$0")"
-REPO=WizenPainter/ugot; NOTES=${1:?"Which file has the notes?"}; : "${UGOT_NOTARY_PROFILE:?}"
-V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+REPO=WizenPainter/ugot; : "${UGOT_NOTARY_PROFILE:?}"
+V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/'); NOTES="notes/$V.md"
 [ -s "$NOTES" ] || { echo "$NOTES is empty"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "Commit first"; exit 1; }
 git fetch -q origin main; [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "Push first"; exit 1; }
