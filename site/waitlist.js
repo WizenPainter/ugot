@@ -7,3 +7,12 @@ form.addEventListener('submit', async e => {
   say.textContent = r.say; say.className = r.ok ? 'yes' : 'no'; send.disabled = false;
   if (r.ok) { form.classList.add('done'); say.tabIndex = -1; say.focus(); }
 });
+// "Other" asks for an amount, and thanks the generous.
+const other = form.querySelector('[name=other]'), wow = form.querySelector('.wow');
+other.addEventListener('input', () => {
+  const n = Number(other.value.replace(/[$\s]/g, '').replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+  const text = n >= 50 ? 'ur really generous!' : '';
+  if (wow.textContent !== text) wow.textContent = text;   // so it pops once, not with every digit
+});
+// After a click the field is ready to type in. With the arrow keys the focus stays on the choices.
+form.querySelector('[value=other]').addEventListener('click', e => { if (e.detail) other.focus(); });

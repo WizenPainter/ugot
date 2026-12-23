@@ -2,6 +2,11 @@
 // Kept per person: the address, the price they picked if any, and the time (D1 table `people`).
 // `tries` slows floods down: a hash of the sender's network address, removed by the first sign-up after an hour.
 const PRICES = ['', '0', '5', '10', '20'];
+// A price typed under Other: "$50", "1,000", "7.50" or "7,50". Empty when nothing was typed, null when it is not a price.
+const typed = t => {
+  const s = t.replace(/[$\s]/g, '').replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.');
+  return s === '' ? '' : /^\d{1,5}(\.\d{1,2})?$/.test(s) ? String(Number(s)) : null;
+};
 const EMAIL = /^[^\s@<>",;:\\()[\]]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
 async function join(request, env) {
@@ -17,10 +22,11 @@ async function join(request, env) {
   let form;
   try { form = await request.formData(); } catch { return answer(400, 'That did not arrive in one piece. Please try again.'); }
   const text = name => { const v = form.get(name); return typeof v === 'string' ? v.trim() : ''; };
-  const email = text('email').toLowerCase(), price = text('price');
+  const email = text('email').toLowerCase(), picked = text('price'), price = picked === 'other' ? typed(text('other')) : picked;
   const done = () => answer(200, 'You are on the list. We will write once, when Ugot Cloud opens.');
   if (text('company')) return done();                       // a field people cannot see: only programs fill it in
-  if (email.length > 254 || !EMAIL.test(email) || !PRICES.includes(price)) return answer(400, 'That does not look like an email address.');
+  if (price === null) return answer(400, 'Please type the price as a number, such as 15.');
+  if (email.length > 254 || !EMAIL.test(email) || (picked !== 'other' && !PRICES.includes(picked))) return answer(400, 'That does not look like an email address.');
   try {
     const now = Math.floor(Date.now() / 1000);
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ugot ' + request.headers.get('cf-connecting-ip')));
