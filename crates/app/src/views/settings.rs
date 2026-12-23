@@ -395,6 +395,9 @@ impl Settings {
             .child(div().text_color(muted).child("Senders can use images to see when and where you open a message."))
             .child(self.trouble_switch(cx))
             .when(!crate::STORE, |d| d.child(self.update_switch(cx)))
+            .child(h_flex().gap_2().pt_4().border_t_1().border_color(cx.theme().border)
+                .child(Button::new("privacy").small().outline().label("Privacy policy").on_click(|_, _, cx| cx.open_url("https://ugotmai.co/privacy")))
+                .child(Button::new("write-us").small().ghost().label("hello@ugotmai.co").accessibility_label("Copy the address for questions").on_click(cx.listener(|_, _, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string("hello@ugotmai.co".into())); cx.emit(SettingsEvent::Say("Address copied".into())) }))))
             .child(self.inbox_tabs(cx))
     }
 
