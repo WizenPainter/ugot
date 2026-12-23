@@ -78,7 +78,7 @@ impl Ugot {
                 .child(h_flex().flex_none().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).map(|d| if rail { d.justify_center() } else { d.pl_5().pr_3().child(div().flex_1().child("Accounts")) })
                     .child(Button::new("add").ghost().xsmall().icon(IconName::Plus).tooltip("Add an account or group").accessibility_label("Add account or group").dropdown_menu(menu::add(&me))))
                 .child(self.account_list(cx)))
-            .child(v_flex().flex_none().px_3().py_3().gap(px(1.)).children(self.status_line(cx)).child(ask).child(settings))
+            .child(v_flex().flex_none().px_3().py_3().gap(px(1.)).children(self.update_line(rail, cx)).children(self.status_line(cx)).child(ask).child(settings))
     }
 
     fn account_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

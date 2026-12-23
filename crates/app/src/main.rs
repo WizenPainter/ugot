@@ -25,6 +25,7 @@ mod services;
 mod status;
 mod theme;
 mod timings;
+mod updates;
 mod views;
 mod web;
 mod when;
@@ -127,7 +128,7 @@ fn main() {
             window::watch(remember, window, cx);
             timings::watch(window, cx);
             window.observe_window_appearance(|_, cx| if theme::looks(cx).mode.is_none() { theme::apply(cx) }).detach();
-            view.update(cx, |v, cx| v.listen(from, window, cx));
+            view.update(cx, |v, cx| { v.listen(from, window, cx); v.follow_updates(cx) });
             #[cfg(feature = "bench")]
             if bench { bench::start(view.clone(), began, window, cx) }
             if let Some(p) = problem { view.update(cx, |v, cx| v.say(p, None, true, cx)) }
@@ -176,7 +177,7 @@ fn menus(cx: &mut App) {
     use commands::{Cmd, Do};
     let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| c.label), Do(cmd));
     cx.set_menus([
-        Menu::new("Ugot").items([item(Cmd::Settings), MenuItem::separator(), MenuItem::action("Hide Ugot", commands::Hide), MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
+        Menu::new("Ugot").items([item(Cmd::Settings), item(Cmd::Update), MenuItem::separator(), MenuItem::action("Hide Ugot", commands::Hide), MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
         Menu::new("File").items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action("Close Window", commands::CloseWindow)]),
         Menu::new("Edit").items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action("Cut", input::Cut, OsAction::Cut), MenuItem::os_action("Copy", input::Copy, OsAction::Copy), MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),

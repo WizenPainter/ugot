@@ -391,7 +391,15 @@ impl Settings {
             .child(Switch::new("images").checked(images).label("Always show remote images").on_click(cx.listener(|this, v: &bool, _, cx| { let _ = this.services.store.set_setting("always_images", v); cx.notify() })))
             .child(div().text_color(muted).child("Senders can use images to see when and where you open a message."))
             .child(self.trouble_switch(cx))
+            .child(self.update_switch(cx))
             .child(self.inbox_tabs(cx))
+    }
+
+    fn update_switch(&self, cx: &mut Context<Self>) -> Div {
+        let (c, key) = (cx.theme().colors, crate::updates::KEY);
+        v_flex().gap_4().pt_4().border_t_1().border_color(c.border)
+            .child(Switch::new("updates").checked(self.services.store.setting::<bool>(key).ok().flatten().unwrap_or(true)).label("Look for a new version once a day").on_click(cx.listener(move |this, v: &bool, _, cx| { let _ = this.services.store.set_setting(key, v); cx.notify() })))
+            .child(div().text_color(c.muted_foreground).child(format!("This is Ugot {}. It asks GitHub for the newest version number and sends nothing about you. Nothing is installed until you click Update.", env!("CARGO_PKG_VERSION"))))
     }
 
     fn trouble_switch(&self, cx: &mut Context<Self>) -> Div {

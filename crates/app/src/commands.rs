@@ -15,7 +15,7 @@ pub enum Cmd {
     Spam, Block, Mute, DeleteMessage, EmptyTrash, EmptySpam, ReadAll, GoSpam, WithFiles, Look, SaveFiles,
     Newsletters, Zero, Timings,
     Find, FindNext, FindPrevious, Print, SavePdf, Source, SaveMail,
-    Categorize, ToggleTheme, Larger, Smaller, NormalSize, Summarize, Ask, Settings, Status, Shortcuts, Switch, Sidebar, NewGroup,
+    Categorize, ToggleTheme, Larger, Smaller, NormalSize, Summarize, Ask, Settings, Status, Update, Shortcuts, Switch, Sidebar, NewGroup,
     /// The n-th line under Accounts: everything, a group or an account.
     Scope(u8),
     SendLater, Remind, Snippets, IntroReply, GoReminders,
@@ -115,6 +115,7 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::Ask, "Ask your mail", &["cmd-j"], "ai question chat assistant"),
     c(Cmd::Settings, "Settings", &["cmd-,"], "preferences accounts ai mcp signature"),
     c(Cmd::Status, "Sync status", &[], "outage offline online connection server health problem outbox"),
+    c(Cmd::Update, "Check for updates", &[], "new version upgrade release install"),
     c(Cmd::Shortcuts, "Keyboard shortcuts", &["?"], "keys help cheat sheet hotkeys"),
     c(Cmd::Timings, "Show timings", &[], "speed performance slow milliseconds latency"),
     c(Cmd::Sidebar, "Shrink or show the sidebar", &["cmd-\\"], "collapse hide icons"),

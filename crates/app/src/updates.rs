@@ -1,0 +1,265 @@
+//! Newer versions of Ugot. Once a day it asks GitHub for the number of the newest release, which says nothing about
+//! the user, and shows a line in the sidebar. Only a click there fetches one, and only what Apple has checked,
+//! our certificate has signed and is newer than this one is installed.
+
+use crate::app::Ugot;
+use crate::theme::px;
+use gpui_kit::{assets::IconName, component::{h_flex, tooltip::Tooltip, ActiveTheme, Icon, Sizable}, prelude::FluentBuilder, Role, *};
+use std::{path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
+
+pub const KEY: &str = "look_for_updates";
+const NEWEST: &str = "https://api.github.com/repos/WizenPainter/ugot/releases/latest";
+const FILES: &str = "https://github.com/WizenPainter/ugot/releases/download";
+/// What codesign must find: Apple's root, this app and the developer who signs it.
+const OURS: &str = "=anchor apple generic and identifier \"co.ugotmai.app\" and certificate leaf[subject.OU] = \"Z69U4AQSH3\"";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Version([u32; 3]);
+impl Version {
+    pub fn read(s: &str) -> Option<Self> {
+        let s = s.trim(); let mut p = s.strip_prefix('v').unwrap_or(s).split('.').map(|n| n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse().ok()).flatten());
+        let v = Self([p.next()??, p.next()??, p.next()??]);
+        p.next().is_none().then_some(v)
+    }
+    pub fn own() -> Self { Self::read(env!("CARGO_PKG_VERSION")).unwrap_or(Self([0; 3])) }
+}
+impl std::fmt::Display for Version { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}.{}.{}", self.0[0], self.0[1], self.0[2]) } }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Update { Ready(Version), Working(Version) }
+
+fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
+    let o = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
+    if o.status.success() { Ok(o.stdout) } else { log::warn!("{program}: {}", String::from_utf8_lossy(&o.stderr).trim()); Err(format!("{program} said no")) }
+}
+macro_rules! run { ($p:expr, $($a:expr),+) => { run($p, &[$(AsRef::<std::ffi::OsStr>::as_ref($a)),+]) } }
+
+fn newest() -> Result<Version, String> {
+    #[cfg(feature = "driver")]
+    if let Ok(v) = std::env::var("UGOT_TEST_UPDATE") { return Version::read(&v).ok_or_else(|| "The newest version could not be read".into()) }
+    let answer = run!("/usr/bin/curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "15", "--max-filesize", "2000000", "-A", "Ugot", "-H", "Accept: application/vnd.github+json", NEWEST)
+        .map_err(|_| "Could not ask GitHub for the newest version. Are you online?")?;
+    let v: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
+    v["tag_name"].as_str().and_then(Version::read).ok_or_else(|| "The newest version could not be read".into())
+}
+
+/// The app this program runs in.
+fn bundle() -> Option<PathBuf> { bundle_of(&std::env::current_exe().ok()?) }
+fn bundle_of(exe: &Path) -> Option<PathBuf> { exe.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf) }
+
+/// Where the new one goes, if it can go there.
+fn place() -> Result<PathBuf, String> {
+    let app = bundle().ok_or("Only the installed app can update itself")?;
+    // Opened from the disk image, or moved out of sight by macOS because it came straight from the browser.
+    if app.starts_with("/Volumes") || app.components().any(|c| c.as_os_str() == "AppTranslocation") { return Err("Drag Ugot to your Applications folder first, then open it from there and update".into()) }
+    Ok(app)
+}
+
+/// A disk image that is open. Closed again when it is not needed.
+struct Fetched { dir: PathBuf }
+impl Fetched {
+    fn disk(&self) -> PathBuf { self.dir.join("disk") }
+    fn app(&self) -> PathBuf { self.disk().join("Ugot.app") }
+}
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        let _ = run!("/usr/bin/hdiutil", "detach", "-quiet", "-force", &self.disk());
+        // Not everything below it: if the image is still open, its files are not ours to remove.
+        let _ = std::fs::remove_file(self.dir.join("Ugot.dmg"));
+        let _ = std::fs::remove_dir(self.disk());
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+fn fetch(v: Version) -> Result<Fetched, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!("ugot-update-{}-{}", std::process::id(), ugot_core::now_ms()));
+    // Fails if it exists, and nobody else may look inside.
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    let f = Fetched { dir };
+    let dmg = f.dir.join("Ugot.dmg");
+    run!("/usr/bin/curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "500000000", "-A", "Ugot", "-o", &dmg, &format!("{FILES}/v{v}/Ugot.dmg"))
+        .map_err(|_| "The update could not be downloaded. Try again later")?;
+    std::fs::create_dir(f.disk()).map_err(|e| e.to_string())?;
+    run!("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", &f.disk(), &dmg).map_err(|_| "The update could not be opened")?;
+    genuine(&f.app(), v)?;
+    Ok(f)
+}
+
+fn genuine(app: &Path, v: Version) -> Result<(), String> {
+    run!("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", OURS, app).map_err(|_| "The update is not signed by us, so it was not installed")?;
+    run!("/usr/sbin/spctl", "-a", "-t", "exec", app).map_err(|_| "Apple has not checked this update, so it was not installed")?;
+    let says = run!("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", &app.join("Contents/Info.plist")).ok().and_then(|o| Version::read(&String::from_utf8_lossy(&o)));
+    if says != Some(v) || v <= Version::own() { return Err("The update is not the version it should be, so it was not installed".into()) }
+    Ok(())
+}
+
+/// Waits until Ugot has quit, puts the new app in its place and opens it. The old one goes to the Trash: macOS takes
+/// deleting an app for removing it, and then forgets what it was allowed to do. Whatever fails, one of the two stays.
+/// $1 the installed app, $2 the new one, $3 folder of the download, $4 process to wait for, $5 Trash, $6 what opens an app, then arguments.
+const SWAP: &str = r#"
+APP=$1 NEW=$2 DIR=$3 PID=$4 TRASH=$5 OPEN=$6; shift 6
+i=0; while kill -0 "$PID" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+if ! kill -0 "$PID" 2>/dev/null; then
+  NEXT="${APP%.app}.new-$$.app" OLD="$TRASH/Ugot old $$.app"
+  if /usr/bin/ditto "$NEW" "$NEXT"; then
+    mv "$APP" "$OLD" 2>/dev/null || { OLD="${APP%.app}.old-$$.app"; mv "$APP" "$OLD"; }
+    if [ ! -e "$APP" ]; then mv "$NEXT" "$APP" || mv "$OLD" "$APP"; fi
+  fi
+  [ ! -e "$NEXT" ] || rm -rf "$NEXT"
+fi
+/usr/bin/hdiutil detach -quiet -force "$DIR/disk"; rm -f "$DIR/Ugot.dmg"; rmdir "$DIR/disk" "$DIR"
+if [ $# -gt 0 ]; then "$OPEN" "$APP" --args "$@"; else "$OPEN" "$APP"; fi
+"#;
+
+fn swap(app: &Path, new: &Path, dir: &Path, wait_for: u32, trash: &Path, open: &str, args: &[String]) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    // A group of its own, so that it lives on when Ugot quits.
+    Command::new("/bin/bash").args(["-c", SWAP, "ugot-update"]).arg(app).arg(new).arg(dir).arg(wait_for.to_string()).arg(trash).arg(open).args(args)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
+}
+
+impl Ugot {
+    pub fn looks_for_updates(&self) -> bool { self.store.setting::<bool>(KEY).ok().flatten().unwrap_or(true) }
+
+    /// At the start, and once a day while it runs. Not for a program that was built and started by hand.
+    pub fn follow_updates(&self, cx: &mut Context<Self>) {
+        #[cfg(feature = "driver")]
+        let forced = std::env::var_os("UGOT_TEST_UPDATE").is_some();
+        #[cfg(not(feature = "driver"))]
+        let forced = false;
+        if !forced && (self.services.demo || bundle().is_none()) { return }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(if forced { 1 } else { 15 })).await;
+            loop {
+                let Ok(on) = this.update(cx, |this, _| this.looks_for_updates() && this.update.is_none()) else { break };
+                if on {
+                    match cx.background_spawn(async { newest() }).await {
+                        Ok(v) if v > Version::own() => { let _ = this.update(cx, |this, cx| { if this.update.is_none() { this.update = Some(Update::Ready(v)) } cx.notify() }); }
+                        Ok(_) => {}
+                        Err(e) => log::info!("updates: {e}"),
+                    }
+                }
+                cx.background_executor().timer(Duration::from_secs(24 * 3600)).await;
+            }
+        }).detach();
+    }
+
+    /// The user asked.
+    pub fn ask_for_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(Update::Working(_)) = self.update { return }
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_spawn(async { newest() }).await;
+            let _ = this.update(cx, |this, cx| match r {
+                Ok(v) if v > Version::own() => { this.update = Some(Update::Ready(v)); this.say(format!("Ugot {v} is out. Update at the bottom of the sidebar"), None, false, cx) }
+                Ok(_) => { this.update = None; this.say(format!("You have the newest version, {}", Version::own()), None, false, cx) }
+                Err(e) => this.say(e, None, true, cx),
+            });
+        }).detach();
+    }
+
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(Update::Ready(v)) = self.update else { return };
+        let app = match place() { Ok(a) => a, Err(e) => return self.say(e, None, true, cx) };
+        self.update = Some(Update::Working(v));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_spawn(async move { fetch(v) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let start = r.and_then(|f| {
+                    // Keeps what is being written as a draft.
+                    this.put_away_composer(cx);
+                    let trash = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".Trash");
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    swap(&app, &f.app(), &f.dir, std::process::id(), &trash, "/usr/bin/open", &args).map_err(|e| e.to_string())?;
+                    // The script closes the image.
+                    std::mem::forget(f);
+                    Ok(())
+                });
+                match start { Ok(()) => cx.quit(), Err(e) => { this.update = Some(Update::Ready(v)); this.say(e, None, true, cx) } }
+            });
+        }).detach();
+    }
+
+    pub fn update_line(&self, rail: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (text, busy) = match self.update? { Update::Ready(v) => (format!("Update to {v}"), false), Update::Working(v) => (format!("Getting {v}…"), true) };
+        let c = cx.theme().colors;
+        let icon = Icon::new(if busy { IconName::Clock } else { IconName::Download }).small().text_color(c.primary);
+        Some(h_flex().id("update").role(Role::Button).aria_label(text.clone()).min_h(px(32.)).flex_none().px_2().gap_2().rounded_md().text_sm().font_weight(FontWeight::MEDIUM)
+            .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(c.sidebar_accent)))
+            .map(|d| if rail { d.justify_center().px_0().child(icon) } else { d.child(icon).child(text) })
+            .tooltip(move |window, cx| Tooltip::new(if busy { "Ugot restarts by itself when it is ready" } else { "Downloads it, then restarts Ugot" }).build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
+            .test_support())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use std::fs;
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        let v = |s| Version::read(s).unwrap();
+        assert!(v("v0.10.0") > v("0.9.9") && v("1.0.0") > v("0.99.99") && v("v0.1.0") == v("0.1.0\n"));
+        for bad in ["", "v1", "1.2", "1.2.3.4", "1.2.x", "1.2.-3", "1.2.+3", "../../x", "1.2.3-beta", "1..3", "99999999999.0.0"] { assert_eq!(Version::read(bad), None, "{bad}") }
+        assert_eq!(v("0.1.12").to_string(), "0.1.12");
+        assert_eq!(bundle_of(Path::new("/Applications/Ugot.app/Contents/MacOS/ugot")).unwrap(), Path::new("/Applications/Ugot.app"));
+        assert_eq!(bundle_of(Path::new("/x/target/debug/ugot")), None);
+    }
+
+    /// Folders that stand for the apps, and a script that notes what it was asked to open.
+    fn stage(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ugot swap {name} {}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for p in ["Apps/Ugot.app", "dl/disk/Ugot.app", "Trash"] { fs::create_dir_all(d.join(p)).unwrap() }
+        fs::write(d.join("Apps/Ugot.app/v"), "old").unwrap();
+        fs::write(d.join("dl/disk/Ugot.app/v"), "new").unwrap();
+        fs::write(d.join("dl/Ugot.dmg"), "").unwrap();
+        fs::write(d.join("open"), format!("#!/bin/sh\necho \"$@\" > '{}'\n", d.join("opened").display())).unwrap();
+        fs::set_permissions(d.join("open"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        d
+    }
+    fn go(d: &Path, new: &str, pid: u32, args: &[String]) {
+        swap(&d.join("Apps/Ugot.app"), &d.join(new), &d.join("dl"), pid, &d.join("Trash"), d.join("open").to_str().unwrap(), args).unwrap().wait().unwrap();
+    }
+
+    #[test]
+    fn the_new_app_takes_the_place_of_the_old_once_it_quit() {
+        let d = stage("ok");
+        let mut old = Command::new("/bin/sleep").arg("1").spawn().unwrap();
+        let (pid, seen) = (old.id(), d.join("Apps/Ugot.app/v"));
+        let waiting = std::thread::spawn({ let d = d.clone(); move || go(&d, "dl/disk/Ugot.app", pid, &["--demo".into()]) });
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "old", "not while it runs");
+        old.wait().unwrap();
+        waiting.join().unwrap();
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "new");
+        let trash: Vec<_> = fs::read_dir(d.join("Trash")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!((trash.len(), fs::read_to_string(trash[0].join("v")).unwrap().as_str()), (1, "old"));
+        assert_eq!(fs::read_dir(d.join("Apps")).unwrap().count(), 1, "nothing left beside it");
+        assert!(fs::read_to_string(d.join("opened")).unwrap().trim().ends_with("Ugot.app --args --demo"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_old_app_stays_when_the_new_one_cannot_be_copied() {
+        let d = stage("bad");
+        go(&d, "dl/disk/Missing.app", 999_999, &[]);
+        assert_eq!(fs::read_to_string(d.join("Apps/Ugot.app/v")).unwrap(), "old");
+        assert_eq!((fs::read_dir(d.join("Apps")).unwrap().count(), fs::read_dir(d.join("Trash")).unwrap().count()), (1, 0));
+        assert!(fs::read_to_string(d.join("opened")).unwrap().trim().ends_with("Ugot.app"), "and opens again");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_app_of_somebody_else_is_refused() {
+        let apple = Path::new("/System/Applications/Calculator.app");
+        assert!(genuine(apple, Version([9, 0, 0])).unwrap_err().contains("not signed by us"));
+        let d = stage("unsigned");
+        assert!(genuine(&d.join("Apps/Ugot.app"), Version([9, 0, 0])).is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+}

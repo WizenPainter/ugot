@@ -82,6 +82,7 @@ pub struct Ugot {
     pub asking: bool,
     pub summary: Option<Summary>,
     pub status: Status,
+    pub update: Option<crate::updates::Update>,
     pub toast: Option<Toast>,
     pub card: Option<crate::views::person::Shown>,
     pub blind: crate::views::person::Blind,
@@ -156,7 +157,7 @@ impl Ugot {
             place: Place::Mail(View::Inbox), scope: Scope::All, category: Some(Category::Primary), only_unread: None, pinned: None,
             rows: vec![], next: None, at: 0, marked: Selection::default(), open: None, images: HashSet::new(),
             scroll: UniformListScrollHandle::new(), tab_scroll: ScrollHandle::new(), search, query: String::new(), page, composer: None,
-            settings: None, connect: None, ask: None, asking: false, summary: None, status: Status::default(), toast: None, card: None, blind: Default::default(), fresh: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
+            settings: None, connect: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
         };
         cx.on_app_quit(|this, _| { this.daily.close(); async {} }).detach();
         if let Some((p, s)) = crate::views::daily::left(&this.store) { (this.place, this.scope) = (p, s) }
@@ -530,6 +531,7 @@ impl Ugot {
             Cmd::Ask => self.toggle_ask(window, cx),
             Cmd::Settings => self.open_settings(Tab::Accounts, window, cx),
             Cmd::Status => self.open_status(window, cx),
+            Cmd::Update => self.ask_for_update(cx),
             Cmd::GoInbox => self.go(Place::Mail(View::Inbox), self.scope.clone(), window, cx),
             Cmd::GoStarred => self.go(Place::Mail(View::Starred), self.scope.clone(), window, cx),
             Cmd::GoSnoozed => self.go(Place::Mail(View::Snoozed), self.scope.clone(), window, cx),
