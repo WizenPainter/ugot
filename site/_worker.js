@@ -11,7 +11,8 @@ async function join(request, env) {
     : new Response(`<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ugot Cloud waitlist</title><body style="font:20px/1.5 system-ui;max-width:32em;margin:20vh auto;padding:0 20px"><p>${say}</p><p><a href="/">Back to Ugot</a></p>`,
       { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'x-content-type-options': 'nosniff' } });
   if (request.method !== 'POST') return answer(405, 'Please use the form on the Ugot page.');
-  if (request.headers.get('origin') !== here.origin) return answer(403, 'Please use the form on the Ugot page.');
+  // A plain form post says `origin: null` here, because the page sends no referrer.
+  if (request.headers.get('origin') !== here.origin && request.headers.get('sec-fetch-site') !== 'same-origin') return answer(403, 'Please use the form on the Ugot page.');
   if (Number(request.headers.get('content-length') || 1e9) > 4096) return answer(413, 'That is too long.');
   let form;
   try { form = await request.formData(); } catch { return answer(400, 'That did not arrive in one piece. Please try again.'); }
