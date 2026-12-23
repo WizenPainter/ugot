@@ -75,7 +75,7 @@ impl Ugot {
     fn use_file(&mut self, want: Want, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match want {
             // The sandbox does not let another program read the file.
-            Want::Look if crate::STORE => window.preview_file(&p, &crate::commands::Do(crate::commands::Cmd::Look)),
+            Want::Look if crate::STORE => if !mac::close_panel(true) { window.preview_file(&p, &crate::commands::Do(crate::commands::Cmd::Look)) },
             Want::Look => if let Err(e) = self.daily.look.toggle(&p) { self.say(e, None, true, cx) },
             Want::Open => cx.open_with_system(&p),
             Want::Copy => { mac::copy_file(&p); self.say("File copied", None, false, cx) }

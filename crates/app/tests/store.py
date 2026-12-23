@@ -24,10 +24,6 @@ def locked(): return "loginwindow" in subprocess.run(["osascript", "-l", "JavaSc
 FRONT = ("--front" in sys.argv or idle() > 60) and not locked()
 ENV = {"GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": "980x640", "UGOT_TEST_SAVE": OUTSIDE, "UGOT_TEST_UPDATE": "9.0.0"}
 ARGS = ["--test-server", str(ports["imap"]), str(ports["smtp"])]
-REAL = HOME + "/tmp/real"   # inside the sandbox, or the app could not read it
-if FRONT and os.path.isdir(HOME + "/tmp"):
-    if not os.path.exists(REAL): os.mkfifo(REAL)
-    ENV["UGOT_REAL"] = REAL
 app = subprocess.Popen([APP + "/Contents/MacOS/ugot", *ARGS], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={**os.environ, **ENV})
 signal.alarm(100)   # never hang on an app that ended
 def ask(l):
@@ -57,11 +53,13 @@ try:
     check("it runs in a sandbox of its own", lambda: os.path.isdir(HOME))
     do("wait 1500", "key g g", "key enter", "wait 800")
     check("mail comes in over the network", lambda: there("Attachment invoice.txt"), 15); shot("store-mail")
-    if "UGOT_REAL" in ENV:
-        with open(REAL, "w") as f: f.write("front\n")
-        do("wait 800"); before = windows(); do("key cmd-y", "wait 1000")
+    if FRONT:
+        subprocess.run(["open", APP])   # as a click in the Dock: macOS does not let an app come forward by itself
+        do("wait 1200"); before = windows(); do("key cmd-y", "wait 1000")
         check("Quick Look opens inside the app", lambda: windows() == before + 1)
-        do("key cmd-y")
+        # The panel has the keys now, so this one goes through macOS, and only while the trial is in front.
+        front = subprocess.run(["osascript", "-l", "JavaScript", "-e", "ObjC.import('AppKit');$.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier.js"], capture_output=True, text=True).stdout
+        if "co.ugotmai.app.trial" in front: subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "y" using command down'])
         check("and closes with the same key", lambda: windows() == before)
     else: print("skip Quick Look, because this Mac is in use or locked")
     # The test names a folder without asking, which the sandbox must refuse.
@@ -76,6 +74,5 @@ try:
     do('click label:"AI provider"', "wait 200"); shot("store-ai")
 finally:
     for p in (app, srv): p.terminate()
-    if os.path.exists(REAL): os.unlink(REAL)
     shutil.rmtree(OUTSIDE, ignore_errors=True)
 sys.exit(bool(failed))

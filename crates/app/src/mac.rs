@@ -1,7 +1,7 @@
 //! What only macOS can do, asked of it directly: the Dock icon, the default mail app, Quick Look, the clipboard and paper.
 
 use crate::web::{sealed, SCRIPT};
-use objc2::{define_class, msg_send, rc::Retained, runtime::ProtocolObject, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, rc::Retained, runtime::{AnyClass, ProtocolObject}, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_web_kit::*;
@@ -38,9 +38,30 @@ impl Look {
         if !open { self.0 = Some((Command::new("/usr/bin/qlmanage").arg("-p").arg(p).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?, p.into())); }
         Ok(())
     }
-    pub fn close(&mut self) { if let Some((mut c, _)) = self.0.take() { let _ = c.kill(); let _ = c.wait(); } }
+    pub fn close(&mut self) { if crate::STORE { close_panel(false); } if let Some((mut c, _)) = self.0.take() { let _ = c.kill(); let _ = c.wait(); } }
 }
 impl Drop for Look { fn drop(&mut self) { self.close() } }
+
+/// Closes the preview panel inside this app, which the App Store version uses. With `front`, only while it has the keys.
+/// The menu takes its shortcut before the panel can.
+pub fn close_panel(front: bool) -> bool {
+    let (Some(_), Some(class)) = (MainThreadMarker::new(), AnyClass::get(c"QLPreviewPanel")) else { return false };
+    // SAFETY: on the main thread, and these are the panel's documented methods.
+    unsafe {
+        let there: bool = msg_send![class, sharedPreviewPanelExists];
+        if !there { return false }
+        let panel: Retained<NSPanel> = msg_send![class, sharedPreviewPanel];
+        let close = if front { panel.isKeyWindow() } else { panel.isVisible() };
+        if close { panel.close() }
+        close
+    }
+}
+
+/// macOS moves the window when its top strip is dragged, also from a field there, where dragging should select text.
+pub fn movable(on: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    if let Some(w) = NSApplication::sharedApplication(mtm).mainWindow() { w.setMovable(on) }
+}
 
 /// This app, when it runs as one and not as a bare program.
 fn bundle() -> Option<Retained<NSURL>> { let u = NSBundle::mainBundle().bundleURL(); u.path()?.to_string().ends_with(".app").then_some(u) }

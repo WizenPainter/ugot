@@ -57,7 +57,7 @@ fn support() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("
 /// where it is, because its files may be open and its key is kept under the same name.
 /// The version from the App Store keeps its mail in its sandbox, but the Keychain is the same one. Under a name of its
 /// own it can never replace the keys and passwords of a Ugot from the website.
-fn name() -> &'static str { if STORE { "Ugot App Store" } else { name_in(&support()) } }
+fn name() -> &'static str { if STORE && cfg!(feature = "driver") { "Ugot Trial" } else if STORE { "Ugot App Store" } else { name_in(&support()) } }
 fn name_in(support: &std::path::Path) -> &'static str {
     let has = |n: &str| support.join(n).join("mail.db").exists();
     if has("Courier") && !has("Ugot") { "Courier" } else { "Ugot" }
