@@ -1,0 +1,605 @@
+use ugot_core::{actions::Action, *};
+
+fn account(s: &Store) -> i64 {
+    let e = Endpoint::new("h", 1, Security::Tls);
+    let a = s.save_account(NewAccount { email: "Me@test.dev".into(), name: "Me".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings::imap(e.clone(), e, "me") }).unwrap();
+    for (p, r) in [("INBOX", Role::Inbox), ("Archive", Role::Archive), ("Sent", Role::Sent), ("Trash", Role::Trash)] { s.add_folder(a.id, p, r).unwrap(); }
+    a.id
+}
+fn folder(s: &Store, a: i64, r: Role) -> Folder { s.folders(a).unwrap().into_iter().find(|f| f.role == r).unwrap() }
+fn msg(s: &Store, a: i64, role: Role, id: &str, refs: &[&str], date: i64) -> IncomingMessage {
+    IncomingMessage { account_id: a, folder_id: folder(s, a, role).id, uid: date as u32, role, seen: false, flagged: false, message_id: format!("<{id}>"), references: refs.iter().map(|r| format!("<{r}>")).collect(),
+        subject: format!("Subject {id}"), from: if role == Role::Sent { Address::new("Me", "me@test.dev") } else { Address::new("Ana", "ana@people.dev") }, reply_to: vec![], to: vec![Address::new("Me", "me@test.dev")], cc: vec![], bcc: vec![],
+        date, text: "Café at noon".into(), html: String::new(), attachments: vec![], category: None, unsubscribe: None, list_id: false, bulk: false, extra: Default::default() }
+}
+fn inbox(s: &Store) -> Vec<ThreadSummary> { s.threads(&ThreadQuery::new(View::Inbox)).unwrap().threads }
+
+#[test]
+fn joins_threads_in_any_order() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Inbox, "3", &["2"], 3)).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    assert_eq!(inbox(&s).len(), 2);
+    s.ingest(&msg(&s, a, Role::Inbox, "2", &["1"], 2)).unwrap();
+    let t = inbox(&s);
+    assert_eq!((t.len(), t[0].count, t[0].subject.as_str()), (1, 3, "Subject 1"));
+}
+
+#[test]
+fn undo_restores_exactly_what_was() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Archive, "1", &[], 1)).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "2", &["1"], 2)).unwrap();
+    s.ingest(&msg(&s, a, Role::Sent, "3", &["2"], 3)).unwrap();
+    let id = inbox(&s)[0].id;
+    let roles = |s: &Store| s.thread(id).unwrap().unwrap().messages.iter().map(|m| m.role).collect::<Vec<_>>();
+    let mut events = s.subscribe();
+    let u = s.act(Action::Trash, &[id]).unwrap();
+    assert!(inbox(&s).is_empty());
+    assert_eq!(roles(&s), [Role::Trash; 3]);
+    assert_eq!(events.try_recv().unwrap(), Event::Changed);
+    assert_eq!(events.try_recv().unwrap(), Event::LocalChange { account_id: a });
+    s.undo(&u).unwrap();
+    assert_eq!(roles(&s), [Role::Archive, Role::Inbox, Role::Sent]);
+    s.act(Action::Trash, &[id]).unwrap();
+    s.act(Action::MoveToInbox, &[id]).unwrap();
+    assert_eq!(roles(&s), [Role::Inbox, Role::Inbox, Role::Sent]);
+}
+
+#[test]
+fn a_change_made_during_sync_stays_pending() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    let id = inbox(&s)[0].id;
+    s.act(Action::MarkRead, &[id]).unwrap();
+    let d = s.dirty(a).unwrap().remove(0);
+    s.act(Action::Star, &[id]).unwrap();
+    s.clear_dirty(d.id, d.version).unwrap();
+    assert_eq!(s.dirty(a).unwrap().len(), 1);
+    // and the server's view cannot overwrite it
+    assert!(s.placed(folder(&s, a, Role::Inbox).id).unwrap().is_empty());
+    s.set_server_flags(d.id, false, false).unwrap();
+    assert!(inbox(&s)[0].starred);
+}
+
+#[test]
+fn categories_follow_you_then_server_then_rules() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let shop = |id: &str, d| IncomingMessage { from: Address::new("Shop", "news@shop.dev"), unsubscribe: Some("https://shop.dev/u".into()), ..msg(&s, a, Role::Inbox, id, &[], d) };
+    s.ingest(&shop("1", 1)).unwrap();
+    s.ingest(&IncomingMessage { from: Address::new("", "x@mail.linkedin.com"), ..msg(&s, a, Role::Inbox, "2", &[], 2) }).unwrap();
+    s.ingest(&IncomingMessage { from: Address::new("", "x@notlinkedin.com"), ..msg(&s, a, Role::Inbox, "3", &[], 3) }).unwrap();
+    s.ingest(&IncomingMessage { category: Some(Category::Updates), ..msg(&s, a, Role::Inbox, "4", &[], 4) }).unwrap();
+    let cats = |s: &Store| inbox(s).iter().rev().map(|t| t.category).collect::<Vec<_>>();
+    assert_eq!(cats(&s), [Category::Promotions, Category::Social, Category::Primary, Category::Updates]);
+    let q = ThreadQuery { category: Some(Category::Social), ..ThreadQuery::new(View::Inbox) };
+    assert_eq!(s.threads(&q).unwrap().threads.len(), 1);
+    assert_eq!(s.unread_counts().unwrap().len(), 4);
+    s.set_sender_category("news@shop.dev", Some(Category::Primary)).unwrap();
+    assert_eq!(cats(&s)[0], Category::Primary);
+}
+
+#[test]
+fn mail_without_a_tab_is_never_hidden() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let all = [Category::Primary, Category::Social, Category::Promotions, Category::Updates, Category::Forums, Category::Other];
+    for (i, c) in all.iter().enumerate() { s.ingest(&IncomingMessage { category: Some(*c), ..msg(&s, a, Role::Inbox, &i.to_string(), &[], i as i64 + 1) }).unwrap(); }
+    // How many each tab shows, which must agree with the unread counts and the conversations' own word.
+    let tabs = |s: &Store| all.map(|c| {
+        let list = s.threads(&ThreadQuery { category: Some(c), ..ThreadQuery::new(View::Inbox) }).unwrap().threads;
+        assert!(list.iter().all(|t| t.category == c));
+        assert_eq!(s.unread_counts().unwrap().iter().filter(|u| u.category == c).map(|u| u.count).sum::<usize>(), list.len());
+        list.len()
+    });
+    assert_eq!(tabs(&s), [3, 1, 1, 1, 0, 0]);
+    s.set_account_tabs(a, Some(&[Category::Other])).unwrap();
+    assert_eq!((tabs(&s), s.accounts().unwrap()[0].tabs.clone()), ([1, 0, 0, 0, 0, 5], vec![Category::Primary, Category::Other]));
+    s.set_account_tabs(a, Some(&[])).unwrap();
+    assert_eq!(tabs(&s), [6, 0, 0, 0, 0, 0]);
+    s.set_account_tabs(a, Some(&all)).unwrap();
+    assert_eq!(tabs(&s), [1; 6]);
+    s.set_account_tabs(a, None).unwrap();
+
+    // Each account keeps its own tabs, also when both are listed together.
+    let e = Endpoint::new("h", 1, Security::Tls);
+    let b = s.save_account(NewAccount { email: "me@outlook.test".into(), name: String::new(), provider: Provider::Microsoft, auth: AuthKind::OAuth, settings: ServerSettings::imap(e.clone(), e, "me") }).unwrap().id;
+    s.add_folder(b, "INBOX", Role::Inbox).unwrap();
+    s.ingest(&IncomingMessage { category: Some(Category::Social), ..msg(&s, b, Role::Inbox, "9", &[], 9) }).unwrap();
+    assert_eq!(tabs(&s), [3, 1, 1, 1, 0, 1]);
+    assert_eq!(s.thread_ids(&ThreadQuery { limit: 2, ..ThreadQuery::new(View::Inbox) }).unwrap().len(), 7);
+}
+
+#[test]
+fn unread_counts_use_the_latest_message() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&IncomingMessage { category: Some(Category::Social), ..msg(&s, a, Role::Inbox, "1", &[], 1) }).unwrap();
+    s.ingest(&IncomingMessage { category: Some(Category::Updates), seen: true, ..msg(&s, a, Role::Inbox, "2", &["1"], 2) }).unwrap();
+    assert_eq!(s.unread_counts().unwrap(), [UnreadCount { account_id: a, category: Category::Updates, count: 1 }]);
+}
+
+#[test]
+fn searches_safely_and_without_accents() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    let n = |q: &str| s.search(q, None, 10).unwrap().len();
+    assert_eq!([n("cafe"), n("from:ana noo"), n("\"at noon\""), n("from:bob"), n("is:unread"), n("has:attachment")], [1, 1, 1, 0, 1, 0]);
+    for q in ["\"", "*", "NEAR(", "a\" OR \"b", "from:", "é:", "- AND", "'; DROP TABLE messages"] { s.search(q, None, 10).unwrap(); }
+}
+
+#[test]
+fn pages_without_gaps() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    for i in 1..=25 { s.ingest(&msg(&s, a, Role::Inbox, &i.to_string(), &[], 1 + i / 3)).unwrap(); }
+    let (mut q, mut seen) = (ThreadQuery { limit: 4, ..ThreadQuery::new(View::Inbox) }, vec![]);
+    loop { let p = s.threads(&q).unwrap(); seen.extend(p.threads.iter().map(|t| t.id)); q.after = p.next; if p.next.is_none() { break } }
+    assert_eq!(seen.len(), 25);
+    assert_eq!(seen.iter().collect::<std::collections::HashSet<_>>().len(), 25);
+}
+
+#[test]
+fn outbox_sends_once_and_admits_uncertainty() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let d = Draft { account_id: a, to: vec!["ana@people.dev".into()], ..Draft::default() };
+    assert!(s.enqueue(&Draft { to: vec!["a@b.c\r\nBcc: x@y.z".into()], ..d.clone() }, 0).is_err());
+    let did = s.save_draft(&d).unwrap();
+    let id = s.enqueue(&Draft { id: did, ..d.clone() }, 100).unwrap();
+    assert!(s.drafts().unwrap().is_empty());
+    assert!(s.claim_due(99).unwrap().is_empty());
+    assert_eq!(s.claim_due(100).unwrap().len(), 1);
+    assert!(s.claim_due(100).unwrap().is_empty());
+    assert!(s.cancel_send(id).unwrap().is_none());
+    s.recover_outbox().unwrap();
+    assert_eq!(s.outbox().unwrap()[0].status, SendStatus::Failed);
+    assert!(s.cancel_send(id).unwrap().is_some());
+}
+
+#[test]
+fn snooze_hides_wakes_and_replies_end_it() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "2", &[], 2)).unwrap();
+    let id = inbox(&s)[1].id;
+    s.act(Action::Snooze(50), &[id]).unwrap();
+    assert_eq!(inbox(&s).len(), 1);
+    assert!(s.wake_snoozed(49).unwrap().is_empty());
+    assert_eq!(s.wake_snoozed(50).unwrap(), [id]);
+    assert_eq!(inbox(&s)[0].id, id);
+    s.act(Action::Snooze(99), &[id]).unwrap();
+    let new = s.ingest(&msg(&s, a, Role::Inbox, "9", &["1"], 9)).unwrap().unwrap();
+    s.announce(new).unwrap();
+    assert_eq!(inbox(&s).len(), 2);
+}
+
+#[test]
+fn file_is_encrypted_and_needs_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.db");
+    let secrets = MemorySecrets::default();
+    let key = secrets::database_key(&secrets, false).unwrap();
+    let s = Store::open(&path, &key).unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    assert_eq!(inbox(&s).len(), 1); // through the reader connection
+    drop(s);
+    for f in std::fs::read_dir(dir.path()).unwrap() {
+        let b = std::fs::read(f.unwrap().path()).unwrap();
+        assert!(!b.windows(4).any(|w| w == b"noon") && !b.starts_with(b"SQLite format"));
+    }
+    assert!(Store::open(&path, &[0; 32]).is_err());
+    assert_eq!(secrets::database_key(&secrets, true).unwrap(), key);
+    assert!(secrets::database_key(&MemorySecrets::default(), true).is_err());
+    assert_eq!(inbox(&Store::open(&path, &key).unwrap()).len(), 1);
+}
+
+#[test]
+fn a_change_of_servers_forgets_places_but_not_mail() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let id = s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap().unwrap();
+    s.link_remote(a, "r1", Some(id)).unwrap();
+    s.act(Action::MarkRead, &[inbox(&s)[0].id]).unwrap();
+    let save = |protocol, host: &str| {
+        let e = Endpoint::new(host, 1, Security::Tls);
+        s.save_account(NewAccount { email: "me@test.dev".into(), name: "Me".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings { protocol, ..ServerSettings::imap(e.clone(), e, "me") } }).unwrap();
+    };
+    // The same server again changes nothing.
+    save(Protocol::Imap, "H");
+    assert!(s.location(id).unwrap().is_some() && s.oldest_unplaced(a).unwrap().is_none());
+    save(Protocol::Imap, "other");
+    assert!(s.folders(a).unwrap().is_empty() && s.location(id).unwrap().is_none() && s.remote(a).unwrap().is_empty());
+    assert_eq!((s.oldest_unplaced(a).unwrap(), s.dirty(a).unwrap().len(), inbox(&s).len()), (Some(1), 1, 1));
+
+    // With POP no change waits for a server.
+    save(Protocol::Pop, "other");
+    assert!(s.dirty(a).unwrap().is_empty());
+    let u = s.act(Action::Trash, &[inbox(&s)[0].id]).unwrap();
+    s.undo(&u).unwrap();
+    assert!(s.dirty(a).unwrap().is_empty() && inbox(&s).len() == 1);
+    s.link_remote(a, "r1", Some(id)).unwrap();
+    s.removed_elsewhere(id).unwrap();
+    assert_eq!(s.remote(a).unwrap()["r1"], None);
+}
+
+#[test]
+fn only_unread() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let add = |role, id: &str, refs: &[&str], date, seen, flagged| s.ingest(&IncomingMessage { seen, flagged, ..msg(&s, a, role, id, refs, date) }).unwrap().unwrap();
+    add(Role::Inbox, "read", &[], 1, true, true);
+    add(Role::Inbox, "new", &[], 2, false, false);
+    // Read in the inbox, with an unread reply in the archive: the list marks it as unread too.
+    add(Role::Inbox, "mixed", &[], 3, true, true);
+    add(Role::Archive, "mixed2", &["mixed"], 4, false, false);
+    add(Role::Trash, "gone", &[], 5, false, false);
+    add(Role::Inbox, "half", &[], 6, true, false);
+    add(Role::Trash, "half2", &["half"], 7, false, false);
+    let ask = |view, keep: Option<Vec<i64>>| { let q = ThreadQuery { unread: keep, ..ThreadQuery::new(view) }; let p = s.threads(&q).unwrap().threads; assert_eq!(p.iter().map(|t| t.id).collect::<Vec<_>>(), s.thread_ids(&q).unwrap()); p };
+    for view in [View::Inbox, View::Starred, View::Snoozed, View::Sent, View::Archive, View::Trash] {
+        let want: Vec<i64> = ask(view, None).iter().filter(|t| t.unread).map(|t| t.id).collect();
+        assert_eq!(ask(view, Some(vec![])).iter().map(|t| t.id).collect::<Vec<_>>(), want, "{view:?}");
+    }
+    let new = ask(View::Inbox, Some(vec![]))[1].id;
+    s.act(Action::MarkRead, &[new]).unwrap();
+    assert_eq!(ask(View::Inbox, Some(vec![])).len(), 1);
+    let kept = ask(View::Inbox, Some(vec![new]));
+    assert!(kept.len() == 2 && kept.iter().any(|t| t.id == new && !t.unread));
+    // Keeping one does not bring it back from elsewhere.
+    s.act(Action::Archive, &[new]).unwrap();
+    assert_eq!(ask(View::Inbox, Some(vec![new])).len(), 1);
+    // Pages agree with the whole list, and tabs still apply.
+    let q = ThreadQuery { unread: Some(vec![]), limit: 1, category: Some(Category::Primary), ..ThreadQuery::new(View::Inbox) };
+    let p = s.threads(&q).unwrap();
+    assert!(p.threads.len() == 1 && s.threads(&ThreadQuery { after: p.next, ..q.clone() }).unwrap().threads.is_empty());
+    assert!(s.threads(&ThreadQuery { category: Some(Category::Social), ..q }).unwrap().threads.is_empty());
+    let found = |keep: Option<&[i64]>| s.search_in("noon", None, None, keep, 50).unwrap().len();
+    assert_eq!((found(None), found(Some(&[])), found(Some(&[new]))), (4, 1, 2));
+}
+
+/// 50,000 messages: listing and deleting must stay far below one frame's notice.
+#[test]
+#[ignore = "timing; run with --release -- --ignored"]
+fn big_mailbox_is_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("mail.db"), &[7; 32]).unwrap();
+    let a = account(&s);
+    for i in 1..=50_000 { s.ingest(&IncomingMessage { seen: i % 25 != 0, ..msg(&s, a, if i % 5 == 0 { Role::Inbox } else { Role::Archive }, &i.to_string(), &[], i) }).unwrap(); }
+    let time = |n: &str, f: &mut dyn FnMut()| { let t = std::time::Instant::now(); for _ in 0..20 { f(); } println!("{n}: {:?}", t.elapsed() / 20); };
+    let q = ThreadQuery { category: Some(Category::Primary), ..ThreadQuery::new(View::Inbox) };
+    time("list inbox (10,000 conversations)", &mut || { s.threads(&q).unwrap(); });
+    time("unread counts", &mut || { s.unread_counts().unwrap(); });
+    time("only unread", &mut || { s.threads(&ThreadQuery { unread: Some(vec![]), ..q.clone() }).unwrap(); });
+    for w in ["s", "su", "sub", "subject 49", "noon"] { time(&format!("palette: {w:?}"), &mut || { s.search(w, None, 6).unwrap(); }); }
+    time("palette: people", &mut || { s.contacts("ana", 4).unwrap(); });
+    for i in 0..5_000 { s.ingest(&IncomingMessage { to: vec![Address::new("Ana", "ana@people.dev")], ..msg(&s, a, Role::Sent, &format!("s{i}"), &[], 60_000 + i) }).unwrap(); }
+    // The worst case: everything in the mailbox is from this one person.
+    time("a person's card", &mut || { assert_eq!(s.person("ana@people.dev").unwrap().received, 50_000); });
+    time("mail with a person", &mut || { s.search("with:ana@people.dev", None, 50).unwrap(); });
+    time("search", &mut || { s.search("subject:4999", None, 50).unwrap(); });
+    let ids: Vec<i64> = s.threads(&q).unwrap().threads.iter().map(|t| t.id).collect();
+    let mut i = 0;
+    time("delete", &mut || { s.act(Action::Trash, &[ids[i]]).unwrap(); i += 1; });
+    let t = std::time::Instant::now();
+    let all = s.thread_ids(&q).unwrap();
+    let undo = s.act(Action::Trash, &all).unwrap();
+    println!("delete all {}: {:?}", all.len(), t.elapsed());
+    s.undo(&undo).unwrap();
+}
+
+fn own(s: &Store, a: i64, name: &str) -> i64 { s.user_folders().unwrap().iter().find(|f| f.account_id == a && f.name == name).unwrap_or_else(|| panic!("no folder {name}")).id }
+fn within(s: &Store, folder: i64) -> Vec<String> { s.threads(&ThreadQuery { folder: Some(folder), ..ThreadQuery::new(View::Inbox) }).unwrap().threads.into_iter().map(|t| t.subject).collect() }
+/// An account with the folders Clients, Clients/Acme and Travel.
+fn with_folders(labels: bool) -> (Store, i64) {
+    use ugot_core::folders::{FolderStyle, FoundFolder};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.set_folder_style(a, &FolderStyle { delimiter: ".".into(), prefix: "".into() }, labels).unwrap();
+    s.found_folders(a, &["Clients", "Clients/Acme", "Travel"].map(|n| FoundFolder { path: n.replace('/', "."), name: n.into() })).unwrap();
+    (s, a)
+}
+
+#[test]
+fn mail_in_a_folder_is_in_no_other_list_but_is_found() {
+    let (s, a) = with_folders(false);
+    let acme = own(&s, a, "Clients/Acme");
+    let place = s.synced_folders(a).unwrap().into_iter().find(|f| f.id == acme).unwrap();
+    s.ingest(&IncomingMessage { folder_id: acme, role: Role::Folder, uid: 7, ..msg(&s, a, Role::Inbox, "f", &[], 10) }).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "i", &[], 20)).unwrap();
+    assert_eq!((inbox(&s).len(), s.threads(&ThreadQuery::new(View::Archive)).unwrap().threads.len(), within(&s, acme).len()), (1, 0, 1));
+    assert_eq!(s.folder_unread().unwrap(), [(acme, 1)].into());
+    let only_unread = || s.threads(&ThreadQuery { folder: Some(acme), unread: Some(vec![]), ..ThreadQuery::new(View::Archive) }).unwrap().threads.len();
+    let id = s.search("in:acme", None, 9).unwrap()[0].id;
+    assert_eq!((only_unread(), s.search_in("f", None, Some(acme), Some(&[]), 9).unwrap().len()), (1, 1));
+    let undo = s.act(Action::MarkRead, &[id]).unwrap();
+    assert_eq!(only_unread(), 0);
+    s.undo(&undo).unwrap();
+    let t = &s.search("in:acme", None, 9).unwrap()[0];
+    assert_eq!(t.folders, [acme]);
+    assert_eq!((s.search("in:\"Clients/Acme\" is:unread", None, 9).unwrap().len(), s.search("in:nowhere", None, 9).unwrap().len(), s.search_in("is:unread", None, Some(acme), None, 9).unwrap().len(), s.search("is:unread", None, 9).unwrap().len()), (1, 0, 1, 2));
+    // The copy in the inbox wins, and one in the archive does not take it out of its folder.
+    s.act(Action::Archive, &[t.id]).unwrap();
+    assert!(within(&s, acme).is_empty() && s.threads(&ThreadQuery::new(View::Archive)).unwrap().threads.len() == 1);
+    let d = &s.dirty(a).unwrap()[0];
+    assert_eq!((d.role, d.folder_id, d.uid, d.filed.len()), (Role::Archive, Some(place.id), Some(7), 0));
+}
+
+#[test]
+fn moving_and_undoing_in_folders() {
+    let (s, a) = with_folders(false);
+    let (acme, travel) = (own(&s, a, "Clients/Acme"), own(&s, a, "Travel"));
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 10)).unwrap();
+    s.ingest(&msg(&s, a, Role::Sent, "2", &["1"], 20)).unwrap();
+    let t = inbox(&s)[0].id;
+    let roles = |s: &Store| s.thread(t).unwrap().unwrap().messages.iter().map(|m| m.role).collect::<Vec<_>>();
+    let undo = s.act(Action::Move(acme), &[t]).unwrap();
+    // Your own answer stays in Sent.
+    assert_eq!((roles(&s), within(&s, acme).len()), (vec![Role::Folder, Role::Sent], 1));
+    s.act(Action::Move(travel), &[t]).unwrap();
+    assert_eq!((within(&s, acme).len(), within(&s, travel).len()), (0, 1));
+    s.undo(&undo).unwrap();
+    assert_eq!((roles(&s), within(&s, travel).len()), (vec![Role::Inbox, Role::Sent], 0));
+    // What the server refuses goes back, unless the user has changed his mind meanwhile.
+    s.act(Action::Move(travel), &[t]).unwrap();
+    let d = s.dirty(a).unwrap().into_iter().find(|d| d.role == Role::Folder).unwrap();
+    s.act(Action::Move(acme), &[t]).unwrap();
+    assert!(!s.put_back(d.id, d.version).unwrap());
+    let d = s.dirty(a).unwrap().into_iter().find(|d| d.role == Role::Folder).unwrap();
+    assert!(s.put_back(d.id, d.version).unwrap());
+    assert_eq!((inbox(&s).len(), within(&s, acme).len()), (1, 0));
+    // Never into another account.
+    let b = { let e = Endpoint::new("h", 1, Security::Tls); s.save_account(NewAccount { email: "other@test.dev".into(), name: String::new(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings::imap(e.clone(), e, "o") }).unwrap().id };
+    s.set_folder_style(b, &ugot_core::folders::FolderStyle { delimiter: "/".into(), prefix: "".into() }, false).unwrap();
+    let other = s.create_folder(b, "Theirs").unwrap();
+    assert!(s.act(Action::Move(other), &[t]).unwrap_err().to_string().contains("another account"));
+}
+
+#[test]
+fn labels_add_up() {
+    let (s, a) = with_folders(true);
+    let (acme, travel) = (own(&s, a, "Clients/Acme"), own(&s, a, "Travel"));
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 10)).unwrap();
+    let t = inbox(&s)[0].id;
+    let filed = |s: &Store| s.dirty(a).unwrap().first().map(|d| d.filed.clone()).unwrap_or_default();
+    s.act(Action::Label(travel), &[t]).unwrap();
+    assert_eq!((inbox(&s)[0].folders.clone(), filed(&s)), (vec![travel], vec![(travel, 1)]));
+    let d = s.dirty(a).unwrap().remove(0);
+    s.clear_dirty(d.id, d.version).unwrap();
+    // Moving is a label more and the inbox less.
+    let undo = s.act(Action::Move(acme), &[t]).unwrap();
+    assert!(inbox(&s).is_empty() && within(&s, acme).len() == 1 && within(&s, travel).len() == 1);
+    assert_eq!(filed(&s).iter().find(|f| f.0 == acme), Some(&(acme, 1)));
+    s.undo(&undo).unwrap();
+    // Taken away again, in case the server has it already.
+    assert_eq!(filed(&s).iter().find(|f| f.0 == acme), Some(&(acme, -1)));
+    assert_eq!(inbox(&s)[0].folders, [travel]);
+    s.act(Action::Unlabel(travel), &[t]).unwrap();
+    assert!(inbox(&s)[0].folders.is_empty());
+    let d = s.dirty(a).unwrap().remove(0);
+    s.clear_dirty(d.id, d.version).unwrap();
+    s.act(Action::MarkRead, &[t]).unwrap();
+    assert!(filed(&s).is_empty());
+    // Deleting a label leaves its mail alone.
+    s.act(Action::Label(travel), &[t]).unwrap();
+    s.delete_folder(travel).unwrap();
+    s.folder_done(&s.folder_changes(a).unwrap()[0], "").unwrap();
+    assert!(inbox(&s).len() == 1 && s.user_folders().unwrap().iter().all(|f| f.id != travel));
+}
+
+#[test]
+fn folders_are_made_renamed_and_deleted_with_care() {
+    let (s, a) = with_folders(false);
+    let (clients, acme) = (own(&s, a, "Clients"), own(&s, a, "Clients/Acme"));
+    let paths = |s: &Store| { let mut v: Vec<String> = s.synced_folders(a).unwrap().into_iter().map(|f| f.path).collect(); v.sort(); v };
+    // One that exists is used, whatever its capitals, and what is missing is made.
+    assert_eq!(s.create_folder(a, " clients / ACME ").unwrap(), acme);
+    let new = s.create_folder(a, "Clients/Año/2026").unwrap();
+    assert_eq!(s.folder_changes(a).unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Clients.A&APE-o", "Clients.A&APE-o.2026"]);
+    for bad in ["", "a//b", "a.b", "x*", &"x".repeat(61)] { assert!(s.create_folder(a, bad).is_err(), "{bad}"); }
+    for f in s.folder_changes(a).unwrap() { s.folder_done(&f, &f.path).unwrap(); }
+    // The server goes on calling it by the old name until it has the new one.
+    s.rename_folder(clients, "Customers").unwrap();
+    s.rename_folder(new, "2027").unwrap();
+    assert_eq!(own(&s, a, "Customers/Año/2027"), new);
+    assert!(paths(&s).contains(&"Clients.Acme".to_string()) && s.rename_folder(clients, "travel").is_err());
+    let c = s.folder_changes(a).unwrap();
+    assert_eq!((c[0].was.as_str(), c[0].path.as_str(), c.len()), ("Clients", "Customers", 2));
+    s.folder_done(&c[0], &c[0].path).unwrap();
+    assert_eq!(paths(&s), ["Customers", "Customers.A&APE-o", "Customers.A&APE-o.2026", "Customers.Acme", "Travel"]);
+    let c = s.folder_changes(a).unwrap();
+    assert_eq!((c[0].was.as_str(), c[0].path.as_str(), c.len()), ("Customers.A&APE-o.2026", "Customers.A&APE-o.2027", 1));
+    s.folder_refused(&c[0]).unwrap();
+    assert_eq!((own(&s, a, "Customers/Año/2026"), s.folder_changes(a).unwrap().len()), (new, 0));
+    s.rename_folder(clients, "Clients").unwrap();
+    s.folder_refused(&s.folder_changes(a).unwrap()[0]).unwrap();
+    assert_eq!((own(&s, a, "Customers/Acme"), paths(&s).len()), (acme, 5));
+    // Only an empty one can go.
+    assert!(s.delete_folder(clients).unwrap_err().to_string().contains("folders in it"));
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 10)).unwrap();
+    s.act(Action::Move(acme), &[inbox(&s)[0].id]).unwrap();
+    assert!(s.delete_folder(acme).unwrap_err().to_string().contains("not empty"));
+    s.delete_folder(new).unwrap();
+    assert!(s.user_folders().unwrap().iter().all(|f| f.id != new));
+    s.folder_refused(&s.folder_changes(a).unwrap()[0]).unwrap();
+    assert_eq!(own(&s, a, "Customers/Año/2026"), new);
+    // A folder the server will not make takes its mail back to where that is.
+    let t = s.search("in:acme", None, 9).unwrap()[0].id;
+    let odd = s.create_folder(a, "Odd/Deep").unwrap();
+    s.act(Action::Move(odd), &[t]).unwrap();
+    s.folder_refused(&s.folder_changes(a).unwrap()[0]).unwrap();
+    assert!(inbox(&s).len() == 1 && s.folder_changes(a).unwrap().is_empty());
+}
+
+#[test]
+fn knows_people() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let bo = |id: &str, date, bcc: Vec<Address>| IncomingMessage { to: vec![Address::new("Bo", "Bo@people.dev")], cc: vec![Address::new("Ana", "ana@people.dev")], bcc, ..msg(&s, a, Role::Sent, id, &[], date) };
+    let now = now_ms();
+    s.ingest(&IncomingMessage { attachments: vec![Attachment { part: "2".into(), filename: "a.pdf".into(), mime: "application/pdf".into(), size: 9 }], ..msg(&s, a, Role::Inbox, "1", &[], now - 9000) }).unwrap();
+    for i in 0..3 { s.ingest(&bo(&format!("s{i}"), now - 5000 + i, vec![])).unwrap(); }
+    s.ingest(&bo("old", 1000, vec![Address::new("Cy", "cy@people.dev")])).unwrap();
+    let p = s.person("ANA@people.dev").unwrap();
+    assert_eq!((p.wrote, p.received, p.first, p.last, p.recent.len(), p.shown(), p.files[0].filename.as_str()), (4, 1, Some(1000), Some(now - 4998), 5, "Ana", "a.pdf"));
+    assert_eq!(s.person("cy@people.dev").unwrap().wrote, 1);
+    assert_eq!(s.person("nobody@people.dev").unwrap().shown(), "nobody@people.dev");
+    let with = |q: &str| s.search(q, None, 50).unwrap().len();
+    assert_eq!((with("with:ana@people.dev"), with("with:cy@people.dev"), with("with:na@people.dev"), with("is:vip")), (5, 1, 0, 0));
+    // Lately counts: Cy was written to once, long ago; a name of the user's own is found and shown, never sent on.
+    s.ingest(&IncomingMessage { to: vec![Address::new("Zed", "zed@people.dev")], ..msg(&s, a, Role::Sent, "z", &[], now) }).unwrap();
+    assert_eq!(s.contacts("people", 9).unwrap().iter().map(|a| a.email.split('@').next().unwrap().to_string()).collect::<Vec<_>>(), ["ana", "bo", "zed", "cy"]);
+    s.rename_person("Ana@people.dev", " Boss ").unwrap();
+    s.set_vip("ana@people.dev", true).unwrap();
+    assert_eq!((s.contacts("boss", 9).unwrap()[0].email.as_str(), with("is:vip")), ("ana@people.dev", 1));
+    let t = inbox(&s).remove(0);
+    assert_eq!((t.senders[0].as_str(), s.thread(t.id).unwrap().unwrap().messages[0].from.name.as_str()), ("Boss", "Ana"));
+    assert_eq!(s.known_as(["ANA@people.dev", "bo@people.dev"].into_iter()).unwrap().into_iter().collect::<Vec<_>>(), [("ana@people.dev".to_string(), ("Boss".to_string(), true))]);
+}
+
+#[test]
+fn remembers_blind_copies() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let d = Draft { account_id: a, to: vec!["bo@people.dev".into()], bcc: vec!["cy@people.dev".into()], subject: "Plan".into(), ..Default::default() };
+    let send = |s: &Store, d: &Draft| { let id = s.enqueue(d, 0).unwrap(); let m = s.outbox().unwrap().remove(0).message_id; s.sent(id).unwrap(); m };
+    let copy = |id: &str, role, bcc: Vec<Address>| { let m = IncomingMessage { message_id: id.into(), subject: "Plan".into(), bcc, ..msg(&s, a, role, "x", &[], now_ms()) }; let id = s.ingest(&m).unwrap().unwrap(); s.message(id).unwrap().unwrap() };
+    let emails = |m: &Message| m.bcc.as_ref().map(|b| b.iter().map(|a| a.email.clone()).collect::<Vec<_>>());
+    let m = copy(&send(&s, &d), Role::Sent, vec![]);
+    assert_eq!((emails(&m), s.person("cy@people.dev").unwrap().wrote), (Some(vec!["cy@people.dev".into()]), 1));
+    // From another program the header tells, also that there is none. One of ours from before this was kept: nobody knows.
+    assert_eq!(emails(&copy("<other@x>", Role::Sent, vec![Address::new("", "di@people.dev")])), Some(vec!["di@people.dev".into()]));
+    assert_eq!(emails(&copy("<plain@x>", Role::Sent, vec![])), Some(vec![]));
+    let old = copy("<0123456789abcdef0123456789abcdef@test.dev>", Role::Sent, vec![]);
+    assert_eq!((emails(&old), emails(&copy("<in@x>", Role::Inbox, vec![]))), (None, None));
+    s.set_bcc(old.id, &[Address::new("", "ed@people.dev")]).unwrap();
+    assert_eq!(emails(&s.message(old.id).unwrap().unwrap()), Some(vec!["ed@people.dev".into()]));
+}
+
+/// Outlook renames what it sends.
+#[test]
+fn finds_blind_copies_under_another_id() {
+    let s = Store::open_in_memory().unwrap();
+    let e = Endpoint::new("h", 1, Security::Tls);
+    let a = s.save_account(NewAccount { email: "me@outlook.com".into(), name: "".into(), provider: Provider::Microsoft, auth: AuthKind::OAuth, settings: ServerSettings::imap(e.clone(), e, "me") }).unwrap().id;
+    s.add_folder(a, "Sent", Role::Sent).unwrap();
+    let id = s.enqueue(&Draft { account_id: a, to: vec!["bo@people.dev".into()], bcc: vec!["cy@people.dev".into()], subject: "Plan".into(), ..Default::default() }, 0).unwrap();
+    s.sent(id).unwrap();
+    let copy = |id: &str, subject: &str| { let id = s.ingest(&IncomingMessage { subject: subject.into(), ..msg(&s, a, Role::Sent, id, &[], now_ms()) }).unwrap().unwrap(); s.message(id).unwrap().unwrap().bcc.unwrap().len() };
+    assert_eq!((copy("1", "Other"), copy("2", "Plan"), copy("3", "Plan")), (0, 1, 0));
+}
+
+fn titles(s: &Store, v: View) -> Vec<String> { s.threads(&ThreadQuery::new(v)).unwrap().threads.into_iter().map(|t| t.subject).collect() }
+
+#[test]
+fn spam_is_in_its_own_list_and_nowhere_else() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.add_folder(a, "Junk", Role::Spam).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    // Forged to look like an answer to real mail.
+    s.ingest(&IncomingMessage { from: Address::new("Prince", "prince@spam.dev"), flagged: true, ..msg(&s, a, Role::Spam, "2", &["1"], 2) }).unwrap();
+    let id = inbox(&s)[0].id;
+    assert_eq!((inbox(&s)[0].count, s.thread(id).unwrap().unwrap().messages.len(), s.thread_in(id, View::Spam).unwrap().unwrap().messages.len()), (1, 1, 1));
+    assert_eq!((titles(&s, View::Spam), titles(&s, View::Starred), s.contacts("prince", 5).unwrap()), (vec!["Subject 2".to_string()], vec![], vec![]));
+    let found = |q: &str| s.search(q, None, 9).unwrap().into_iter().map(|t| t.subject).collect::<Vec<_>>();
+    assert_eq!((found("subject:2"), found("in:spam"), found("in:spam noon")), (vec![], vec!["Subject 2".to_string()], vec!["Subject 2".to_string()]));
+
+    // Reported and taken back. What you wrote yourself is never spam.
+    s.ingest(&msg(&s, a, Role::Sent, "3", &["1"], 3)).unwrap();
+    let u = s.act(Action::Spam, &[id]).unwrap();
+    assert_eq!((inbox(&s).len(), titles(&s, View::Spam).len(), titles(&s, View::Sent).len()), (0, 1, 1));
+    s.undo(&u).unwrap();
+    assert_eq!((inbox(&s).len(), s.thread_in(id, View::Spam).unwrap().unwrap().messages.len()), (1, 1));
+    s.act(Action::NotSpam, &[id]).unwrap();
+    assert_eq!((titles(&s, View::Spam).len(), s.thread(id).unwrap().unwrap().messages.len()), (0, 3));
+}
+
+#[test]
+fn one_message_is_deleted_and_restored_without_the_others() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let first = s.ingest(&msg(&s, a, Role::Archive, "1", &[], 1)).unwrap().unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "2", &["1"], 2)).unwrap();
+    let id = inbox(&s)[0].id;
+    let u = s.trash_messages(&[first]).unwrap();
+    assert_eq!((s.thread(id).unwrap().unwrap().messages.len(), titles(&s, View::Trash)), (1, vec!["Subject 1".to_string()]));
+    s.undo(&u).unwrap();
+    assert!(titles(&s, View::Trash).is_empty() && s.message(first).unwrap().unwrap().role == Role::Archive);
+    s.trash_messages(&[first]).unwrap();
+    s.act(Action::Archive, &[id]).unwrap();
+    // Taking the rest out of the archive leaves it in the bin.
+    s.act(Action::MoveToInbox, &[id]).unwrap();
+    assert_eq!(s.message(first).unwrap().unwrap().role, Role::Trash);
+    s.act(Action::Restore, &[id]).unwrap();
+    assert_eq!(s.message(first).unwrap().unwrap().role, Role::Inbox);
+}
+
+#[test]
+fn only_what_is_in_trash_or_spam_is_deleted_for_good() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let keep = s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap().unwrap();
+    let old = s.ingest(&msg(&s, a, Role::Inbox, "2", &[], 2)).unwrap().unwrap();
+    let u = s.trash_messages(&[old]).unwrap();
+    assert_eq!(s.discarded(View::Trash, None, None).unwrap(), (vec![old], 1));
+    assert_eq!((s.discarded(View::Trash, Some(&[]), None).unwrap().1, s.discarded(View::Inbox, None, None).unwrap().1), (0, 0));
+    assert_eq!(s.purge(&[keep, old]).unwrap(), 1);
+    assert!(titles(&s, View::Trash).is_empty() && s.search("in:trash", None, 9).unwrap().is_empty() && inbox(&s).len() == 1);
+    // There is no way back, and it waits until the server has done it.
+    s.undo(&u).unwrap();
+    let d = s.dirty(a).unwrap();
+    assert_eq!((d.len(), d[0].role), (1, Role::Gone));
+    s.clear_dirty(old, d[0].version).unwrap();
+    assert_eq!(s.dirty(a).unwrap().len(), 1);
+    // The copy still on the server does not bring it back.
+    s.ingest(&msg(&s, a, Role::Inbox, "2", &[], 2)).unwrap();
+    assert_eq!(inbox(&s).len(), 1);
+    // Unless it had reached the bin there, and another app took it out. Whether its number is still known makes no difference.
+    let bin = s.folders(a).unwrap().into_iter().find(|f| f.role == Role::Trash).unwrap().id;
+    for uid in [Some(7), None] {
+        let id = s.ingest(&msg(&s, a, Role::Trash, &format!("r{uid:?}"), &[], 3)).unwrap().unwrap();
+        s.purge(&[id]).unwrap();
+        s.set_position(id, bin, uid).unwrap();
+        s.ingest(&msg(&s, a, Role::Inbox, &format!("r{uid:?}"), &[], 3)).unwrap();
+        assert_eq!((s.message(id).unwrap().unwrap().role, s.dirty(a).unwrap().len()), (Role::Inbox, 1), "{uid:?}");
+    }
+    s.purged(old).unwrap();
+    s.purged(keep).unwrap();
+    assert!(s.message(old).unwrap().is_none() && s.message(keep).unwrap().is_some());
+}
+
+#[test]
+fn blocked_senders_and_muted_conversations_skip_the_inbox() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let arrive = |m: &IncomingMessage| { let id = s.ingest(m).unwrap().unwrap(); s.announce(id).unwrap(); s.message(id).unwrap().unwrap().role };
+    let from = |id: &str, who: &str, refs: &[&str], date| IncomingMessage { from: Address::new("", who), category: Some(Category::Primary), ..msg(&s, a, Role::Inbox, id, refs, date) };
+    assert_eq!(arrive(&from("1", "pest@x.dev", &[], 1)), Role::Inbox);
+    assert!(s.block("me@test.dev", Role::Trash).is_err() && s.block("nonsense", Role::Trash).is_err() && s.block("pest@x.dev", Role::Inbox).is_err());
+    s.block(" Pest@x.dev", Role::Trash).unwrap();
+    let mut events = s.subscribe();
+    assert_eq!((arrive(&from("2", "PEST@x.dev", &[], 2)), inbox(&s).len()), (Role::Trash, 1));
+    let news = |events: &mut tokio::sync::broadcast::Receiver<Event>| std::iter::from_fn(|| events.try_recv().ok()).filter(|e| matches!(e, Event::NewMail { .. })).count();
+    assert_eq!((news(&mut events), s.dirty(a).unwrap().len()), (0, 1));
+    s.block("pest@x.dev", Role::Spam).unwrap();
+    assert_eq!((arrive(&from("3", "pest@x.dev", &[], 3)), s.blocked().unwrap().len()), (Role::Spam, 1));
+    s.unblock("pest@x.dev").unwrap();
+    assert_eq!(arrive(&from("4", "pest@x.dev", &[], 4)), Role::Inbox);
+
+    arrive(&from("5", "ana@x.dev", &[], 5));
+    let id = inbox(&s)[0].id;
+    let u = s.act(Action::Mute, &[id]).unwrap();
+    assert!(inbox(&s)[0].muted);
+    news(&mut events);
+    assert_eq!((arrive(&from("6", "bo@x.dev", &["5"], 6)), news(&mut events)), (Role::Archive, 0));
+    s.undo(&u).unwrap();
+    assert_eq!((arrive(&from("7", "bo@x.dev", &["5"], 7)), news(&mut events)), (Role::Inbox, 1));
+}

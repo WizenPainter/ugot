@@ -1,0 +1,62 @@
+name: Release
+
+# A tag such as v0.1.0 builds, signs and notarizes the app here, and publishes it as a release.
+# The attestation ties the download to this commit: gh attestation verify Ugot.dmg -R WizenPainter/ugot
+#
+# Repository secrets: MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD (the Developer ID certificate with
+# its key), APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID (for notarization).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version
+        run: |
+          V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          [ "$GITHUB_REF_NAME" = "v$V" ] || { echo "::error::$GITHUB_REF_NAME is not v$V"; exit 1; }
+          echo "V=$V" >> "$GITHUB_ENV"
+      - name: Rust
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Certificate
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/build.keychain-db"; KP=$(openssl rand -base64 24)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KP" "$K"; security set-keychain-settings -lut 21600 "$K"; security unlock-keychain -p "$KP" "$K"
+          security import "$RUNNER_TEMP/cert.p12" -P "$PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$K"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$K" >/dev/null
+          security list-keychains -d user -s "$K" $(security list-keychains -d user | tr -d '"')
+      - name: Build
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "$APPLE_APP_PASSWORD" ] || { echo "::error::The secrets for notarization are missing"; exit 1; }
+          ./make_app.sh && ./make_dmg.sh
+          cp "Ugot-$V.dmg" Ugot.dmg   # the name the website links to
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: Ugot.dmg
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$V" Ugot.dmg "Ugot-$V.dmg" --title "Ugot $V" --generate-notes --latest
+      - name: Remove the certificate
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true

@@ -1,0 +1,357 @@
+//! What the user does to mail, what sync needs to carry it out, drafts and the outbox.
+//!
+//! An action changes the local copy and returns at once. Sync hears
+//! [`Event::LocalChange`], reads [`Store::dirty`], makes the server match, and
+//! confirms with [`Store::clear_dirty`]. The network is never on the user's path.
+
+use crate::{daily::HIDDEN, *};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action { Archive, MoveToInbox, Trash, MarkRead, MarkUnread, Star, Unstar, Snooze(i64), Unsnooze,
+    /// What others wrote in them goes to Spam, and back to the inbox.
+    Spam, NotSpam,
+    /// Out of Trash, leaving the rest of the conversation where it is.
+    Restore,
+    /// New replies skip the inbox.
+    Mute, Unmute,
+    /// Into this folder. With labels: give it the label and archive it.
+    Move(i64), Label(i64), Unlabel(i64) }
+
+/// Counts a change the server has to hear about. With POP there is nobody to tell.
+pub(crate) const DIRTY: &str = "dirty = dirty + (SELECT json_extract(settings, '$.protocol') IS NOT 'pop' FROM accounts a WHERE a.id = account_id)";
+
+/// Exactly how things were before, so undo restores that and nothing else.
+#[derive(Debug, Clone, Default)]
+pub struct Undo { pub(crate) messages: Vec<Before>, pub(crate) threads: Vec<(i64, Option<i64>, bool)>, pub(crate) reminders: Vec<crate::later::Before> }
+pub(crate) type Before = (i64, Role, bool, bool, BTreeSet<i64>);
+
+/// A message whose local state the server does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirtyMessage { /// The user's folders it is in, and with labels: 1 for one added here, -1 for one taken away.
+    pub filed: Vec<(i64, i64)>, pub id: i64, pub folder_id: Option<i64>, pub uid: Option<u32>, pub message_id: String, pub role: Role, pub seen: bool, pub flagged: bool, pub version: i64 }
+
+/// A stored message at a known place on the server, for comparing flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedMessage { pub id: i64, pub uid: u32, pub message_id: String, pub seen: bool, pub flagged: bool }
+
+impl Undo {
+    /// Both at once, where `later` was done after this.
+    pub fn then(mut self, later: Undo) -> Undo {
+        let (m, t): (BTreeSet<i64>, BTreeSet<i64>) = (self.messages.iter().map(|m| m.0).collect(), self.threads.iter().map(|t| t.0).collect());
+        self.messages.extend(later.messages.into_iter().filter(|x| !m.contains(&x.0)));
+        self.threads.extend(later.threads.into_iter().filter(|x| !t.contains(&x.0)));
+        let more: Vec<_> = later.reminders.into_iter().filter(|x| !self.reminders.iter().any(|r| (r.0, &r.1) == (x.0, &x.1))).collect();
+        self.reminders.extend(more);
+        self
+    }
+}
+
+impl Store {
+    pub fn act(&self, action: Action, threads: &[i64]) -> Result<Undo> {
+        let (undo, touched) = self.transact(|c| {
+            let (mut undo, mut touched) = (Undo::default(), BTreeSet::new());
+            let folder = match action { Action::Move(f) | Action::Label(f) | Action::Unlabel(f) => Some(target(c, f, threads)?), _ => None };
+            for &t in threads {
+                let first = undo.messages.len();
+                if let Some(s) = c.prepare_cached("SELECT snoozed_until, muted FROM threads WHERE id = ?")?.query_row([t], |r| Ok((r.get(0)?, r.get(1)?))).optional()? { undo.threads.push((t, s.0, s.1)); }
+                {
+                    let mut s = c.prepare_cached("SELECT id, role, seen, flagged FROM messages WHERE thread_id = ? AND role != 'gone'")?;
+                    for r in s.query_map([t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? { let (id, role, seen, flagged) = r?; undo.messages.push((id, role, seen, flagged, filed(c, id)?)); }
+                }
+                // Your own messages go back to Sent, never to the inbox.
+                const HOME: &str = "CASE WHEN from_email = (SELECT email FROM accounts a WHERE a.id = account_id) THEN 'sent' ELSE 'inbox' END";
+                let last = |extra: &str| format!("id = (SELECT id FROM messages WHERE thread_id = ? AND role NOT IN {HIDDEN} {extra} ORDER BY date DESC, id DESC LIMIT 1)");
+                let sql = match action {
+                    Action::Archive => Some("role = 'archive' WHERE role = CASE WHEN EXISTS (SELECT 1 FROM messages i WHERE i.thread_id = messages.thread_id AND i.role = 'inbox') THEN 'inbox' ELSE 'folder' END AND thread_id = ?".to_string()),
+                    Action::Trash => Some("role = 'trash' WHERE role NOT IN ('trash', 'gone') AND thread_id = ?".into()),
+                    // A single message thrown away earlier stays there, unless there is nothing else left.
+                    Action::MoveToInbox => Some(format!("role = {HOME} WHERE (role IN ('archive', 'folder') OR role = 'trash' AND NOT EXISTS (SELECT 1 FROM messages l WHERE l.thread_id = messages.thread_id AND l.role NOT IN {HIDDEN})) AND thread_id = ?")),
+                    Action::Restore => Some(format!("role = {HOME} WHERE role = 'trash' AND thread_id = ?")),
+                    Action::Spam => Some("role = 'spam' WHERE role IN ('inbox', 'archive', 'folder', 'trash') AND from_email NOT IN (SELECT email FROM accounts) AND thread_id = ?".into()),
+                    Action::NotSpam => Some("role = 'inbox' WHERE role = 'spam' AND thread_id = ?".into()),
+                    Action::MarkRead => Some("seen = 1 WHERE seen = 0 AND role != 'gone' AND thread_id = ?".into()),
+                    Action::MarkUnread => Some(format!("seen = 0 WHERE {}", last("AND role != 'sent'"))),
+                    Action::Star => Some(format!("flagged = 1 WHERE {}", last(""))),
+                    Action::Unstar => Some("flagged = 0 WHERE flagged = 1 AND role != 'gone' AND thread_id = ?".into()),
+                    Action::Snooze(_) | Action::Unsnooze | Action::Mute | Action::Unmute | Action::Move(_) | Action::Label(_) | Action::Unlabel(_) => None,
+                };
+                if let Some(sql) = sql {
+                    let mut s = c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, {sql} RETURNING account_id, id, role"))?;
+                    let changed: Vec<(i64, i64, Role)> = s.query_map([t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+                    for (a, id, role) in changed {
+                        touched.insert(a);
+                        // Elsewhere now. Only what a folder held alone leaves it: with several mailboxes, archiving keeps the others.
+                        if undo.messages[first..].iter().any(|m| m.0 == id && m.1 == Role::Folder) && role != Role::Folder { crate::folders::refile(c, id, role, None)?; }
+                    }
+                }
+                if matches!(action, Action::Archive | Action::Trash | Action::Spam | Action::Move(_) | Action::Snooze(_)) { undo.reminders.extend(crate::later::drop_for(c, t, matches!(action, Action::Trash | Action::Spam))?); }
+                if let Some((folder, labels)) = folder { touched.extend(file(c, t, action, folder, labels)?); }
+                match action {
+                    Action::Snooze(until) => { c.execute("UPDATE threads SET snoozed_until = ? WHERE id = ?", [until, t])?; }
+                    Action::Mute | Action::Unmute => { c.execute("UPDATE threads SET muted = ? WHERE id = ?", params![action == Action::Mute, t])?; }
+                    Action::Archive | Action::Trash | Action::Spam | Action::NotSpam | Action::Restore | Action::MoveToInbox | Action::Unsnooze | Action::Move(_) => { c.prepare_cached("UPDATE threads SET snoozed_until = NULL WHERE id = ?")?.execute([t])?; }
+                    _ => {}
+                }
+            }
+            Ok((undo, touched))
+        })?;
+        self.announce_local(touched);
+        Ok(undo)
+    }
+
+    pub fn undo(&self, u: &Undo) -> Result<()> {
+        let touched = self.transact(|c| {
+            let mut touched = BTreeSet::new();
+            let mut s = c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, role = ?2, seen = ?3, flagged = ?4 WHERE id = ?1 AND role != 'gone' AND (role != ?2 OR seen != ?3 OR flagged != ?4) RETURNING account_id"))?;
+            for (id, role, seen, flagged, folders) in &u.messages {
+                if let Some(a) = set_filed(c, *id, folders)? { touched.insert(a); }
+                if let Some(a) = s.query_row(params![id, role, seen, flagged], |r| r.get::<_, i64>(0)).optional()? { touched.insert(a); }
+            }
+            for (id, until, muted) in &u.threads { c.prepare_cached("UPDATE threads SET snoozed_until = ?, muted = ? WHERE id = ?")?.execute(params![until, muted, id])?; }
+            crate::later::restore(c, &u.reminders)?;
+            Ok(touched)
+        })?;
+        self.announce_local(touched);
+        Ok(())
+    }
+
+    pub(crate) fn announce_local(&self, accounts: impl IntoIterator<Item = i64>) {
+        self.emit(Event::Changed);
+        for account_id in accounts { self.emit(Event::LocalChange { account_id }); }
+    }
+
+    /// Snoozes that are over go back to the top of the inbox. Returns them.
+    pub fn wake_snoozed(&self, now: i64) -> Result<Vec<i64>> {
+        let ids: Vec<i64> = {
+            let c = self.write();
+            let mut s = c.prepare_cached("UPDATE threads SET snoozed_until = NULL, bumped_at = ?1 WHERE snoozed_until <= ?1 RETURNING id")?;
+            let v = s.query_map([now], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            v
+        };
+        if !ids.is_empty() { self.emit(Event::Changed); }
+        Ok(ids)
+    }
+
+    /// Always sort this sender's mail here; `None` goes back to automatic.
+    pub fn set_sender_category(&self, email: &str, category: Option<Category>) -> Result<()> {
+        self.write().execute("INSERT INTO contacts (email, name, category) VALUES (?, '', ?) ON CONFLICT(email) DO UPDATE SET category = excluded.category", params![email.to_lowercase(), category])?;
+        self.emit(Event::Changed);
+        Ok(())
+    }
+
+    // ----------------------------------------------------------------- sync
+
+    pub fn dirty(&self, account_id: i64) -> Result<Vec<DirtyMessage>> {
+        let c = self.write();
+        let mut s = c.prepare_cached("SELECT id, folder_id, uid, message_id, role, seen, flagged, dirty FROM messages WHERE account_id = ? AND dirty != 0")?;
+        let mut v: Vec<DirtyMessage> = s.query_map([account_id], |r| Ok(DirtyMessage { filed: vec![], id: r.get(0)?, folder_id: r.get(1)?, uid: r.get(2)?, message_id: r.get(3)?, role: r.get(4)?, seen: r.get(5)?, flagged: r.get(6)?, version: r.get(7)? }))?.collect::<rusqlite::Result<_>>()?;
+        let mut s = c.prepare_cached("SELECT folder_id, change FROM filed WHERE message_id = ? ORDER BY 1")?;
+        for m in &mut v { m.filed = s.query_map([m.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; }
+        Ok(v)
+    }
+    /// The server now matches `version`. What is to be deleted for good stays pending until [`Store::purged`]. Does nothing if the user changed the message again since.
+    pub fn clear_dirty(&self, id: i64, version: i64) -> Result<()> {
+        self.transact(|c| {
+            if c.execute("UPDATE messages SET dirty = 0 WHERE id = ? AND dirty = ? AND role != 'gone'", [id, version])? == 0 { return Ok(()); }
+            c.prepare_cached("DELETE FROM filed WHERE message_id = ? AND change < 0")?.execute([id])?;
+            c.prepare_cached("UPDATE filed SET change = 0 WHERE message_id = ? AND change != 0")?.execute([id])?;
+            Ok(())
+        })
+    }
+    /// Record where a message is after moving it. `uid` is `None` while the new number is unknown.
+    pub fn set_position(&self, id: i64, folder_id: i64, uid: Option<u32>) -> Result<()> {
+        self.write().execute("UPDATE messages SET folder_id = ?, uid = ? WHERE id = ?", params![folder_id, uid, id])?;
+        Ok(())
+    }
+    /// Clean messages of this folder with a known UID. Dirty ones are left out so the server cannot overwrite a pending change.
+    pub fn placed(&self, folder_id: i64) -> Result<Vec<PlacedMessage>> {
+        let c = self.write();
+        let mut s = c.prepare_cached("SELECT id, uid, message_id, seen, flagged FROM messages WHERE folder_id = ? AND uid IS NOT NULL AND dirty = 0")?;
+        let v = s.query_map([folder_id], |r| Ok(PlacedMessage { id: r.get(0)?, uid: r.get(1)?, message_id: r.get(2)?, seen: r.get(3)?, flagged: r.get(4)? }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+    /// Every UID stored for this folder, dirty or not.
+    pub fn known_uids(&self, folder_id: i64) -> Result<std::collections::HashSet<u32>> {
+        let c = self.write();
+        let mut s = c.prepare_cached("SELECT uid FROM messages WHERE folder_id = ? AND uid IS NOT NULL")?;
+        let v = s.query_map([folder_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+    /// Already stored at a known place in any folder of the account?
+    pub fn has_message(&self, account_id: i64, message_id: &str) -> Result<bool> {
+        Ok(self.write().query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND message_id = ? AND uid IS NOT NULL)", params![account_id, message_id], |r| r.get(0))?)
+    }
+    /// Flags changed in another mail app.
+    pub fn set_server_flags(&self, id: i64, seen: bool, flagged: bool) -> Result<()> {
+        self.write().execute("UPDATE messages SET seen = ?, flagged = ? WHERE id = ? AND dirty = 0", params![seen, flagged, id])?;
+        Ok(())
+    }
+    /// Another mail app moved it.
+    pub fn moved_elsewhere(&self, id: i64, folder: &Folder, uid: u32) -> Result<()> {
+        self.transact(|c| {
+            if c.execute("UPDATE messages SET folder_id = ?, uid = ?, role = ? WHERE id = ? AND dirty = 0", params![folder.id, uid, folder.role, id])? > 0 { crate::folders::refile(c, id, folder.role, Some(folder.id))?; }
+            Ok(())
+        })
+    }
+    /// It is gone from the server.
+    pub fn removed_elsewhere(&self, id: i64) -> Result<()> {
+        self.write().execute("DELETE FROM messages WHERE id = ? AND dirty = 0", [id])?;
+        Ok(())
+    }
+    /// Forget old trash and spam (locally only) and conversations with nothing left in them.
+    pub fn prune(&self) -> Result<()> {
+        self.transact(|c| {
+            c.execute("DELETE FROM messages WHERE role IN ('trash', 'spam') AND dirty = 0 AND date < ?", [now_ms() - 30 * 86_400_000])?;
+            c.execute("DELETE FROM blind WHERE sent_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id = blind.account_id AND m.message_id = blind.message_id)", [now_ms() - 30 * 86_400_000])?;
+            c.execute("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id)", [])?;
+            Ok(())
+        })
+    }
+
+    // --------------------------------------------------------------- drafts
+
+    pub fn drafts(&self) -> Result<Vec<Draft>> {
+        let c = self.read();
+        let mut s = c.prepare_cached("SELECT id, json FROM drafts ORDER BY updated_at DESC")?;
+        let rows: Vec<(i64, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        rows.into_iter().map(|(id, j)| Ok(Draft { id, ..serde_json::from_str(&j)? })).collect()
+    }
+    /// Insert (id 0) or replace. Returns the id.
+    pub fn save_draft(&self, d: &Draft) -> Result<i64> {
+        let d = Draft { updated_at: now_ms(), ..d.clone() };
+        let id = self.write().query_row("INSERT INTO drafts (id, account_id, json, author, updated_at) VALUES (NULLIF(?, 0), ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, json = excluded.json, updated_at = excluded.updated_at RETURNING id",
+            params![d.id, d.account_id, serde_json::to_string(&d)?, d.author, d.updated_at], |r| r.get(0))?;
+        self.emit(Event::Changed);
+        Ok(id)
+    }
+    pub fn delete_draft(&self, id: i64) -> Result<()> {
+        self.write().execute("DELETE FROM drafts WHERE id = ?", [id])?;
+        self.emit(Event::Changed);
+        Ok(())
+    }
+
+    // --------------------------------------------------------------- outbox
+
+    /// Queue for sending and drop the saved draft. Only the user's own click may
+    /// lead here: AI and MCP code must stop at `save_draft`.
+    pub fn enqueue(&self, d: &Draft, send_at: i64) -> Result<i64> { self.queue(d, send_at, None) }
+    pub(crate) fn queue(&self, d: &Draft, send_at: i64, planned: Option<i64>) -> Result<i64> {
+        let all: Vec<&String> = d.to.iter().chain(&d.cc).chain(&d.bcc).collect();
+        if all.is_empty() { return Err(Error::Invalid("Add at least one recipient".into())); }
+        if let Some(bad) = all.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(format!("\"{bad}\" is not an email address"))); }
+        let email = self.account(d.account_id)?.ok_or_else(|| Error::Invalid("Choose an account to send from".into()))?.email;
+        let mut rnd = [0u8; 16];
+        getrandom::fill(&mut rnd).map_err(|e| Error::Invalid(e.to_string()))?;
+        let message_id = format!("<{}@{}>", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>(), email.rsplit('@').next().unwrap_or("ugot"));
+        let id = self.transact(|c| {
+            c.execute("INSERT INTO outbox (account_id, json, message_id, send_at, planned) VALUES (?, ?, ?, ?, ?)", params![d.account_id, serde_json::to_string(d)?, message_id, send_at, planned])?;
+            let id = c.last_insert_rowid();
+            c.execute("DELETE FROM drafts WHERE id = ?", [d.id])?;
+            Ok(id)
+        })?;
+        self.emit(Event::Outbox);
+        self.emit(Event::Changed);
+        Ok(id)
+    }
+    pub fn outbox(&self) -> Result<Vec<OutboxItem>> { outbox_rows(&self.read(), "SELECT id, json, message_id, send_at, status, error, planned FROM outbox ORDER BY send_at", []) }
+    /// Claim everything due, each item exactly once. What is too late for the time the user chose waits for their word.
+    pub fn claim_due(&self, now: i64) -> Result<Vec<OutboxItem>> {
+        self.hold_late(now)?;
+        outbox_rows(&self.write(), "UPDATE outbox SET status = 'sending' WHERE status = 'queued' AND send_at <= ? RETURNING id, json, message_id, send_at, status, error, planned", [now])
+    }
+    pub fn next_send_at(&self) -> Result<Option<i64>> { Ok(self.read().query_row("SELECT MIN(send_at) FROM outbox WHERE status = 'queued'", [], |r| r.get(0))?) }
+    pub fn sent(&self, id: i64) -> Result<()> {
+        self.transact(|c| {
+            let row: Option<(String, String)> = c.query_row("DELETE FROM outbox WHERE id = ? RETURNING json, message_id", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if let Some((d, message_id)) = row { let d = serde_json::from_str(&d)?; crate::people::sent(c, &d, &message_id)?; crate::later::sent(c, &d, &message_id, now_ms())?; }
+            Ok(())
+        })?;
+        self.emit(Event::Changed);
+        Ok(())
+    }
+    pub fn send_failed(&self, id: i64, error: &str) -> Result<()> {
+        self.write().execute("UPDATE outbox SET status = 'failed', error = ? WHERE id = ?", params![error, id])?;
+        self.emit(Event::Changed);
+        Ok(())
+    }
+    /// Take a message back as a draft, unless it is already leaving.
+    pub fn cancel_send(&self, id: i64) -> Result<Option<Draft>> {
+        let j: Option<String> = self.write().query_row("DELETE FROM outbox WHERE id = ? AND status != 'sending' RETURNING json", [id], |r| r.get(0)).optional()?;
+        self.emit(Event::Changed);
+        Ok(j.map(|j| serde_json::from_str::<Draft>(&j)).transpose()?.map(|d| Draft { id: 0, ..d }))
+    }
+    /// At startup: a send cut off by a crash may have gone out, so say so rather than risk sending twice.
+    pub fn recover_outbox(&self) -> Result<()> {
+        self.write().execute("UPDATE outbox SET status = 'failed', error = 'Interrupted while sending. It may have been sent, so check Sent before trying again.' WHERE status = 'sending'", [])?;
+        Ok(())
+    }
+}
+
+fn outbox_rows(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<OutboxItem>> {
+    let mut s = c.prepare_cached(sql)?;
+    let rows: Vec<(i64, String, String, i64, SendStatus, Option<String>, Option<i64>)> = s.query_map(p, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<rusqlite::Result<_>>()?;
+    rows.into_iter().map(|(id, j, message_id, send_at, status, error, planned)| Ok(OutboxItem { id, draft: serde_json::from_str(&j)?, message_id, send_at, planned, status, error })).collect()
+}
+
+/// The folder to file into, and whether it is a label. All conversations have to be of its account.
+fn target(c: &Connection, folder: i64, threads: &[i64]) -> Result<(i64, bool)> {
+    let (account, name, labels): (i64, String, bool) = c.query_row("SELECT f.account_id, f.name, a.labels FROM folders f JOIN accounts a ON a.id = f.account_id WHERE f.id = ? AND f.role = 'folder' AND f.change != 'delete'", [folder], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?.ok_or_else(|| Error::Invalid("That folder is gone".into()))?;
+    for t in threads {
+        if c.query_row("SELECT account_id FROM threads WHERE id = ?", [t], |r| r.get::<_, i64>(0)).optional()?.is_some_and(|a| a != account) { return Err(Error::Invalid(format!("{name} is in another account. Mail can only move within its own account"))); }
+    }
+    Ok((folder, labels))
+}
+fn filed(c: &Connection, message: i64) -> Result<BTreeSet<i64>> {
+    let mut s = c.prepare_cached("SELECT folder_id FROM filed WHERE message_id = ? AND change >= 0")?;
+    let v = s.query_map([message], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+/// How a message is now, for [`Undo`].
+pub(crate) fn state_of(c: &Connection, id: i64) -> Result<Option<Before>> {
+    let r = c.query_row("SELECT role, seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    Ok(match r { Some((role, seen, flagged)) => Some((id, role, seen, flagged, filed(c, id)?)), None => None })
+}
+/// Makes these the folders of a message. With labels the differences are kept for the server; it does no harm to tell it twice.
+fn set_filed(c: &Connection, message: i64, want: &BTreeSet<i64>) -> Result<Option<i64>> {
+    let have = filed(c, message)?;
+    if have == *want { return Ok(None); }
+    let account = c.prepare_cached(&format!("UPDATE messages SET {DIRTY} WHERE id = ? RETURNING account_id"))?.query_row([message], |r| r.get(0)).optional()?;
+    let Some(account) = account else { return Ok(None) };
+    let labels: bool = c.query_row("SELECT labels FROM accounts WHERE id = ?", [account], |r| r.get(0))?;
+    for f in have.difference(want) {
+        if labels { c.execute("UPDATE filed SET change = -1 WHERE message_id = ? AND folder_id = ?", [message, *f])?; } else { c.execute("DELETE FROM filed WHERE message_id = ? AND folder_id = ?", [message, *f])?; }
+    }
+    // The folder may be gone by now.
+    for f in want.difference(&have) { c.execute("INSERT INTO filed (folder_id, message_id, change) SELECT id, ?1, ?2 FROM folders WHERE id = ?3 ON CONFLICT DO UPDATE SET change = excluded.change", params![message, i64::from(labels), f])?; }
+    Ok(Some(account))
+}
+/// Files one conversation. Your own answers stay in Sent, and what is in the trash stays there, unless there is nothing else.
+fn file(c: &Connection, thread: i64, action: Action, folder: i64, labels: bool) -> Result<Vec<i64>> {
+    let all: Vec<(i64, Role)> = { let mut s = c.prepare_cached("SELECT id, role FROM messages WHERE thread_id = ?")?; let v = s.query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; v };
+    let has = |f: &dyn Fn(Role) -> bool| all.iter().any(|m| f(m.1));
+    let chosen: Vec<(i64, Role)> = all.iter().copied().filter(|(_, r)| if labels { *r != Role::Trash || !has(&|r| r != Role::Trash) } else if has(&|r| !matches!(r, Role::Sent | Role::Trash)) { !matches!(r, Role::Sent | Role::Trash) } else if has(&|r| r == Role::Trash) { *r == Role::Trash } else { true }).collect();
+    let mut touched = vec![];
+    for (id, role) in chosen {
+        let mut want = filed(c, id)?;
+        let to = match action {
+            Action::Move(_) if labels => { want.insert(folder); if matches!(role, Role::Inbox | Role::Trash) { Role::Archive } else { role } }
+            Action::Move(_) => { want = [folder].into(); Role::Folder }
+            // Without labels there is nothing to add a second folder to, so this is a move as well.
+            Action::Label(_) if !labels => { want = [folder].into(); Role::Folder }
+            Action::Label(_) => { want.insert(folder); role }
+            _ => { want.remove(&folder); if !labels && role == Role::Folder { Role::Archive } else { role } }
+        };
+        touched.extend(set_filed(c, id, &want)?);
+        if to != role { touched.push(c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, role = ? WHERE id = ? RETURNING account_id"))?.query_row(params![to, id], |r| r.get(0))?); }
+    }
+    Ok(touched)
+}
+
+pub fn valid_email(s: &str) -> bool {
+    let Some((l, d)) = s.split_once('@') else { return false };
+    !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"')) && !d.contains('@')
+}

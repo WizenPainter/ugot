@@ -1,0 +1,496 @@
+//! Everything Ugot does over the network with mail: finding servers,
+//! signing in, keeping mail in step over IMAP, or JMAP, fetching it over POP, and sending over SMTP.
+//!
+//! [`Engine`] has its own runtime. Its futures can be awaited from any executor.
+
+#![allow(clippy::result_large_err)] // `Refused` holds three errors and is rare.
+
+mod bcc;
+mod discover;
+pub mod health;
+mod imap;
+mod jmap;
+mod jmap_sync;
+mod mime;
+mod net;
+mod oauth;
+mod outbox;
+mod pop;
+mod pop_sync;
+pub mod rich;
+mod smtp;
+mod sync;
+mod trust;
+mod unsubscribe;
+
+use ugot_core::{Account, AuthKind, Event, NewAccount, Protocol, Provider, SecretStore, ServerSettings, Store};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, Arc, Mutex, MutexGuard},
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{runtime::{Handle, Runtime}, sync::{broadcast::{error::RecvError, Receiver}, Notify}, task::JoinHandle};
+
+pub use outbox::quote_head;
+pub use unsubscribe::Unsubscribed;
+#[doc(hidden)]
+pub use oauth::{Service, Services};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The server or provider refused the credentials: the user has to act.
+    #[error("{0}")]
+    SignIn(String),
+    /// The connection failed; trying again later may help.
+    #[error("{0}")]
+    Network(String),
+    /// The server is there and asks to come back later. Nothing was done.
+    #[error("{0}")]
+    Busy(String),
+    /// The server answered, but not with what was needed.
+    #[error("{0}")]
+    Server(String),
+    /// A send that may or may not have happened.
+    #[error("{0}")]
+    Unsure(String),
+    #[error("{0}")]
+    Invalid(String),
+    /// No authority vouches for the server. The user may trust this one certificate through [`Endpoint::trusted`].
+    #[error("{0}")]
+    Certificate(Box<Certificate>),
+    #[error("Ugot is shutting down")]
+    Closed,
+    #[error(transparent)]
+    Core(#[from] ugot_core::Error),
+}
+impl Error {
+    /// For the log, which must not hold anything a server or message said.
+    fn kind(&self) -> &'static str {
+        match self {
+            Error::SignIn(_) => "sign-in refused",
+            Error::Network(_) => "connection failed",
+            Error::Busy(_) => "server busy",
+            Error::Server(_) => "server problem",
+            Error::Unsure(_) => "send interrupted",
+            Error::Invalid(_) => "invalid request",
+            Error::Certificate(_) => "certificate not trusted",
+            Error::Closed => "closed",
+            Error::Core(_) => "store problem",
+        }
+    }
+    /// Refusals that providers word for administrators, in words that say what to do.
+    fn explained(self) -> Self {
+        let (Error::SignIn(m) | Error::Server(m)) = &self else { return self };
+        let m = m.to_lowercase();
+        let known = [("authenticated but not connected", IMAP_OFF), ("smtpclientauthentication is disabled", NO_SENDING), ("application-specific password", APP_PASSWORD), ("web login required", WEB_LOGIN), ("webloginrequired", WEB_LOGIN)];
+        known.iter().find(|(k, _)| m.contains(k)).map_or(self, |(_, v)| Error::SignIn(v.to_string()))
+    }
+}
+const IMAP_OFF: &str = "IMAP is switched off for this mailbox. Switch it on at Outlook.com under Settings, Mail, Forwarding and IMAP, then try again. For a work account, ask its administrator.";
+const NO_SENDING: &str = "This account can receive mail but not send it, because sending from mail apps is switched off for it. For a work account, ask its administrator to allow authenticated SMTP.";
+const APP_PASSWORD: &str = "Google needs an app password here instead of your usual one. Create it at myaccount.google.com/apppasswords, or use Sign in with Google.";
+const WEB_LOGIN: &str = "Google wants to see you in the browser first. Use Sign in with Google, or sign in at mail.google.com and try again with an app password.";
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub google: Option<OAuthClient>,
+    pub microsoft: Option<OAuthClient>,
+    /// How far back the first sync reads.
+    pub sync_days: u32,
+}
+impl Default for Config {
+    fn default() -> Self { Self { google: None, microsoft: Some(OAuthClient { id: oauth::MICROSOFT_CLIENT.into(), secret: None }), sync_days: 90 } }
+}
+
+/// Google's desktop clients come with a secret that is not confidential.
+#[derive(Clone)]
+pub struct OAuthClient { pub id: String, pub secret: Option<String> }
+impl std::fmt::Debug for OAuthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("OAuthClient").field("id", &self.id).finish_non_exhaustive() }
+}
+
+/// Why a server's certificate was refused, for the user to judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate { pub host: String, pub problem: CertificateProblem, pub issued_to: String, pub issued_by: String, pub expires: Option<i64>, pub sha256: String }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateProblem { SelfSigned, UnknownIssuer, OtherName, Expired, NotYetValid,
+    /// Not the one that was trusted before.
+    Changed }
+impl CertificateProblem {
+    /// Whether trusting it anyway is a choice to offer.
+    pub fn may_be_trusted(self) -> bool { !matches!(self, Self::Expired | Self::NotYetValid) }
+}
+impl std::fmt::Display for Certificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "The certificate of {} is not trusted", self.host) }
+}
+
+/// Where settings came from, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source { Known, Published, Dns, Directory,
+    /// Usual names for which a mail server answered.
+    Probed }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found { pub settings: ServerSettings, pub source: Source }
+
+#[derive(Debug, Clone)]
+pub struct Discovery {
+    pub provider: Provider,
+    /// Who runs the mail, when a source says so: "Fastmail".
+    pub name: Option<String>,
+    /// Best first, at most one per protocol. Empty when nothing was found.
+    pub options: Vec<Found>,
+    /// Something the user should know or do first.
+    pub note: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Login { pub email: String, pub name: String, pub password: String, pub outgoing_password: Option<String>, pub settings: ServerSettings }
+
+/// What kept an account from being added. A half without an error signed in.
+#[derive(Debug, Default)]
+pub struct Refused { pub incoming: Option<Error>, pub outgoing: Option<Error>, pub other: Option<Error> }
+
+/// Cheap to clone. Everything stops when the last clone is dropped or on [`Engine::shutdown`].
+#[derive(Clone)]
+pub struct Engine { inner: Arc<Inner> }
+struct Inner { shared: Arc<Shared>, handle: Handle, runtime: Mutex<Option<Runtime>> }
+impl Drop for Inner {
+    fn drop(&mut self) { if let Some(r) = lock(&self.runtime).take() { r.shutdown_background(); } }
+}
+
+struct Shared {
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    config: Config,
+    services: Services,
+    tokens: oauth::Tokens,
+    workers: Mutex<HashMap<i64, Running>>,
+    schemes: Mutex<HashMap<String, jmap::Scheme>>,
+    turns: Mutex<HashMap<String, Arc<pop_sync::Turn>>>,
+    /// Failed tries per message, and per account (negative) to reach its sending server.
+    tries: Mutex<HashMap<i64, u32>>,
+    probing: Mutex<HashSet<i64>>,
+    outbox: Notify,
+    sending: AtomicUsize,
+    closing: AtomicBool,
+}
+
+struct Running { wake: Arc<sync::Wake>, task: JoinHandle<()> }
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
+impl Shared {
+    /// The credentials, and whether they are a token that may have gone stale.
+    async fn auth(&self, a: &Account, renew: bool) -> Result<(imap::Auth, bool)> {
+        if a.auth == AuthKind::OAuth {
+            let (token, used) = self.tokens.access(&self.store, &*self.secrets, a, renew).await?;
+            return Ok((imap::Auth::Token(token), used));
+        }
+        Ok((imap::Auth::Password(self.password(a)?), false))
+    }
+    fn password(&self, a: &Account) -> Result<String> {
+        tokio::task::block_in_place(|| self.secrets.get(&a.secret_key()))?.ok_or_else(|| Error::SignIn("The password for this account is missing. Sign in again.".into()))
+    }
+    async fn imap(&self, a: &Account) -> Result<imap::Imap> {
+        let (auth, stale) = self.auth(a, false).await?;
+        match imap::Imap::connect(&a.settings.incoming, &a.settings.username, &auth).await {
+            Err(Error::SignIn(_)) if stale => imap::Imap::connect(&a.settings.incoming, &a.settings.username, &self.auth(a, true).await?.0).await,
+            r => r,
+        }
+    }
+    async fn smtp(&self, a: &Account) -> Result<smtp::Smtp> {
+        let s = &a.settings;
+        let user = s.outgoing_username.as_ref().unwrap_or(&s.username);
+        if let Some(own) = tokio::task::block_in_place(|| self.secrets.get(&a.outgoing_secret_key()))? { return smtp::Smtp::connect(&s.outgoing, user, &imap::Auth::Password(own)).await; }
+        let (auth, stale) = self.auth(a, false).await?;
+        match smtp::Smtp::connect(&s.outgoing, user, &auth).await {
+            Err(Error::SignIn(_)) if stale => smtp::Smtp::connect(&s.outgoing, user, &self.auth(a, true).await?.0).await,
+            r => r,
+        }
+    }
+
+    /// Signs in to both servers at once, so that one answer covers everything that is wrong.
+    async fn prove(&self, email: &str, s: &ServerSettings, auth: &imap::Auth, own: &imap::Auth) -> Result<(), Refused> {
+        if s.protocol == Protocol::Jmap {
+            let jmap = self.jmap_with(s, auth, false).await.map_err(|e| Refused { incoming: Some(e), ..Refused::default() })?;
+            return jmap_sync::identity(&jmap, email).await.map(drop).map_err(|e| Refused { outgoing: Some(e), ..Refused::default() });
+        }
+        let incoming = async {
+            match s.protocol {
+                // Microsoft lets people sign in to a mailbox where IMAP is off and only then says so.
+                Protocol::Imap => { let mut c = imap::Imap::connect(&s.incoming, &s.username, auth).await?; c.examine("INBOX").await?; let _ = c.run(imap::Cmd::new("LOGOUT")).await; Ok(()) }
+                Protocol::Pop => {
+                    let imap::Auth::Password(p) = auth else { return Err(Error::Invalid("POP needs a password".into())) };
+                    let turn = self.turn(s);
+                    let _inside = turn.wait().await;
+                    let mut c = pop::Pop::connect(&s.incoming, &s.username, p).await?;
+                    c.list().await?;
+                    c.quit().await;
+                    Ok(())
+                }
+                Protocol::Jmap => Ok(()),
+            }
+        };
+        let outgoing = async {
+            smtp::Smtp::connect(&s.outgoing, s.outgoing_username.as_ref().unwrap_or(&s.username), own).await?.quit().await;
+            Ok(())
+        };
+        match tokio::join!(incoming, outgoing) {
+            (Ok(()), Ok(())) => Ok(()),
+            (i, o) => Err(Refused { incoming: i.err().map(Error::explained), outgoing: o.err().map(Error::explained), other: None }),
+        }
+    }
+
+    /// Why this account can receive but not send, if its provider said so.
+    fn cannot_send(&self, id: i64) -> Option<String> { self.store.setting(&format!("cannot_send:{id}")).ok().flatten().flatten() }
+    fn set_cannot_send(&self, id: i64, why: Option<&str>) -> Result<()> {
+        if self.cannot_send(id).as_deref() != why { self.store.set_setting(&format!("cannot_send:{id}"), &why)?; }
+        Ok(())
+    }
+
+    fn wake(&self, account_id: i64) { if let Some(w) = lock(&self.workers).get(&account_id) { w.wake.now(); } }
+
+    async fn stop_worker(&self, id: i64) {
+        let worker = lock(&self.workers).remove(&id);
+        if let Some(w) = worker { w.task.abort(); let _ = w.task.await; }
+    }
+    /// Starts the account's worker, replacing one that runs with older settings.
+    async fn start_worker(self: &Arc<Self>, id: i64) {
+        self.stop_worker(id).await;
+        let wake = Arc::new(sync::Wake::default());
+        let task = tokio::spawn(net::PATIENCE.scope(self.services.pace.answer, sync::run(self.clone(), id, wake.clone())));
+        if let Some(old) = lock(&self.workers).insert(id, Running { wake, task }) { old.task.abort(); }
+    }
+
+    /// Adds the account, or gives a known address its new login and servers and keeps its mail.
+    async fn save(self: &Arc<Self>, a: NewAccount, secret: &str, outgoing: Option<&str>, cannot_send: Option<&str>) -> Result<Account> {
+        let email = a.email.to_lowercase();
+        let known = self.store.accounts()?.into_iter().find(|x| x.email == email);
+        if let Some(k) = &known { self.stop_worker(k.id).await; self.tokens.forget(k.id); }
+        let account = self.store.save_account(a)?;
+        self.set_cannot_send(account.id, cannot_send)?;
+        // With another login or server, what went wrong before says nothing.
+        self.store.update_health(account.id, |h| (h.receiving, h.sending) = Default::default())?;
+        if let Some(why) = cannot_send { self.not_sent(&account, &Error::SignIn(why.into()), self.services.pace.rejected); }
+        let kept = tokio::task::block_in_place(|| {
+            self.secrets.set(&account.secret_key(), secret)?;
+            match outgoing { Some(p) => self.secrets.set(&account.outgoing_secret_key(), p), None => self.secrets.delete(&account.outgoing_secret_key()) }
+        });
+        if kept.is_err() && known.is_none() { self.store.delete_account(account.id)?; }
+        if kept.is_ok() || known.is_some() { self.start_worker(account.id).await; }
+        kept?;
+        Ok(account)
+    }
+}
+
+impl Engine {
+    /// Starts a worker per account, the outbox sender and the snooze ticker.
+    pub fn start(store: Store, secrets: Arc<dyn SecretStore>, config: Config) -> Result<Engine> { Self::start_with(store, secrets, config, Services::default()) }
+
+    #[doc(hidden)]
+    pub fn start_with(store: Store, secrets: Arc<dyn SecretStore>, config: Config, services: Services) -> Result<Engine> {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(3).thread_name("ugot-mail").enable_all().build().map_err(|e| Error::Invalid(format!("could not start: {e}")))?;
+        let handle = runtime.handle().clone();
+        let _in_runtime = handle.enter();
+        let tokens = oauth::Tokens::new(&config, services.clone())?;
+        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), probing: Mutex::default(), outbox: Notify::new(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false) });
+        shared.store.recover_outbox()?;
+        // What was so when Ugot was last open is not known to be so now. What failed is still to be mended.
+        for a in shared.store.accounts()? { shared.store.update_health(a.id, |h| { if h.receiving.trouble.is_none() { h.receiving.state = ugot_core::health::State::Connecting; } h.progress = None; })?; }
+        handle.spawn(listen(shared.clone(), shared.store.subscribe()));
+        handle.spawn(outbox::run(shared.clone()));
+        handle.spawn(wake_snoozed(shared.store.clone()));
+        handle.spawn(health::watch(shared.clone()));
+        for a in shared.store.accounts()? { let s = shared.clone(); handle.spawn(async move { s.start_worker(a.id).await }); }
+        drop(_in_runtime);
+        Ok(Engine { inner: Arc::new(Inner { shared, handle, runtime: Mutex::new(Some(runtime)) }) })
+    }
+
+    fn spawn<T: Send + 'static>(&self, f: impl Future<Output = Result<T>> + Send + 'static) -> Task<T> { Task { handle: self.inner.handle.spawn(f), keep: false } }
+
+    pub async fn discover(&self, email: String) -> Result<Discovery> {
+        let shared = self.inner.shared.clone();
+        self.spawn(async move { discover::discover(&email, &shared.services, &discover::Internet::new()?).await }).await
+    }
+
+    /// Signs in to both servers first and stores nothing unless both agree. Runs to
+    /// completion even if the future is dropped. An address that is already here gets
+    /// the new login and servers and keeps its mail.
+    pub async fn add_account(&self, login: Login) -> Result<Account, Refused> {
+        let shared = self.inner.shared.clone();
+        let mut task = self.spawn(async move {
+            let mut l = Login { email: login.email.trim().to_lowercase(), ..login };
+            if !ugot_core::actions::valid_email(&l.email) { return Err(Error::Invalid("That is not an email address".into())); }
+            if l.settings.protocol == Protocol::Jmap {
+                match jmap::locate(&l.settings).await {
+                    Ok(url) => {
+                        l.settings.incoming.host = url.host_str().unwrap_or_default().into();
+                        l.settings.incoming.port = url.port_or_known_default().unwrap_or(443);
+                        l.settings.jmap_url = Some(url.into());
+                    }
+                    Err(e) => return Ok(Err(Refused { incoming: Some(e), ..Refused::default() })),
+                }
+            }
+            let (auth, own) = (imap::Auth::Password(l.password.clone()), imap::Auth::Password(l.outgoing_password.clone().unwrap_or_else(|| l.password.clone())));
+            if let Err(r) = shared.prove(&l.email, &l.settings, &auth, &own).await { return Ok(Err(r)); }
+            let provider = shared.services.provider(&l.settings);
+            let new = NewAccount { email: l.email, name: l.name, provider, auth: AuthKind::Password, settings: l.settings };
+            shared.save(new, &l.password, l.outgoing_password.as_deref(), None).await.map(Ok)
+        });
+        task.keep = true;
+        task.await.unwrap_or_else(|e| Err(Refused { other: Some(e), ..Refused::default() }))
+    }
+
+    /// Open [`OAuthFlow::url`] in the browser, then await [`OAuthFlow::finish`].
+    pub fn begin_oauth(&self, provider: Provider, login_hint: Option<String>) -> Result<OAuthFlow> {
+        let shared = self.inner.shared.clone();
+        let pending = shared.tokens.begin(provider, login_hint.as_deref())?;
+        let url = pending.url.clone();
+        let task = self.spawn(async move {
+            let (provider, who) = shared.tokens.finish(pending).await?;
+            let token = imap::Auth::Token(who.access_token);
+            let mut refresh = who.refresh_token;
+            let cannot_send = match shared.prove(&who.email, &who.settings, &token, &token).await {
+                Ok(()) => None,
+                // Microsoft refuses SMTP to many mailboxes, new Outlook.com ones among them, and sends for them through Graph.
+                Err(Refused { incoming: None, outgoing: Some(Error::SignIn(m)), .. }) if provider == Provider::Microsoft => {
+                    let (works, next) = shared.tokens.graph_works(&refresh).await.unwrap_or((false, refresh));
+                    refresh = next;
+                    if works { None } else if m == NO_SENDING { Some(m) } else { return Err(Error::SignIn(m)) }
+                }
+                Err(Refused { incoming: None, outgoing: Some(Error::SignIn(m)), .. }) if m == NO_SENDING => Some(m),
+                Err(r) => return Err(r.incoming.or(r.outgoing).or(r.other).unwrap_or(Error::Closed)),
+            };
+            shared.save(NewAccount { email: who.email, name: who.name, provider, auth: AuthKind::OAuth, settings: who.settings }, &refresh, None, cannot_send.as_deref()).await
+        });
+        Ok(OAuthFlow { url, task })
+    }
+
+    /// Stops the worker, then deletes the local mail, then the credentials. Finishes even if the future is dropped.
+    pub async fn remove_account(&self, id: i64) -> Result<()> {
+        let shared = self.inner.shared.clone();
+        let mut task = self.spawn(async move {
+            let Some(account) = shared.store.account(id)? else { return Ok(()) };
+            shared.stop_worker(id).await;
+            shared.store.delete_account(id)?;
+            shared.tokens.forget(id);
+            tokio::task::block_in_place(|| shared.secrets.delete(&account.secret_key()).and(shared.secrets.delete(&account.outgoing_secret_key())))?;
+            Ok(())
+        });
+        task.keep = true;
+        task.await
+    }
+
+    /// Check all accounts now. Accounts waiting for a new sign-in stay quiet, because repeating a rejected login can lock them.
+    pub fn sync_now(&self) { for w in lock(&self.inner.shared.workers).values() { w.wake.now(); } let _ = self.inner.shared.store.hurry_postponed(None); }
+
+    /// The user wants to know how this account is doing: tries getting and sending at once, also after a refused sign-in.
+    pub fn check(&self, id: i64) {
+        let shared = &self.inner.shared;
+        if let Some(w) = lock(&shared.workers).get(&id) { w.wake.insist(); }
+        let _ = shared.store.hurry_postponed(Some(id));
+        self.inner.handle.spawn(net::PATIENCE.scope(shared.services.pace.answer, shared.clone().try_sending(id)));
+    }
+
+    /// Downloads over its own connection, so a running sync never delays it.
+    pub async fn attachment(&self, message_id: i64, part: String) -> Result<Vec<u8>> {
+        let shared = self.inner.shared.clone();
+        self.spawn(async move {
+            let gone = || Error::Invalid("This attachment is no longer here".into());
+            let m = shared.store.message(message_id)?.filter(|m| m.attachments.iter().any(|a| a.part == part)).ok_or_else(gone)?;
+            let account = shared.store.account(m.account_id)?.ok_or_else(gone)?;
+            sync::fetch_parts(&shared, &account, message_id, &[part]).await?.pop().ok_or_else(gone)
+        }).await
+    }
+
+    /// Whom a sent message went to blind, from the server's copy. `None` when that does not say.
+    pub async fn blind_copies(&self, message_id: i64) -> Result<Option<Vec<ugot_core::Address>>> {
+        let shared = self.inner.shared.clone();
+        self.spawn(async move { bcc::fetch(&shared, message_id).await }).await
+    }
+
+    /// Leaves the mailing list this message came from, or says how the user can. Only the user's own key press may lead here.
+    pub async fn unsubscribe(&self, message_id: i64) -> Result<Unsubscribed> {
+        let shared = self.inner.shared.clone();
+        self.spawn(async move { unsubscribe::unsubscribe(&shared, message_id).await }).await
+    }
+
+    /// The whole message with all its headers, as it came.
+    pub async fn source(&self, message_id: i64) -> Result<Vec<u8>> {
+        let shared = self.inner.shared.clone();
+        self.spawn(async move {
+            let gone = || Error::Invalid("This message is no longer here".into());
+            let m = shared.store.message(message_id)?.ok_or_else(gone)?;
+            let account = shared.store.account(m.account_id)?.ok_or_else(gone)?;
+            sync::fetch_source(&shared, &account, message_id).await
+        }).await
+    }
+
+    /// Stops everything. Waits up to five seconds for a message that is being sent right now.
+    pub fn shutdown(&self) {
+        let Some(runtime) = lock(&self.inner.runtime).take() else { return };
+        self.inner.shared.closing.store(true, SeqCst);
+        for _ in 0..250 {
+            if self.inner.shared.sending.load(SeqCst) == 0 { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        runtime.shutdown_background();
+    }
+}
+
+/// A sign-in in progress. Dropping it cancels.
+pub struct OAuthFlow { pub url: String, task: Task<Account> }
+impl OAuthFlow {
+    /// Resolves once the user is done in the browser, after five minutes at the latest.
+    pub async fn finish(self) -> Result<Account> { self.task.await }
+}
+
+struct Task<T> { handle: JoinHandle<Result<T>>, keep: bool }
+impl<T> Future for Task<T> {
+    type Output = Result<T>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> { Pin::new(&mut self.handle).poll(cx).map(|r| r.unwrap_or(Err(Error::Closed))) }
+}
+impl<T> Drop for Task<T> {
+    fn drop(&mut self) { if !self.keep { self.handle.abort(); } }
+}
+
+/// Carries out at once what the user did.
+async fn listen(shared: Arc<Shared>, mut events: Receiver<Event>) {
+    loop {
+        match events.recv().await {
+            Ok(Event::LocalChange { account_id }) => if let Some(w) = lock(&shared.workers).get(&account_id) { w.wake.local_change(); },
+            Ok(Event::Outbox) => shared.outbox.notify_one(),
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => { shared.outbox.notify_one(); for w in lock(&shared.workers).values() { w.wake.local_change(); } }
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+async fn wake_snoozed(store: Store) {
+    loop {
+        if let Err(e) = store.wake_snoozed(ugot_core::now_ms()) { log::warn!("snooze: {e}"); }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Text from outside, safe for a header, a log line or a label: no line breaks or control characters.
+fn one_line(s: &str, max: usize) -> String {
+    let words = s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
+    let mut out = String::new();
+    for w in words {
+        if !out.is_empty() { out.push(' '); }
+        out.extend(w.chars().take(max));
+        if out.len() >= max { break; }
+    }
+    if out.chars().count() > max { out = out.chars().take(max).collect(); }
+    out
+}
+
+fn escape_html(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }

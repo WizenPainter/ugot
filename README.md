@@ -1,0 +1,169 @@
+<div align="center">
+
+<img src="docs/icon.png" width="112" alt="" />
+
+# Ugot
+
+**Every inbox in one fast Mac app.**
+
+Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard. Native, written in Rust, open source.
+
+[ugot.pages.dev](https://ugot.pages.dev)
+
+<img src="docs/screenshot.jpg" width="900" alt="Ugot with several accounts in the sidebar, the inbox in the middle and an open conversation on the right" />
+
+</div>
+
+- **Fast.** Most keys show their effect in a few milliseconds, also with 100,000 messages.
+- **One palette for everything.** `cmd-k` finds every command, all mail and all people. Every key can be changed, with ready sets for Superhuman and Gmail habits.
+- **An empty inbox.** Unsubscribe with `cmd-u`, see who sends the most, and archive everything older than a week at once.
+- **Send later in their time.** Type "tomorrow morning singapore time". Get a reminder if nobody replies.
+- **Private.** An encrypted mailbox on your Mac, no account with us, no tracking of who reads your mail.
+- **AI if you want it.** Your own key or a model on your Mac. It can write drafts, never send.
+
+Early days: there is no download yet, so build it as below. macOS 13 or later.
+
+## What is where
+
+- `crates/core`: encrypted local store (SQLCipher), search, actions, undo, drafts, outbox
+- `crates/mail`: IMAP and SMTP sync, sign-in with Google and Microsoft
+- `crates/ai`: Claude, ChatGPT, Gemini, Grok, DeepSeek, Qwen, llama.cpp, Ollama, LM Studio and others
+- `crates/mcp`: lets AI apps read mail, write drafts and, if allowed, organize (`ugot mcp`), off until you turn it on
+- `crates/app`: the window (GPUI)
+
+No AI can send mail. Only the MCP tool `organize_threads` can move or delete it, and only with its own switch on. A test scans both crates for this (`crates/ai/tests/safety.rs`).
+
+## Run
+
+Needs [Rust](https://rustup.rs) and Xcode with its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+
+    ./make_app.sh && open Ugot.app       # the real app
+    ./check.sh run -- --demo             # invented mail, nothing saved
+
+Mail is in `~/Library/Application Support/Ugot`. Its key and all passwords are in the Keychain under "Ugot". Mailboxes from when the app was called Courier stay under that name.
+A firewall such as LuLu asks about each new build.
+
+## Accounts
+
+Accounts with a password only need the address and password, or an app password where the provider wants one.
+
+- **Google**: an app password. Sign-in in the browser is optional and needs a registration: Google Cloud console, enable the Gmail API, create an OAuth client of type "Desktop app". While the project's publishing status is "Testing", Google ends each sign-in after 7 days.
+- **Microsoft**: "Sign in with Microsoft", nothing to register. Ugot uses the public registration of inlark (`MICROSOFT_CLIENT` in `crates/mail/src/oauth.rs`), so Microsoft's page shows that name. Mailboxes without SMTP send through Microsoft Graph.
+
+### Names and groups
+
+Each account can have a name, such as "Studio", and be in a group, such as "Work". Groups can be inside each other, up to four deep. A group is one inbox for all accounts in it and in the groups inside it.
+
+In the sidebar, `+` makes a group, a double click renames, and accounts and groups can be dragged into, out of and between each other; the right-click menu does the same without dragging, and `z` undoes it. The small arrow folds a group, `cmd-\` shrinks the sidebar to its icons. Dissolving a group moves what it held one level up and keeps all accounts and mail. Settings > Accounts has the same as a form. For AI apps and in text fields, a group in a group is written `Work/Clients`.
+
+### Folders and labels
+
+The arrow beside an account shows its own folders, or labels with Gmail. Drag mail onto one, or press `v` (move) or `t` (label); a name that does not exist can be made there. `cmd-k` and a folder's name goes to it. Changes are made on the server too. Mail of the last 90 days is downloaded for them. A folder with mail in it cannot be deleted; deleting a label keeps its mail. POP accounts have no folders.
+
+## Shortcuts
+
+`cmd-k` or `cmd-shift-p` opens the command palette, which finds any command; so does the `⌘K` button at the top of the sidebar. `?` shows all shortcuts. The most useful ones, as they are at first:
+
+| Key | Does |
+| --- | --- |
+| `j` `k`, `n` | next, previous, next unread conversation |
+| `enter` or `o`, `space` | open and mark as read, scroll the message |
+| `e`, `delete`, `h`, `s`, `u` | archive, delete, snooze, star, read or unread |
+| `x`, `shift-j` `shift-k`, `cmd-a` | select |
+| `c`, `r`, `a`, `f` | write, reply, reply to all, forward |
+| `cmd-enter`, `cmd-shift-enter` | send, send and archive |
+| `cmd-b`, `cmd-i`, `cmd-shift-k`, `cmd-shift-7` `8` `9` | while writing: bold, italic, link, numbers, list, quote |
+| `p`, `d`, `shift-c` | card of the sender, everybody on the message, copy the sender's address |
+| `z` | undo, also a message just sent |
+| `cmd-u`, `g n`, `shift-e` | unsubscribe, Newsletters, Get to zero |
+| `shift-u` | show only unread mail; what you read stays until you leave or refresh |
+| `y`, `cmd-1` to `cmd-9` | go to an account or group |
+| `g` then `i` `s` `d` `t` `e` | Inbox, Starred, Drafts, Sent, Archive |
+
+`cmd-k` also finds mail and people, and acts on the selected conversations: type `snooze`, then `tomorrow 9`. It forgives typing mistakes, and offers what you used last first. Its lines come from `COMMANDS` and `views/entries.rs`.
+
+### Your own keys
+
+Settings > Shortcuts lists everything that can have a key: all commands, writing, the palette, scripts, single accounts, groups, folders and labels, and snoozing until a fixed time. Click a key and press another, `+` adds one, `x` removes one. Several keys one after the other work too, such as `g` then `i`. Ugot says at once when a key is taken or cannot be used. "Find by key" shows what a key does.
+
+There are three ready sets: Ugot, Superhuman and Gmail. Before a set is used you see what it changes, and your own changes stay unless you drop them. Export and Import keep it all in a readable file. If the palette is left without a key, its button and the menu bar still open it.
+
+The usual keys are in `crates/app/src/commands.rs`, the sets and the rest in `crates/app/src/keys.rs`. Tests check for each set that no key is used twice, and that the `?` sheet is complete.
+
+## An empty inbox
+
+- **Unsubscribe** (`cmd-u`): at once for one conversation, after one question for several senders. Lists that support one-click are left without opening anything. For others the sender's page opens in your browser, or a message to them opens for you to send. Not offered in Spam or Trash, where answering only proves that somebody reads.
+- **Newsletters** (`g n`): everybody who sends bulk mail, most mail first, with how much of it you read. From there: unsubscribe, archive what is there, or block.
+- **Get to zero** (`shift-e`): archives what is older than a day, a week, a month, or everything. Starred mail, unread mail from people, and what nobody answered stay. One undo brings it all back.
+
+A key is meant to show its effect in under 100 ms with 100,000 messages. "Show timings" in the palette shows how long each took.
+
+## Later
+
+- **Send later** (`cmd-shift-l` while writing): type `tomorrow morning singapore time`, `fri 9am PST`, `mon 8:30 madrid`, `9:00 UTC+5:30`. Both clocks and the difference on that day are shown before you press enter. What can mean several places (`CST`, `Mexico`) is a choice, and what is not understood gives nothing. This Mac sends it, so it has to be awake with Ugot open; up to 3 hours late it still goes out, after that you are asked.
+- **Remind me if nobody replies** (`cmd-shift-h`, while writing or on a sent conversation): it comes back to the top of the inbox. Automatic answers do not count, and a bounce brings it back at once. `g r` lists what you are waiting for.
+- **Their time** is on a person's card and below the recipients. It comes from the Date header of their last mail, until you set their city on the card.
+- **Snippets** (Settings › Snippets): type `;` and the name, then Tab. `{first_name}` and the like are filled in; Ugot asks before it sends a message with one left.
+- **Undo send** can be off or 5 to 30 seconds, in Settings › Mail.
+
+None of this is open to AI apps: they can write drafts, not send, schedule or remind.
+
+## People
+
+Click a name or picture in a message for the card: address, what you wrote each other, files, a name of your own, a star (`is:vip` finds their mail, `with:ana@x.com` all mail with one person). Right click copies. All of it comes from the mail on this Mac; nothing is looked up, and names you give are never sent.
+
+Bcc is shown for mail you sent. For older mail Ugot asks the server once; where that has no copy of it, the details say so.
+
+While writing, `**bold**`, `_italic_`, `[text](https://…)`, `- `, `1. ` and `> ` are formatting. The mail goes out as HTML with the text, signs included, as the plain part.
+
+## AI apps
+
+Settings > AI apps has two switches, both off at first:
+
+- **Let AI apps on this Mac use Ugot**: `list_accounts`, `list_threads`, `search_mail`, `read_thread`, `list_drafts`, `create_draft`, `update_draft`
+- **Let them organize mail**: `organize_threads` (archive, delete, star, snooze, mark) and `set_account` (name and group)
+
+Wherever a tool takes an account, it takes an address, a name or a group. You also choose which accounts they see. There is no tool that sends.
+
+The "Connect" buttons add Ugot to Claude Code and Codex through their own commands, and to the Claude desktop app by adding an entry to `claude_desktop_config.json` (the old file stays beside it as `claude_desktop_config.before-ugot.json`). "Copy setup for another app" copies the usual `mcpServers` JSON.
+
+## Appearance
+
+Settings › Appearance has Shuffle's palettes and Ugot's own two, one for light and one for dark, following macOS or fixed. Six colors can be changed on top of a palette, and the size of everything set from 80 to 130%. The rest is derived in `crates/app/src/theme.rs`, which moves any text color that could not be read; a test checks every palette. Views take `px` from there, not from the kit, so that they follow the size.
+
+The window opens where and as large as it was (`window.rs`), except with `--demo`.
+
+## Scripts
+
+Off until you turn them on in Settings › Scripts. Programs in `~/Library/Application Support/Ugot/actions` then appear in the right-click menu of a conversation and in the command palette. One runs only when picked, gets the conversations as JSON on standard input, and is stopped after 60 seconds. The first line it prints is shown. The folder's README (`crates/app/src/scripts/README.md`) explains the format and how to handle text written by strangers. `--demo` uses a temporary folder.
+
+## Test
+
+    ./check.sh test
+    CARGO_TARGET_DIR=target/mail cargo test -p ugot-mail -p ugot-core     # needs node
+    CARGO_TARGET_DIR=target/ai cargo test -p ugot-ai -p ugot-mcp
+    ./check.sh build --features driver && python3 crates/app/tests/mailserver.py   # the real window against a local mail server
+    crates/app/tests/webview.sh                                                  # a hostile message must make no requests
+    python3 crates/app/tests/status.py                                           # what the window says while servers are down
+    python3 crates/app/tests/list.py                                             # tabs and selecting
+    python3 crates/app/tests/people.py                                           # the card, copying, and writing; gives the clipboard back
+    python3 crates/app/tests/sidebar.py                                          # groups, dragging, the narrow sidebar
+    python3 crates/app/tests/folders.py                                         # folders and labels
+    python3 crates/app/tests/palette.py                                          # the command palette and the unread filter
+    python3 crates/app/tests/later.py                                            # send later, reminders, snippets, introductions
+    python3 crates/app/tests/keys.py                                             # changing shortcuts, sets, import, and a restart
+    python3 crates/app/tests/webkeys.py                                          # real key presses while an open mail has the keyboard; needs an idle Mac
+    python3 crates/app/tests/zero.py                                             # unsubscribe, newsletters, an empty inbox
+    crates/app/tests/bench.sh                                                    # time from key to frame with 100,000 invented messages
+    python3 crates/app/tests/window.py                                           # the window size survives a restart
+    python3 crates/app/tests/onboarding.py imap                                  # adding an account; also pop, jmap
+
+## Not there yet
+
+iPhone app, cold outreach, Proton, and Outlook's Focused/Other split.
+
+A paid hosted version is planned, for what a sleeping Mac cannot do: sending later, reminders, and the same state on several devices. The app stays free and open source.
+
+## License
+
+[AGPL-3.0](LICENSE). Whoever changes Ugot and offers it to others, also as a service, shares the changes. Security: [SECURITY.md](SECURITY.md).

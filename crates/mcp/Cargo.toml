@@ -1,0 +1,24 @@
+[package]
+name = "ugot-mcp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+ugot-core.workspace = true
+# For its view of a mail as the text a reader would see.
+ugot-ai.workspace = true
+serde.workspace = true
+tokio.workspace = true
+rmcp = { version = "3.17", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+schemars = "1"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process"] }
+
+[[test]]
+name = "stdio"
+harness = false

@@ -1,0 +1,190 @@
+//! Dates, sizes and addresses as text. No UI, so all of it is tested.
+
+use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Weekday};
+
+pub fn local(ms: i64) -> DateTime<Local> { Local.timestamp_millis_opt(ms).single().unwrap_or_default() }
+
+/// Short, for the list: "14:05", "Tue", "3 Mar", "3 Mar 2024".
+pub fn short_date(ms: i64, now: i64) -> String {
+    let (d, n) = (local(ms), local(now));
+    let days = (n.date_naive() - d.date_naive()).num_days();
+    match days {
+        0 => d.format("%H:%M").to_string(),
+        1..=6 => d.format("%a").to_string(),
+        _ if d.year() == n.year() => d.format("%-d %b").to_string(),
+        _ => d.format("%-d %b %Y").to_string(),
+    }
+}
+pub fn long_date(ms: i64) -> String { local(ms).format("%a %-d %b %Y, %H:%M").to_string() }
+
+/// To the second and with the time zone, for the details of a message.
+pub fn full_date(ms: i64) -> String { local(ms).format("%A %-d %B %Y, %H:%M:%S (UTC%:z)").to_string() }
+
+/// For something ahead: "today 18:00", "Fri 08:00", "3 Mar 08:00".
+pub fn future_date(ms: i64, now: i64) -> String {
+    let (d, n) = (local(ms), local(now));
+    match (d.date_naive() - n.date_naive()).num_days() {
+        i64::MIN..=0 => format!("today {}", d.format("%H:%M")),
+        1 => format!("tomorrow {}", d.format("%H:%M")),
+        2..=6 => d.format("%a %H:%M").to_string(),
+        _ => d.format("%-d %b %H:%M").to_string(),
+    }
+}
+
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} B"),
+        1024..=1_048_575 => format!("{} KB", bytes / 1024),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// Choices offered for snooze and send later. Only ever in the future.
+pub fn later_choices(now: i64) -> Vec<(&'static str, i64)> {
+    let n = local(now);
+    let at = |days: i64, hour: u32| {
+        let day = n.date_naive() + Duration::days(days);
+        Local.from_local_datetime(&day.and_time(NaiveTime::from_hms_opt(hour, 0, 0).unwrap())).earliest().map(|d| d.timestamp_millis())
+    };
+    let until = |w: Weekday| match (w.num_days_from_monday() as i64 - n.weekday().num_days_from_monday() as i64).rem_euclid(7) { 0 => 7, d => d };
+    let mut v = vec![("In an hour", Some(now + 3_600_000)), ("This evening", at(0, 18)), ("Tomorrow morning", at(1, 8))];
+    // On Friday and Saturday "this weekend" is tomorrow or already here.
+    if !matches!(n.weekday(), Weekday::Fri | Weekday::Sat | Weekday::Sun) { v.push(("This weekend", at(until(Weekday::Sat), 9))); }
+    v.push(("Next week", at(until(Weekday::Mon), 8)));
+    v.push(("In a month", at(30, 8)));
+    v.into_iter().filter_map(|(l, t)| t.filter(|t| *t > now + 60_000).map(|t| (l, t))).collect()
+}
+
+/// The parts between separators, except commas within quoted names, and whether a separator ends each.
+fn split_people(s: &str) -> Vec<(&str, bool)> {
+    let (mut out, mut from, mut quoted) = (vec![], 0, false);
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' | ';' | '\n' if !quoted => { out.push((&s[from..i], true)); from = i + 1 }
+            _ => {}
+        }
+    }
+    out.push((&s[from..], false));
+    out
+}
+fn one_person(s: &str) -> Option<ugot_core::Address> {
+    let (name, email) = match (s.rfind('<'), s.rfind('>')) { (Some(i), Some(j)) if i < j => (s[..i].trim().trim_matches(['"', '\'']).trim(), s[i + 1..j].trim()), _ => ("", s.trim()) };
+    (!email.is_empty()).then(|| ugot_core::Address::new(if name.eq_ignore_ascii_case(email) { "" } else { name }, email))
+}
+/// What was typed or pasted as recipients.
+pub fn people(s: &str) -> Vec<ugot_core::Address> { split_people(s).into_iter().filter_map(|(p, _)| one_person(p)).collect() }
+/// The same as bare addresses.
+pub fn addresses(s: &str) -> Vec<String> { people(s).into_iter().map(|a| a.email).collect() }
+/// The recipients that are finished while typing, by a separator or a space after a whole address, and the rest.
+pub fn complete(s: &str) -> (Vec<ugot_core::Address>, &str) {
+    let mut parts = split_people(s);
+    let rest = parts.pop().map_or("", |p| p.0);
+    let mut done: Vec<_> = parts.into_iter().filter_map(|(p, _)| one_person(p)).collect();
+    if rest.ends_with(' ') && !rest.contains('<') && ugot_core::actions::valid_email(rest.trim()) { done.extend(one_person(rest)); return (done, "") }
+    // The space after a comma is not typed text.
+    (done, if rest.len() == s.len() { rest } else { rest.trim_start() })
+}
+
+/// A name from a message, made safe to suggest in a save dialog.
+pub fn safe_filename(s: &str) -> String {
+    let clean: String = s.chars().map(|c| if c.is_control() || matches!(c, '/' | ':' | '\\' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}') { '_' } else { c }).collect();
+    let clean = clean.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
+    if clean.is_empty() { return "attachment".into() }
+    // macOS takes 255 bytes. The end stays, because it tells what the file is.
+    if clean.len() <= 200 { return clean.into() }
+    let (stem, ext) = clean.rsplit_once('.').filter(|(_, e)| e.len() <= 20).unwrap_or((clean, ""));
+    let mut cut = 170;
+    while !stem.is_char_boundary(cut.min(stem.len())) { cut -= 1 }
+    format!("{}{}{ext}", &stem[..cut.min(stem.len())], if ext.is_empty() { "" } else { "." })
+}
+
+pub fn shorten(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.into() } else { s.chars().take(max - 1).chain(['…']).collect() }
+}
+
+pub fn prefixed(prefix: &str, subject: &str) -> String {
+    let has = subject.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix));
+    if has { subject.into() } else { format!("{prefix} {subject}") }
+}
+
+fn percent_decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match hex { Some(c) => { out.push(c); i += 3 } None => { out.push(b[i]); i += 1 } }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What a mailto link fills in. A hidden Bcc or an attached file is not honoured, and the rest is only
+/// ever shown in a new message.
+#[derive(Debug, Default, PartialEq)]
+pub struct Mailto { pub to: Vec<String>, pub cc: Vec<String>, pub subject: String, pub body: String }
+
+pub fn mailto(url: &str) -> Mailto {
+    let rest = url.split_once(':').map_or("", |r| r.1);
+    let (to, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let field = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| percent_decode(v)).unwrap_or_default();
+    let tidy = |s: String, max: usize| s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').take(max).collect::<String>();
+    let people = |s: String| addresses(&tidy(s, 5000)).into_iter().take(50).collect::<Vec<_>>();
+    let mut to = people(percent_decode(to));
+    to.extend(people(field("to")));
+    Mailto { to, cc: people(field("cc")), subject: tidy(field("subject").replace(['\r', '\n'], " "), 500), body: tidy(field("body").replace("\r\n", "\n"), 50_000) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn t(y: i32, m: u32, d: u32, h: u32) -> i64 { Local.with_ymd_and_hms(y, m, d, h, 0, 0).unwrap().timestamp_millis() }
+
+    #[test]
+    fn dates() {
+        let now = t(2026, 3, 18, 15);
+        assert_eq!(short_date(t(2026, 3, 18, 9), now), "09:00");
+        assert_eq!(short_date(t(2026, 3, 17, 23), now), "Tue");
+        assert_eq!(short_date(t(2026, 1, 2, 9), now), "2 Jan");
+        assert_eq!(short_date(t(2025, 12, 31, 9), now), "31 Dec 2025");
+        assert_eq!(future_date(t(2026, 3, 19, 8), now), "tomorrow 08:00");
+    }
+    #[test]
+    fn later_is_always_later() {
+        for day in 1..=14 { for h in 0..24 {
+            let now = t(2026, 3, day, h);
+            let c = later_choices(now);
+            assert!(c.iter().all(|(_, x)| *x > now) && c.len() >= 4, "{day} {h} {c:?}");
+        } }
+        assert!(!later_choices(t(2026, 3, 18, 20)).iter().any(|c| c.0 == "This evening"));
+    }
+    #[test]
+    fn address_lists() {
+        assert_eq!(addresses("a@x.com, \"Doe, Jane\" <jane@y.org>; ,b@z.io,"), ["a@x.com", "jane@y.org", "b@z.io"]);
+        assert_eq!(addresses("  "), Vec::<String>::new());
+        assert_eq!(addresses("\"open <a@b.co>"), ["a@b.co"]);
+        let (done, rest) = complete("a@x.com, \"Doe, J\" <j@y.org>; ja");
+        assert_eq!((done.len(), done[1].name.as_str(), rest), (2, "Doe, J", "ja"));
+        assert_eq!((complete("a@x.com ").0.len(), complete("ana ").0.len(), complete("\"Doe, J").0.len(), complete("Ana <a@x.com").0.len()), (1, 0, 0, 0));
+    }
+    #[test]
+    fn mailto_links() {
+        let m = mailto("mailto:a%40x.com,b@y.io?subject=Stop%20it%0d%0aBcc:z&body=one%0D%0Atwo%&bcc=evil@z.io&cc=c@z.io&attach=/etc/passwd");
+        assert_eq!((m.to, m.cc), (vec!["a@x.com".to_string(), "b@y.io".into()], vec!["c@z.io".to_string()]));
+        assert_eq!((m.subject.as_str(), m.body.as_str()), ("Stop it  Bcc:z", "one\ntwo%"));
+        assert_eq!(mailto("mailto:?to=x@y.io&body=a%1b%5bb").to, ["x@y.io"]);
+        assert_eq!(mailto("mailto:"), Mailto::default());
+    }
+    #[test]
+    fn filenames() {
+        assert_eq!(safe_filename("../../.ssh/config"), "_.._.ssh_config");
+        assert_eq!(safe_filename("invoice\u{202e}fdp.app"), "invoice_fdp.app");
+        assert_eq!(safe_filename(" .. "), "attachment");
+        let long = safe_filename(&format!("{}.pdf.app", "é".repeat(400)));
+        assert!(long.len() < 200 && long.ends_with(".app"));
+    }
+    #[test]
+    fn subjects() {
+        assert_eq!(prefixed("Re:", "RE: hi"), "RE: hi");
+        assert_eq!(prefixed("Re:", "é"), "Re: é");
+        assert_eq!(size(1536), "1 KB");
+    }
+}

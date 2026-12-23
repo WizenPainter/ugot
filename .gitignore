@@ -1,0 +1,9 @@
+/target
+.DS_Store
+*.app
+*.dmg
+node_modules
+*.p12
+*.p8
+.env*
+.claude/
