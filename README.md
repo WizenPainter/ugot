@@ -8,11 +8,11 @@
 
 Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard. Native, written in Rust, open source.
 
-[ugot.pages.dev](https://ugot.pages.dev)
+[ugotmai.co](https://ugotmai.co)
 
-<a href="https://ugot.pages.dev"><img src="docs/screenshot.jpg" width="900" alt="Ugot with several accounts in the sidebar, the inbox in the middle and an open conversation on the right" /></a>
+<a href="https://ugotmai.co"><img src="docs/screenshot.jpg" width="900" alt="Ugot with several accounts in the sidebar, the inbox in the middle and an open conversation on the right" /></a>
 
-[Watch it in use](https://ugot.pages.dev)
+[Watch it in use](https://ugotmai.co)
 
 </div>
 
