@@ -19,6 +19,12 @@ function Shot($Name, $Window) {
   $m = New-Object Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T); [Drawing.Graphics]::FromImage($m).CopyFromScreen($r.L, $r.T, 0, 0, $m.Size); $m.Save("$Shots\$Name.png"); $m.Dispose()
 }
 function Press($Keys, $Wait = 1200) { [Windows.Forms.SendKeys]::SendWait($Keys); Start-Sleep -Milliseconds $Wait }
+# Who opened the browser, if anyone did: Ugot must not do so by itself. The part of Edge that draws mail is another program.
+function Browser($When) {
+  $all = @(Get-CimInstance Win32_Process); $e = @($all | Where-Object { $_.Name -eq 'msedge.exe' -and $_.CommandLine -notmatch '--type=' })
+  if (-not $e) { return "     $When`: no browser" }
+  foreach ($x in $e) { $by = $all | Where-Object ProcessId -eq $x.ParentProcessId; "     $When`: browser $($x.ProcessId) since $($x.CreationDate.ToString('HH:mm:ss')), by $($x.ParentProcessId) $($by.Name) [$($by.CommandLine)]: $($x.CommandLine)" }
+}
 function Ugots { @(Get-Process ugot -ErrorAction SilentlyContinue) }
 New-Item -ItemType Directory -Force $Shots | Out-Null; $Shots = (Resolve-Path $Shots).Path
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 3 } catch { "The screen stays as it is: $_" }
@@ -32,28 +38,33 @@ Add-AppxPackage -Path $signed; $p = Get-AppxPackage -Name Booschnie.Ugot
 Check "it installs, as $($p.PackageFamilyName) $($p.Version)" ($p.PackageFamilyName -eq $Family)
 
 # As a click in the Start menu does.
+Browser 'before the start'
 Start-Process "shell:AppsFolder\$Id"; Start-Sleep 12
 $one = Ugots; Check 'it starts from the Start menu' ($one.Count -eq 1 -and $one[0].Path -like '*WindowsApps*')
-Shot 'first'
+Shot 'first'; Browser 'after the start'
 $found = @(Get-ChildItem "$env:LOCALAPPDATA\Packages\$Family\LocalCache\Local", $env:LOCALAPPDATA -Filter 'Ugot App Store' -ErrorAction SilentlyContinue)
 Check "its mailbox is there ($($found.FullName -join ', '))" ($found.Count -ge 1 -and (Test-Path "$($found[0].FullName)\mail.db"))
 $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\ugot.exe"; Check 'other programs can start it' (Test-Path $alias)
 $ask = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}', '{"jsonrpc":"2.0","method":"notifications/initialized"}', '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-$said = ($ask | & $alias mcp 2>&1) -join "`n"; Check 'an AI app reaches it, with the same mailbox' ($said -match '"tools"')
+$said = ($ask | & $alias mcp 2>&1) -join "`n"; Check 'an AI app reaches it, with the same mailbox' ($said -match '"tools"'); Browser 'after the AI app'
 if ($said -notmatch '"tools"') { $said }
 $handlers = (Get-ItemProperty "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\$($p.PackageFullName)\Ugot\Capabilities\URLAssociations" -ErrorAction SilentlyContinue).mailto
 Check "Windows offers it for mail addresses ($handlers)" ($handlers -like 'AppX*')
 Ugots | ForEach-Object { [void]$_.CloseMainWindow() }; Start-Sleep 4; Check 'closing the window ends it' ((Ugots).Count -eq 0)
-Start-Process "shell:AppsFolder\$Id"; Start-Sleep 7; Check 'it opens the same mailbox again' ((Ugots).Count -eq 1); Shot 'again'
+Start-Process "shell:AppsFolder\$Id"; Start-Sleep 7; Check 'it opens the same mailbox again' ((Ugots).Count -eq 1); Shot 'again'; Browser 'after the second start'
 Ugots | Stop-Process -Force; Start-Sleep 2
 
 # The made-up mail, for the pictures in the Store. What draws the messages runs in the package too.
 Start-Process $alias '--demo'; Start-Sleep 12; $w = (Ugots)[0].MainWindowHandle
-[void][Win]::MoveWindow($w, 160, 40, 1600, 960, $true); [void][Win]::SetForegroundWindow($w); Start-Sleep 5; Shot 'store-1' $w
+[void][Win]::MoveWindow($w, 160, 40, 1600, 960, $true); [void][Win]::SetForegroundWindow($w); Start-Sleep 5; Browser 'with the made-up mail'; Shot 'screen'
+$mine = @(Get-CimInstance Win32_Process | Where-Object Name -eq 'ugot.exe').ProcessId
+Check 'it opens no browser by itself' (-not (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedge.exe' -and $_.ParentProcessId -in $mine }))
+# The welcome of a browser that something else opened would cover the pictures.
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2; [void][Win]::SetForegroundWindow($w); Start-Sleep 1; Shot 'store-1' $w
 Press '^k'; Shot 'store-2' $w; Press '{ESC}'
 Press 'r' 2500; Shot 'store-3' $w; Press '{ESC}'
 Press '?'; Shot 'store-4' $w; Press '{ESC}'
 Press '^,'; Shot 'store-5' $w; Press '{ESC}'
-Shot 'screen'; Ugots | Stop-Process -Force; Start-Sleep 2
+Browser 'at the end'; Ugots | Stop-Process -Force; Start-Sleep 2
 Remove-AppxPackage -Package $p.PackageFullName; Check 'it can be removed' (-not (Get-AppxPackage -Name Booschnie.Ugot))
 exit $script:bad
