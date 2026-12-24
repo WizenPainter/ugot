@@ -22,9 +22,9 @@ pub struct Judge { provider: Arc<CryptoProvider>, system: Arc<Verifier>, host: S
 impl Judge {
     pub fn new(host: &str, trusted: Option<&str>) -> Result<Self> {
         let provider = Arc::new(aws_lc_rs::default_provider());
-        let system = Verifier::new(provider.clone()).map_err(unavailable)?;
+        let system = system(&provider)?;
         let trusted = trusted.map(|t| t.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase());
-        Ok(Self { provider, system: Arc::new(system), host: host.into(), trusted, refused: Arc::default() })
+        Ok(Self { provider, system, host: host.into(), trusted, refused: Arc::default() })
     }
 
     pub fn config(&self) -> Result<ClientConfig> {
@@ -51,6 +51,20 @@ impl Judge {
         };
         Some(Certificate { host: self.host.clone(), problem, issued_to: name(c.subject()), issued_by: name(c.issuer()), expires: Some(until * 1000), sha256: sha256.into() })
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system(provider: &Arc<CryptoProvider>) -> Result<Arc<Verifier>> { Verifier::new(provider.clone()).map(Arc::new).map_err(unavailable) }
+/// On Linux this reads all certificates of the system, which is too much for every connection. New ones count after ten minutes.
+#[cfg(target_os = "linux")]
+fn system(provider: &Arc<CryptoProvider>) -> Result<Arc<Verifier>> {
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(Instant, Arc<Verifier>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = last.as_ref().filter(|l| l.0.elapsed() < Duration::from_secs(600)) { return Ok(v.clone()) }
+    let v = Arc::new(Verifier::new(provider.clone()).map_err(unavailable)?);
+    *last = Some((Instant::now(), v.clone()));
+    Ok(v)
 }
 
 fn unavailable(e: rustls::Error) -> Error { Error::Server(format!("TLS is not available: {e}")) }
