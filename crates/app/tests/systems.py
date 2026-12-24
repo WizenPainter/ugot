@@ -1,7 +1,7 @@
 """What is different on Windows and Linux, in the real window: the drawn page, the keys, the clipboard, files, one Ugot at a time.
-systems.py demo|mail|real [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real`, UGOT_RELEASE the one to install.
+systems.py demo|mail|signin|real [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real`, UGOT_RELEASE the one to install.
 Needs Node with the packages of crates/mail/tests/fixture, and Pillow. On Linux it runs inside a Wayland session."""
-import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
+import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from email.utils import formatdate
 from PIL import Image
 from run import grim
@@ -94,6 +94,28 @@ def demo():
     a.command("sync status"); a.shot("status"); a.do("key escape")
     a.end()
 
+def browser():
+    """Links open here instead of in a browser."""
+    opened = os.path.join(OUT, "opened")
+    if WIN: return opened, {}
+    fake = os.path.join(OUT, "bin"); os.makedirs(fake, exist_ok=True)
+    for n in ["xdg-open", "gio", "gnome-open", "kde-open", "wslview"]:
+        with open(f"{fake}/{n}", "w") as f: f.write(f'#!/bin/sh\necho "$@" >> "{opened}"\n')
+        os.chmod(f"{fake}/{n}", 0o755)
+    return opened, {"PATH": fake + ":" + os.environ["PATH"]}
+
+def signin():
+    """As far as Microsoft's own page: Ugot opens it, listens for the answer, and says what came back. Nothing is sent to Microsoft."""
+    opened, env = browser()
+    a = App("--test-server", **env); a.do("wait 2500", "frame 3"); a.shot("first")
+    a.do('click label:"Outlook"', "wait 500"); a.shot("microsoft"); a.do('click label:"Sign in with Microsoft"', "wait 1500", "frame 3"); a.shot("waiting")
+    if check("the browser opens", lambda: os.path.exists(opened), 5):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(open(opened).read().split()[-1]).query)
+        check("with its own address to come back to", q["redirect_uri"][0].startswith("http://localhost:") and "code_challenge" in q)
+        r = urllib.request.urlopen(q["redirect_uri"][0] + "?" + urllib.parse.urlencode({"error": "access_denied", "error_description": "No thanks", "state": q["state"][0]})).read().decode()
+        check(f"the browser gets an answer ({len(r)})", len(r) > 20); a.do("wait 800", "frame 3"); a.shot("denied")
+    a.end()
+
 EVIL = """<html><head><meta http-equiv="refresh" content="0;url={u}/refresh"><link rel="stylesheet" href="{u}/link"><link rel="preload" as="image" href="{u}/preload"><link rel="dns-prefetch" href="{u}"><link rel="preconnect" href="{u}/pre"><base href="{u}/base/"><style>@import url({u}/import);@font-face{{font-family:x;src:url({u}/font)}}body{{font-family:x;background:url({u}/background)}}</style><title>quiet</title></head>
 <body onload="document.title='RAN'"><p>visible</p><img src="{u}/img" onerror="document.title='RAN'"><img srcset="{u}/srcset 1x"><picture><source srcset="{u}/source"><img></picture><video poster="{u}/poster" src="{u}/video" autoplay></video><audio src="{u}/audio" autoplay></audio>
 <svg><image href="{u}/svg"/><use href="{u}/use#a"/></svg><input type="image" src="{u}/input"><iframe src="{u}/iframe"></iframe><object data="{u}/object"></object><embed src="{u}/embed"><script>document.title='RAN'</script><script src="{u}/script"></script><form action="{u}/form"><button autofocus>x</button></form>
@@ -115,14 +137,7 @@ def mails():
     srv = Server([mail("evl", "Eve <eve@people.dev>", "Hostile", 1, EVIL.format(u=u).replace("\n", "\r\n"), "text/html"), mail("lnk", "Lin <lin@people.dev>", "A link", 2, link, "text/html"),
                   mail("lng", "Lou <lou@people.dev>", "Long letter", 3, long, "text/html"), {"raw": mail("inv", "Cy <cy@people.dev>", "Your invoice", 4, files, "multipart/mixed; boundary=B")["raw"]},
                   mail("txt", "Bo <bo@people.dev>", "Plain words", 5, "First line\r\nSecond line, with a link https://example.com/plain")])
-    # Links open here instead of in a browser.
-    opened = os.path.join(OUT, "opened"); env = {}
-    if not WIN:
-        fake = os.path.join(OUT, "bin"); os.mkdir(fake)
-        for n in ["xdg-open", "gio", "gnome-open", "kde-open", "wslview"]:
-            with open(f"{fake}/{n}", "w") as f: f.write(f'#!/bin/sh\necho "$@" >> "{opened}"\n')
-            os.chmod(f"{fake}/{n}", 0o755)
-        env["PATH"] = fake + ":" + os.environ["PATH"]
+    opened, env = browser()
     a = App("--test-server", str(srv.ports["imap"]), str(srv.ports["smtp"]), **env)
     def open_mail(q):
         a.do("key escape", "key escape", "key g i", 'click label:"Search mail"', "key ctrl-a", "type " + q, "wait 500", "key enter", "frame 3", "key enter", "wait 1200", "frame 3")
@@ -247,6 +262,6 @@ def real():
     press("ctrl+q"); time.sleep(3); check("Ctrl+Q", again.poll() is not None)
     if again.poll() is None: again.kill()
 
-{"demo": demo, "mail": mails, "real": real}[CASE]()
+{"demo": demo, "mail": mails, "real": real, "signin": signin}[CASE]()
 shutil.rmtree(OUT, ignore_errors=True)
 sys.exit(1 if failed else 0)
