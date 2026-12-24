@@ -12,7 +12,6 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int cx, int cy, bool paint);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr w, int what, out Rect r, int size);
-  [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int AssocQueryString(int flags, int what, string of, string verb, System.Text.StringBuilder to, ref uint n);
 }
 '@
 function Shot($Name, $Window) {
@@ -26,10 +25,10 @@ try { Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep 3 } cat
 
 $signed = "$env:TEMP\signed.msix"; Copy-Item $Package $signed
 $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=8936530B-5FF8-4FFF-A46D-C210562D8508' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-Export-Certificate $cert "$env:TEMP\t.cer" | Out-Null; Import-Certificate "$env:TEMP\t.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+Export-Certificate -Cert $cert -FilePath "$env:TEMP\t.cer" | Out-Null; Import-Certificate -FilePath "$env:TEMP\t.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $sign = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe' | Sort-Object FullName)[-1].FullName
 & $sign sign /q /fd SHA256 /sha1 $cert.Thumbprint $signed; if ($LASTEXITCODE) { throw 'signing for the test failed' }
-Add-AppxPackage $signed; $p = Get-AppxPackage Booschnie.Ugot
+Add-AppxPackage -Path $signed; $p = Get-AppxPackage -Name Booschnie.Ugot
 Check "it installs, as $($p.PackageFamilyName) $($p.Version)" ($p.PackageFamilyName -eq $Family)
 
 # As a click in the Start menu does.
@@ -56,5 +55,5 @@ Press 'r' 2500; Shot 'store-3' $w; Press '{ESC}'
 Press '?'; Shot 'store-4' $w; Press '{ESC}'
 Press '^,'; Shot 'store-5' $w; Press '{ESC}'
 Shot 'screen'; Ugots | Stop-Process -Force; Start-Sleep 2
-Remove-AppxPackage $p.PackageFullName; Check 'it can be removed' (-not (Get-AppxPackage Booschnie.Ugot))
+Remove-AppxPackage -Package $p.PackageFullName; Check 'it can be removed' (-not (Get-AppxPackage -Name Booschnie.Ugot))
 exit $script:bad
