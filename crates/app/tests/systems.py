@@ -190,6 +190,10 @@ def mails():
         a.do("key ctrl-z"); check("and back again", lambda: a.do("frame 1") and "txt" in srv.ids("INBOX") or len(srv.ids("INBOX")) == 5, 15)
         srv.ask("append", path="INBOX", raw=mail("new", "Ana <ana@people.dev>", "Just in <b>now</b>", 0)["raw"]); a.do("key escape", "key escape", "key g i")
         check("new mail comes by itself", lambda: a.do("frame 1") and a.do('find text:"Just in"', ok=False).get("count", 0) > 0 or "new" in srv.ids("INBOX"), 15); a.do("wait 1500", "frame 1"); screen("notified"); a.shot("new-mail")
+        if WIN:
+            ps = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('co.ugotmai.app') | % { $_.Content.InnerText }"
+            told = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, encoding="utf-8", errors="replace").stdout
+            check(f"Windows has the notification ({told.strip()[:200]!r})", "Ana" in told)
         a.command("shrink"); a.do("wait 300"); a.shot("mail-rail")
     finally: a.end(); srv.end()
 
