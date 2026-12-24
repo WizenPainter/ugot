@@ -109,8 +109,12 @@ jobs:
         if: always() && matrix.name == 'arch'
         run: |
           export UGOT_APP=$PWD/target/app/debug/ugot
-          for t in list folders palette sidebar zero later status "onboarding imap" "onboarding pop" "onboarding jmap"; do set -- $t; d=shots/mac-$1$2; mkdir -p $d; echo "== $t"
-            timeout 240 crates/app/tests/session.sh $d python3 crates/app/tests/run.py $1.py $2 $PWD/$d 2>&1 | tail -12; echo "ended with ${PIPESTATUS[0]}"; done
+          bad=0
+          for t in list folders palette sidebar zero keys status "later time" "later text" "onboarding imap" "onboarding pop" "onboarding jmap"; do
+            set -- $t; d=$PWD/shots/mac-$1$2; mkdir -p $d; echo "== $t"; args="$2 $d"; [ $1 != later ] || { export LATER_PART=$2; args=$d; }
+            timeout 300 crates/app/tests/session.sh $d python3 crates/app/tests/run.py $1.py $args > $d/said.log 2>&1 || { bad=1; echo "FAILED"; }
+            grep -v "libEGL\|MESA\|pw.conf\|dbus\|portal\|^$" $d/said.log | tail -15
+          done; exit $bad
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'pictures-${{ matrix.name }}', path: shots }

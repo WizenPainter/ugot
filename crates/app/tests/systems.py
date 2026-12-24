@@ -170,7 +170,7 @@ def mails():
         a.do("key escape", "key g i", "key c", "wait 500", "type ana@people.dev", "key enter", 'click label:"Subject"', "type From here", 'click label:"Message"', "type Hello there", "wait 200"); a.shot("composer")
         a.do("key ctrl-enter", "wait 500", "frame 3"); a.shot("sent")
         check("a message arrives in Sent", lambda: a.do("frame 1") and len(srv.ids("Sent")) == 1, 30)
-        open_mail("plain words"); a.do("key escape", "key e", "wait 500"); check("archived on the server", lambda: a.do("frame 1") and "txt" in srv.ids("Archive"), 15)
+        open_mail("plain words"); a.do("key e", "wait 500"); a.shot("archived"); check("archived on the server", lambda: a.do("frame 1") and "txt" in srv.ids("Archive"), 15)
         a.do("key ctrl-z"); check("and back again", lambda: a.do("frame 1") and "txt" in srv.ids("INBOX") or len(srv.ids("INBOX")) == 5, 15)
         srv.ask("append", path="INBOX", raw=mail("new", "Ana <ana@people.dev>", "Just in", 0)["raw"]); a.do("key escape", "key escape", "key g i")
         check("new mail comes by itself", lambda: a.do("frame 1") and a.do('find text:"Just in"', ok=False).get("count", 0) > 0 or "new" in srv.ids("INBOX"), 15); a.shot("new-mail")
