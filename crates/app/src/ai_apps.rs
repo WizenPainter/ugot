@@ -131,7 +131,7 @@ fn desktop(exe: &Path, dir: &Path) -> Result<(), String> {
     let beside = |ending: &str| file.with_file_name(format!("claude_desktop_config.{ending}"));
     let draft = beside("ugot-new.json");
     if old.is_some() { std::fs::copy(&file, beside("before-ugot.json")).map_err(failed)?; std::fs::copy(&file, &draft).map_err(failed)?; } // keeps the permissions
-    let written = std::fs::write(&draft, new).and_then(|()| std::fs::File::open(&draft)?.sync_all()).and_then(|()| std::fs::rename(&draft, &file));
+    let written = std::fs::write(&draft, new).and_then(|()| std::fs::File::options().write(true).open(&draft)?.sync_all()).and_then(|()| std::fs::rename(&draft, &file));
     written.map_err(|e| { let _ = std::fs::remove_file(&draft); failed(e) })
 }
 

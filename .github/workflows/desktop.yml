@@ -176,6 +176,7 @@ jobs:
           bad=0; MSYS_NO_PATHCONV=1 out/*-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART && ls -l "$LOCALAPPDATA/Programs/Ugot" || bad=1
           export UGOT_APP=$(cygpath -w $PWD/target/debug/ugot.exe) UGOT_RELEASE="$LOCALAPPDATA\\Programs\\Ugot\\ugot.exe" PYTHONIOENCODING=utf-8
           for c in demo mail real; do mkdir -p shots/$c; echo "== $c"; timeout 600 python crates/app/tests/systems.py $c shots/$c || bad=1; done
+          for t in list keys "onboarding imap"; do set -- $t; d=shots/mac-$1$2; mkdir -p $d; echo "== $t"; timeout 300 python crates/app/tests/run.py $1.py $2 $d 2>&1 | tail -15 || { bad=1; echo FAILED; }; done
           exit $bad
       - uses: actions/upload-artifact@v4
         if: always()

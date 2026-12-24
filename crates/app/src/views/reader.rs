@@ -40,7 +40,7 @@ impl Ugot {
             .children(self.spam_banner(cx))
             .children(self.waiting_banner(cx))
             .when(hidden, |d| d.child(h_flex().mx_6().mb_2().px_3().py_1().gap_2().rounded_md().bg(c.muted).text_color(c.muted_foreground)
-                .child(div().flex_1().child("Images are hidden, so the sender can’t tell that you opened this."))
+                .child(div().flex_1().min_w_0().child("Images are hidden, so the sender can’t tell that you opened this."))
                 .child(Button::new("images").ghost().small().label("Show images").on_click(cx.listener(|this, _, window, cx| this.run(Cmd::ShowImages, window, cx))))))
             .when_some(self.summary.as_ref().filter(|x| x.thread == s.id), |d, x| d.child(h_flex().items_start().mx_6().mb_3().px_3().py_2().gap_2().rounded_md().border_1().border_color(c.border)
                 .child(div().id("summary").flex_1().min_w_0().max_h(px(230.)).overflow_y_scroll().line_height(relative(1.5)).text_color(if x.error { c.danger } else { c.foreground })

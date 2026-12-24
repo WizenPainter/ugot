@@ -17,14 +17,19 @@
       // Only when something changed: measuring moves the page.
       let ready = 0;
       for (const i of d.images) if (i.complete) ready++;
-      const key = f.clientWidth + ' ' + ready + ' ' + d.readyState;
+      const state = () => f.clientWidth + ' ' + ready + ' ' + d.readyState + ' ' + d.documentElement.scrollHeight;
       const was = known.get(f);
-      if (was && was[0] === d && was[1] === key) continue;
+      if (was && was[0] === d && was[1] === state()) continue;
+      // The frame is as high as the mail, so it never needs a bar at its side, which would take width.
+      d.documentElement.style.overflowY = 'hidden';
       const at = scrollY;
       f.style.height = '0';
       f.style.height = Math.max(d.documentElement.scrollHeight, d.body.scrollHeight) + 'px';
+      // The bar below a mail that is too wide.
+      const bar = f.clientHeight - d.documentElement.clientHeight;
+      if (bar > 0) f.style.height = f.clientHeight + bar + 'px';
       if (scrollY !== at) scrollTo(0, at);
-      known.set(f, [d, key]);
+      known.set(f, [d, state()]);
     }
     return '';
   };

@@ -185,6 +185,10 @@ def screen(n):
         ImageGrab.grab().save(f)
     else: subprocess.run(["grim", f], check=True)
     return Image.open(f).convert("RGB")
+def where():
+    """The edges of the window of the installed program, on Windows."""
+    import ctypes
+    r = (ctypes.c_long * 4)(); user = ctypes.windll.user32; user.GetWindowRect(ctypes.c_void_p(user.FindWindowW(None, "Ugot")), r); return list(r)
 def press(*keys):
     for k in keys:
         *mods, key = k.split("+") if k != "+" else ["+"]
@@ -226,6 +230,7 @@ def real():
     log = open(f"{SHOTS}/release.log", "w")
     one = subprocess.Popen([exe], env=env, stdout=log, stderr=log); time.sleep(8); screen("release-first")
     check("the installed program runs", one.poll() is None)
+    if WIN: at = where(); check(f"its title bar can be reached {at}", at[1] >= 0 and at[2] > 0)
     check("its mailbox is there", os.path.exists(os.path.join(data, "mail.db")))
     if not WIN: check("and private", os.stat(data).st_mode & 0o77 == 0 and open(os.path.join(data, "mail.db"), "rb").read(6) != b"SQLite")
     t = time.time(); two = subprocess.run([exe, "mailto:ana@people.dev?subject=Hi"], env=env, timeout=30); check(f"a second one hands over and ends ({time.time() - t:.1f} s)", two.returncode == 0 and one.poll() is None)
@@ -238,6 +243,7 @@ def real():
     if one.poll() is None: one.kill()
     # The key comes back from the system's store.
     again = subprocess.Popen([exe], env=env, stdout=log, stderr=log); time.sleep(6); check("it opens the same mailbox again", again.poll() is None); screen("release-again")
+    if WIN: check(f"at the same place {where()}", where() == at)
     press("ctrl+q"); time.sleep(3); check("Ctrl+Q", again.poll() is not None)
     if again.poll() is None: again.kill()
 

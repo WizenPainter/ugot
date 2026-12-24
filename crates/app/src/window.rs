@@ -49,12 +49,18 @@ fn place(saved: Option<Saved>, screens: &[(String, Bounds<Pixels>)]) -> (Bounds<
     (Bounds::new(point(fit(origin.x, area.left(), area.size.width - size.width), fit(origin.y, area.top(), area.size.height - size.height)), size), on.unwrap_or(0))
 }
 
+/// The room for what is in a window. On Windows the title bar and the edges are around that.
+fn inside(b: Bounds<Pixels>) -> Bounds<Pixels> {
+    if !cfg!(windows) { return b }
+    Bounds::new(b.origin + point(px(8.), px(32.)), size(b.size.width - px(16.), b.size.height - px(40.)))
+}
+
 /// `store` is `None` for the demo and for tests, which leave nothing behind.
 pub fn restore(store: Option<&Store>, cx: &App) -> (Bounds<Pixels>, Option<DisplayId>) {
     let main = cx.primary_display().map(|d| d.id());
     let mut displays = cx.displays();
     displays.sort_by_key(|d| Some(d.id()) != main);
-    let screens: Vec<_> = displays.iter().map(|d| (d.uuid().map(|u| u.to_string()).unwrap_or_default(), d.visible_bounds())).collect();
+    let screens: Vec<_> = displays.iter().map(|d| (d.uuid().map(|u| u.to_string()).unwrap_or_default(), inside(d.visible_bounds()))).collect();
     let saved = store.filter(|s| remembers(s)).and_then(|s| s.setting::<Saved>(KEY).ok().flatten());
     let (bounds, i) = place(saved, &screens);
     (bounds, displays.get(i).map(|d| d.id()))
