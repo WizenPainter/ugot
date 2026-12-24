@@ -1,6 +1,7 @@
 #![allow(unused)]
 use std::{cell::RefCell, rc::Rc, sync::{atomic::{AtomicU32, Ordering::SeqCst}, Arc}, time::{Duration, Instant}};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
+use windows::core::Result;
 use windows::{core::*, Foundation::TypedEventHandler, Graphics::{Capture::*, DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat}, SizeInt32}, System::DispatcherQueueController, UI::Composition::*, Win32::{Foundation::*, Graphics::{Direct3D::*, Direct3D11::*, Dxgi::{Common::*, IDXGIDevice}}, System::{Com::*, LibraryLoader::*, WinRT::{*, Direct3D11::*}}, UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
 fn pump(ms: u64) { let end = Instant::now() + Duration::from_millis(ms); unsafe { while Instant::now() < end { let mut m = MSG::default(); while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { let _ = TranslateMessage(&m); DispatchMessageW(&m); } std::thread::sleep(Duration::from_millis(2)); } } }
