@@ -11,10 +11,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
@@ -28,7 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
@@ -56,6 +53,14 @@ jobs:
       - name: Unit tests
         env: { CARGO_PROFILE_DEV_DEBUG: 0 }
         run: cargo +$RUST test --no-fail-fast -p ugot -p ugot-core -p ugot-ai -p ugot-mcp -p ugot-page --bins --lib
+      # Also when a test fails later on, so that the next run is quick.
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
 
   linux-window:
     needs: linux
@@ -116,10 +121,13 @@ jobs:
     env:
       # So that nothing has to be installed beside it.
       RUSTFLAGS: -C target-feature=+crt-static
+      # Git's own Perl, which is first here, lacks what building OpenSSL needs.
+      OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl.exe
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
@@ -145,6 +153,14 @@ jobs:
         if: always()
         env: { CARGO_PROFILE_DEV_DEBUG: 0 }
         run: cargo +$RUST build -p ugot --features driver
+      # Also when a test fails later on, so that the next run is quick.
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
       - name: In the window
         if: always()
         run: |

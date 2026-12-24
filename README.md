@@ -32,6 +32,7 @@ Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard.
 - `crates/ai`: Claude, ChatGPT, Gemini, Grok, DeepSeek, Qwen, llama.cpp, Ollama, LM Studio and others
 - `crates/mcp`: lets AI apps read mail, write drafts and, if allowed, organize (`ugot mcp`), off until you turn it on
 - `crates/app`: the window (GPUI)
+- `crates/page`, `crates/page-linux`: how open mail is drawn on Windows and Linux
 
 No AI can send mail. Only the MCP tool `organize_threads` can move or delete it, and only with its own switch on. A test scans both crates for this (`crates/ai/tests/safety.rs`).
 
@@ -44,6 +45,27 @@ Needs [Rust](https://rustup.rs) and Xcode with its Metal toolchain (`xcodebuild 
 
 Mail is in `~/Library/Application Support/Ugot`. Its key and all passwords are in the Keychain under "Ugot". Mailboxes from when the app was called Courier stay under that name.
 A firewall such as LuLu asks about each new build.
+
+### Windows and Linux
+
+New, and not released yet. The [Desktop workflow](.github/workflows/desktop.yml) builds both on GitHub and tests them in a real window; its packages are at the bottom of each run. Where this file says `cmd`, press `ctrl` there. Mail that is open is drawn by WebView2 or WebKitGTK out of sight and shown as a picture, under the same rules as on the Mac.
+
+**Linux** (x86_64, Wayland or X11, glibc 2.35 or later). To run it: `webkit2gtk-4.1`, a Vulkan driver, and a keyring such as `gnome-keyring` or KeePassXC. To build it on Arch:
+
+    sudo pacman -S --needed base-devel clang cmake webkit2gtk-4.1 libxkbcommon-x11
+    cargo +1.100.1 build --release -p ugot -p ugot-page-linux
+    packaging/linux/package.sh target/release out      # a tarball with install.sh, and a PKGBUILD for it
+
+On Debian and Ubuntu the packages are `libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev clang cmake`. Mail is in `~/.local/share/Ugot`.
+
+**Windows** (10 version 2004 or later, x64). To build it: the Visual Studio build tools with the Windows SDK, [NASM](https://nasm.us) and [Strawberry Perl](https://strawberryperl.com).
+
+    cargo +1.100.1 build --release -p ugot             # target\release\ugot.exe
+    ISCC /DVersion=0.1.2 /DBuilt=%CD%\target\release packaging\windows\ugot.iss    # the installer, with Inno Setup
+
+It is not signed, so Windows warns before the first start. Mail is in `%LOCALAPPDATA%\Ugot`, its key and all passwords in Windows Credential Manager.
+
+Try either with `ugot --demo`. The window tests for both are `crates/app/tests/systems.py`, and `crates/app/tests/run.py list.py` runs one of the others.
 
 ## Accounts
 

@@ -160,6 +160,12 @@ impl Ugot {
             settings: None, connect: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
         };
         cx.on_app_quit(|this, _| { this.daily.close(); async {} }).detach();
+        // Closing the window ends it here, so what is being written is kept first.
+        #[cfg(not(target_os = "macos"))]
+        {
+            cx.on_app_quit(|this, cx| { if let Some(c) = this.composer.take() { c.update(cx, |c, cx| c.save(cx)); } async {} }).detach();
+            cx.on_release(|this, cx| if let Some(c) = this.composer.take() { c.update(cx, |c, cx| c.save(cx)); }).detach();
+        }
         if let Some((p, s)) = crate::views::daily::left(&this.store) { (this.place, this.scope) = (p, s) }
         this.reload(cx);
         this.show(false, window, cx);
