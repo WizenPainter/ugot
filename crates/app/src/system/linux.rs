@@ -66,6 +66,8 @@ fn chosen() -> Option<String> {
     dirs.iter().flat_map(|d| desktops.iter().map(move |n| d.join(n))).filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| value(&t, "[Default Applications]", MAILTO))
         .flat_map(|v| v.split(';').map(str::to_string).collect::<Vec<_>>()).find(|id| entry(id).is_some())
 }
+/// Where other programs start Ugot.
+pub fn program() -> std::io::Result<std::path::PathBuf> { std::env::current_exe() }
 /// The app that opens mail addresses now, and whether that is this one. None unless Ugot is installed.
 pub fn default_mail_app() -> Option<(String, bool)> {
     let own = format!("{APP}.desktop");

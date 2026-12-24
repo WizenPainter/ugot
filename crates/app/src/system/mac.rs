@@ -72,6 +72,8 @@ pub fn movable(on: bool) {
 /// This app, when it runs as one and not as a bare program.
 fn bundle() -> Option<Retained<NSURL>> { let u = NSBundle::mainBundle().bundleURL(); u.path()?.to_string().ends_with(".app").then_some(u) }
 
+/// Where other programs start Ugot.
+pub fn program() -> std::io::Result<std::path::PathBuf> { std::env::current_exe() }
 /// The app that opens mail addresses now, and whether that is this one. None outside an app bundle.
 pub fn default_mail_app() -> Option<(String, bool)> {
     let own = bundle()?;

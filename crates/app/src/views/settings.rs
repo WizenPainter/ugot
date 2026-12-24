@@ -167,7 +167,7 @@ impl Settings {
 
     fn connect_app(&mut self, app: AiApp, cx: &mut Context<Self>) {
         if crate::STORE { return }
-        let Ok(exe) = std::env::current_exe() else { return self.fail("Could not find out where Ugot is", cx) };
+        let Ok(exe) = crate::system::program() else { return self.fail("Could not find out where Ugot is", cx) };
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         (self.connecting, self.note) = (Some(app), None);
         cx.spawn(async move |this, cx| {
@@ -381,7 +381,7 @@ impl Settings {
                     .child(div().text_color(c.muted_foreground).child(if crate::STORE { "Copy the setup and paste it into the app’s MCP settings." } else { "Adds Ugot to the app’s own settings." }))
                     .child(h_flex().gap_2().flex_wrap().children(AiApp::ALL.into_iter().filter(|_| !crate::STORE).map(|app| Button::new(app.name()).small().outline().label(app.name()).accessibility_label(format!("Connect {}", app.name()))
                         .loading(self.connecting == Some(app)).disabled(self.connecting.is_some()).on_click(cx.listener(move |this, _, _, cx| this.connect_app(app, cx)))))
-                        .child(Button::new("copy-setup").small().ghost().label(if crate::STORE { "Copy setup" } else { "Copy setup for another app" }).on_click(cx.listener(|this, _, _, cx| match std::env::current_exe() {
+                        .child(Button::new("copy-setup").small().ghost().label(if crate::STORE { "Copy setup" } else { "Copy setup for another app" }).on_click(cx.listener(|this, _, _, cx| match crate::system::program() {
                             Ok(exe) => { cx.write_to_clipboard(ClipboardItem::new_string(ai_apps::setup(&exe))); cx.emit(SettingsEvent::Say("Copied. Paste it into the app’s MCP settings.".into())) }
                             Err(e) => this.fail(e, cx),
                         }))))))

@@ -194,3 +194,35 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: pictures-windows, path: shots }
+
+  # The package for the Microsoft Store. It is not signed: Microsoft does that.
+  windows-store:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl.exe
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-${{ env.RUST }}-
+      - run: rustup toolchain install $RUST --profile minimal
+      - name: Build
+        run: cargo +$RUST build --release -p ugot --features store
+      - name: Package
+        run: pip install --quiet pillow && python packaging/windows/store.py target/release/ugot.exe out && ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: Ugot for the Microsoft Store, path: out }
+      - name: Installed from the package
+        shell: powershell
+        run: crates/app/tests/store.ps1 (Get-ChildItem out\*.msix).FullName shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures-windows-store, path: shots }

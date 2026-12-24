@@ -71,8 +71,22 @@ fn write(path: &str, name: &str, value: &str) -> Win<()> {
     // SAFETY: the texts end in zeros and live through the call; the size is in bytes.
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(value.as_ptr().cast()), value.len() as u32 * 2) }.ok()
 }
+/// The name Windows gave the package from the Microsoft Store. `None` outside of one.
+fn package() -> Option<String> {
+    let (mut b, mut n) = ([0u16; 256], 256u32);
+    // SAFETY: `n` is the size of the space in letters.
+    unsafe { windows::Win32::Storage::Packaging::Appx::GetCurrentApplicationUserModelId(&mut n, Some(windows::core::PWSTR(b.as_mut_ptr()))) }.ok().ok()?;
+    Some(String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1).min(255)]))
+}
+/// Where other programs start Ugot. The folder of a package has the version in its name, so there it is the short way
+/// that Windows keeps for it, see packaging/windows/store.py.
+pub fn program() -> std::io::Result<PathBuf> {
+    if package().is_some() { Ok(support().join("Microsoft").join("WindowsApps").join("ugot.exe")) } else { std::env::current_exe() }
+}
 /// Tells Windows that Ugot can open mail addresses. For this user only, so no administrator is needed.
+/// A package says so in its manifest, and what it writes here only it would see.
 fn register() -> Result<(), String> {
+    if package().is_some() { return Ok(()) }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let class = format!("Software\\Classes\\{KIND}");
     let all: [(&str, &str, &str); 9] = [
@@ -87,17 +101,25 @@ fn register() -> Result<(), String> {
 }
 /// The app that opens mail addresses now, and whether that is this one.
 pub fn default_mail_app() -> Option<(String, bool)> {
-    if read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", "ProgId").as_deref() == Some(KIND) { return Some(("Ugot".into(), true)) }
-    let (mut b, mut n) = ([0u16; 512], 512u32);
-    // SAFETY: `n` is the size of the space in letters.
-    let found = unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME, w!("mailto"), w!("open"), Some(windows::core::PWSTR(b.as_mut_ptr())), &mut n) }.is_ok();
-    Some((Some(String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1).min(511)])).filter(|s| found && !s.is_empty()).unwrap_or_else(|| "no app".into()), false))
+    let ask = |what| {
+        let (mut b, mut n) = ([0u16; 512], 512u32);
+        // SAFETY: `n` is the size of the space in letters.
+        let found = unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, what, w!("mailto"), w!("open"), Some(windows::core::PWSTR(b.as_mut_ptr())), &mut n) }.is_ok();
+        Some(String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1).min(511)])).filter(|s| found && !s.is_empty())
+    };
+    let own = match package() {
+        Some(id) => ask(ASSOCSTR_APPID).is_some_and(|a| a.eq_ignore_ascii_case(&id)),
+        None => read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", "ProgId").as_deref() == Some(KIND),
+    };
+    if own { return Some(("Ugot".into(), true)) }
+    Some((ask(ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_else(|| "no app".into()), false))
 }
 /// Windows lets only the user choose, in its own Settings. `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
     if let Err(e) = register() { return done(Some(e)) }
-    // SAFETY: the texts end in zeros.
-    let r = unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:defaultapps?registeredAppUser=Ugot"), None, None, SW_SHOWNORMAL) };
+    let page = wide(match package() { Some(id) => format!("ms-settings:defaultapps?registeredAUMID={id}"), None => "ms-settings:defaultapps?registeredAppUser=Ugot".into() });
+    // SAFETY: the texts end in zeros and live through the call.
+    let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), None, None, SW_SHOWNORMAL) };
     done(Some(if r.0 as isize > 32 { "Choose Ugot for MAILTO in the Settings window that opened" } else { "Open Settings › Apps › Default apps, and choose Ugot for MAILTO" }.into()))
 }
 

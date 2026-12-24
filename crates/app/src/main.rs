@@ -58,7 +58,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> { gpui_kit::assets::Assets.list(path) }
 }
 
-/// The version for the Mac App Store, which runs in Apple's sandbox.
+/// The version for the Mac App Store, which runs in Apple's sandbox, or for the Microsoft Store.
 pub const STORE: bool = cfg!(feature = "store");
 
 /// The folder and the Keychain service. The app was called Courier once: a mailbox from then stays
