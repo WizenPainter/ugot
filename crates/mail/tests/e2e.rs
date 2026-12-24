@@ -1797,12 +1797,13 @@ fn emptying_the_bin_erases_exactly_that() {
 fn what_the_server_will_not_erase_comes_back() {
     let plugins: Vec<&str> = FULL.iter().copied().filter(|p| *p != "UIDPLUS").collect();
     let a = with_junk(&plugins, &usual());
-    let mut events = a.store.subscribe();
+    let events = std::cell::RefCell::new(a.store.subscribe());
     a.until("the junk", |a| a.view(View::Spam).len() == 1);
     a.store.purge(&a.store.discarded(View::Spam, None, None).unwrap().0).unwrap();
-    assert!(a.view(View::Spam).is_empty());
+    // The answer can be here before anyone looks, so what is waited for is the refusal and not the empty folder.
+    a.until("the refusal", |_| refusals(|| events.borrow_mut().try_recv().ok()).iter().any(|r| r.contains("no safe way")));
     a.until("it back", |a| a.view(View::Spam).len() == 1);
-    assert!(refusals(|| events.try_recv().ok())[0].contains("no safe way") && a.server.ids("Junk").len() == 2);
+    assert!(a.server.ids("Junk").len() == 2);
 }
 
 #[test]

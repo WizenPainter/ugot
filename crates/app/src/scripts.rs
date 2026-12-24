@@ -134,6 +134,9 @@ fn run_for(script: &Script, input: &Value, timeout: Duration) -> Result<String, 
     command.env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin").env("HOME", env("HOME")).env("USER", env("USER")).env("TMPDIR", std::env::temp_dir()).env("LANG", "en_US.UTF-8");
     #[cfg(windows)]
     for k in ["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "ComSpec", "USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramData", "TEMP", "TMP"] { command.env(k, env(k)); }
+    // Where PowerShell keeps its list of modules. Without it, one with many modules looks through them all, every time.
+    #[cfg(windows)]
+    if let Some(v) = std::env::var_os("PSModuleAnalysisCachePath") { command.env("PSModuleAnalysisCachePath", v); }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         command.env("PATH", format!("{}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", env("HOME").to_string_lossy())).env("TMPDIR", std::env::temp_dir());
