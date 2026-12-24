@@ -44,6 +44,13 @@ impl Prefs {
 
 pub fn clock(minutes: u32) -> String { format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60) }
 
+/// The words come from whoever wrote the mail. On Linux the desktop reads them as markup, which could hide or fake something.
+pub fn show(n: gpui_kit::SystemNotification, cx: &gpui_kit::App) {
+    #[cfg(target_os = "linux")]
+    let n = gpui_kit::SystemNotification { body: n.body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").into(), ..n };
+    cx.show_system_notification(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

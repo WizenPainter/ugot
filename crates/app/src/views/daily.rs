@@ -432,7 +432,7 @@ impl Ugot {
     }
     pub(crate) fn notify(&self, e: &Event, cx: &mut Context<Self>) {
         let now = chrono::Local::now();
-        if let Some(n) = self.daily.prefs.notice(e, now.hour() * 60 + now.minute()) { cx.show_system_notification(n) }
+        if let Some(n) = self.daily.prefs.notice(e, now.hour() * 60 + now.minute()) { crate::notify::show(n, cx) }
     }
 }
 

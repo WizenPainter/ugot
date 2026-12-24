@@ -180,7 +180,7 @@ impl Ugot {
         for e in &events {
             if let Event::Refused { text, .. } = e { self.say(text.clone(), None, true, cx) }
             if let Event::Alert { tag, title, text } = e {
-                cx.show_system_notification(SystemNotification { tag: tag.clone().into(), title: title.clone().into(), body: text.clone().into(), actions: vec![] });
+                crate::notify::show(SystemNotification { tag: tag.clone().into(), title: title.clone().into(), body: text.clone().into(), actions: vec![] }, cx);
                 if tag.starts_with("unsent:") { self.say(title.clone(), None, true, cx) }
             }
             self.notify(e, cx);

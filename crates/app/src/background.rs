@@ -52,12 +52,12 @@ fn closed(store: Store, cx: &mut App) {
             let (now, prefs) = (chrono::Local::now(), Prefs::load(&store));
             let minute = now.hour() * 60 + now.minute();
             let _ = store.wake_snoozed(now_ms());
-            for r in store.wake_reminders(now_ms()).unwrap_or_default() { if let Some(n) = later::notice(&r, &store, &prefs, minute) { cx.show_system_notification(n) } }
+            for r in store.wake_reminders(now_ms()).unwrap_or_default() { if let Some(n) = later::notice(&r, &store, &prefs, minute) { crate::notify::show(n, cx) } }
             loop {
                 use tokio::sync::broadcast::error::TryRecvError;
                 match events.try_recv() {
-                    Ok(Event::Alert { tag, title, text }) => cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.into(), body: text.into(), actions: vec![] }),
-                    Ok(e) => if let Some(n) = prefs.notice(&e, minute) { cx.show_system_notification(n) },
+                    Ok(Event::Alert { tag, title, text }) => crate::notify::show(SystemNotification { tag: tag.into(), title: title.into(), body: text.into(), actions: vec![] }, cx),
+                    Ok(e) => if let Some(n) = prefs.notice(&e, minute) { crate::notify::show(n, cx) },
                     Err(TryRecvError::Lagged(_)) => {}
                     Err(_) => break,
                 }

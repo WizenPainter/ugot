@@ -14,6 +14,7 @@ exec dbus-run-session bash -c '
   # One keyboard that stays. Each call of wtype makes one, and programs miss the first keys of a new one.
   # The key it would press at the end gives it its layout at the start.
   wtype -s 100000000 -k a & keyboard=$!
+  command -v mako >/dev/null && { mako & mako=$!; }
   if [ -n "${UGOT_NO_KEYRING:-}" ]; then
     # Without a keyring it has to say so, and must not keep the key anywhere else.
     timeout 12 "$UGOT_RELEASE" 2>"$UGOT_SESSION_OUT/no-keyring.log" & sleep 8; grim "$UGOT_SESSION_OUT/no-keyring.png"; wait $!
@@ -23,4 +24,4 @@ exec dbus-run-session bash -c '
     printf test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; sleep 1
     "$@"; r=$?
   fi
-  kill $keyboard $sway; exit ${r:-0}' bash "$@"
+  kill $keyboard ${mako:-} $sway; exit ${r:-0}' bash "$@"

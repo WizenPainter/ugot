@@ -53,6 +53,11 @@ jobs:
       - name: Unit tests
         env: { CARGO_PROFILE_DEV_DEBUG: 0 }
         run: cargo +$RUST test --no-fail-fast -p ugot -p ugot-core -p ugot-ai -p ugot-mcp -p ugot-page --bins --lib
+      - name: Mail against a server
+        env: { CARGO_PROFILE_DEV_DEBUG: 0 }
+        run: |
+          (cd crates/mail/tests/fixture && npm ci --silent)
+          cargo +$RUST test --no-fail-fast -p ugot-mail
       # Also when a test fails later on, so that the next run is quick.
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
@@ -78,8 +83,8 @@ jobs:
     steps:
       - name: Tools
         run: |
-          if command -v pacman; then pacman -Syu --noconfirm --needed base-devel git python-pillow webkit2gtk-4.1 sway mesa ttf-dejavu noto-fonts dbus vulkan-swrast vulkan-icd-loader gnome-keyring wl-clipboard wtype grim nodejs npm xdg-utils libxkbcommon-x11 fontconfig libsecret procps-ng >/dev/null
-          else export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git python3-pil libwebkit2gtk-4.1-0 sway mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri fonts-dejavu fonts-noto-core dbus gnome-keyring wl-clipboard wtype grim nodejs npm xdg-utils libxkbcommon-x11-0 libfontconfig1 libsecret-tools procps >/dev/null; fi
+          if command -v pacman; then pacman -Syu --noconfirm --needed base-devel git python-pillow webkit2gtk-4.1 sway mako mesa ttf-dejavu noto-fonts dbus vulkan-swrast vulkan-icd-loader gnome-keyring wl-clipboard wtype grim nodejs npm xdg-utils libxkbcommon-x11 fontconfig libsecret procps-ng >/dev/null
+          else export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git python3-pil libwebkit2gtk-4.1-0 sway mako-notifier mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri fonts-dejavu fonts-noto-core dbus gnome-keyring wl-clipboard wtype grim nodejs npm xdg-utils libxkbcommon-x11-0 libfontconfig1 libsecret-tools procps >/dev/null; fi
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
@@ -157,6 +162,11 @@ jobs:
       - name: Unit tests
         env: { CARGO_PROFILE_DEV_DEBUG: 0, UGOT_TEST_SECRETS: 1 }
         run: cargo +$RUST test --no-fail-fast -p ugot -p ugot-core -p ugot-ai -p ugot-mcp -p ugot-page --bins --lib
+      - name: Mail against a server
+        env: { CARGO_PROFILE_DEV_DEBUG: 0 }
+        run: |
+          (cd crates/mail/tests/fixture && npm ci --silent)
+          cargo +$RUST test --no-fail-fast -p ugot-mail
       - name: Build what is tested
         if: always()
         env: { CARGO_PROFILE_DEV_DEBUG: 0 }

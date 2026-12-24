@@ -146,7 +146,7 @@ impl Ugot {
     pub(crate) fn wake_reminders(&mut self, cx: &mut Context<Self>) {
         let due = match self.store.wake_reminders(now_ms()) { Ok(d) if !d.is_empty() => d, Ok(_) => return, Err(e) => return log::warn!("reminders: {e}") };
         let now = chrono::Local::now();
-        for r in due { if let Some(n) = notice(&r, &self.store, &self.daily.prefs, now.hour() * 60 + now.minute()) { cx.show_system_notification(n) } }
+        for r in due { if let Some(n) = notice(&r, &self.store, &self.daily.prefs, now.hour() * 60 + now.minute()) { crate::notify::show(n, cx) } }
     }
 
     // -------------------------------------------------------------- drawing
