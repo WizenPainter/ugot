@@ -123,6 +123,9 @@ fn main() {
     let (services, problem) = services::Services::start(store.clone(), secrets, demo);
     #[cfg(feature = "driver")]
     if test && std::env::args().len() > 2 { add_test_account(&services) }
+    // A made-up model on this computer.
+    #[cfg(feature = "driver")]
+    if let (true, Ok(url), Some(a)) = (demo || test, std::env::var("UGOT_TEST_AI"), &services.assistant) { if let Err(e) = a.configure(ugot_ai::ProviderConfig { preset: "custom".into(), base_url: url, model: "test".into() }, None) { fail("test model", e) } }
     let app = gpui_kit::application().with_assets(Assets);
     #[cfg(not(target_os = "macos"))]
     let app = app.with_quit_mode(QuitMode::Explicit);

@@ -77,11 +77,12 @@ impl World {
         self.ai.configure(ProviderConfig { preset: preset.into(), base_url: base.into(), model: model.into() }, Some("sk-secret-123".into())).unwrap();
         self
     }
-    pub fn mail(&self, id: &str, reply_to: &str, subject: &str, text: &str, html: &str) -> i64 {
+    pub fn mail(&self, id: &str, reply_to: &str, subject: &str, text: &str, html: &str) -> i64 { self.mail_from(Address::new("Ana", "ana@people.dev"), id, reply_to, subject, text, html) }
+    pub fn mail_from(&self, from: Address, id: &str, reply_to: &str, subject: &str, text: &str, html: &str) -> i64 {
         let folder = self.store.folders(self.account).unwrap().into_iter().find(|f| f.role == Role::Inbox).unwrap();
         let date = 1_760_000_000_000 + id.bytes().map(i64::from).sum::<i64>() * 1000;
         let m = self.store.ingest(&IncomingMessage { account_id: self.account, folder_id: folder.id, uid: date as u32, role: Role::Inbox, seen: false, flagged: false, message_id: format!("<{id}>"),
-            references: if reply_to.is_empty() { vec![] } else { vec![format!("<{reply_to}>")] }, subject: subject.into(), from: Address::new("Ana", "ana@people.dev"), reply_to: vec![], to: vec![Address::new("Eva", "me@test.dev")], cc: vec![], bcc: vec![],
+            references: if reply_to.is_empty() { vec![] } else { vec![format!("<{reply_to}>")] }, subject: subject.into(), from, reply_to: vec![], to: vec![Address::new("Eva", "me@test.dev")], cc: vec![], bcc: vec![],
             date, text: text.into(), html: html.into(), attachments: vec![], category: None, unsubscribe: None, list_id: false, bulk: false, extra: Default::default() }).unwrap().unwrap();
         self.store.message(m).unwrap().unwrap().thread_id
     }

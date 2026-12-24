@@ -1,6 +1,7 @@
 pub mod arrange;
 pub mod clock;
 pub mod ask;
+mod asked;
 pub mod composer;
 pub mod connect;
 pub mod daily;
@@ -48,6 +49,7 @@ impl Render for Ugot {
         self.title(window);
         // Adding an account takes the whole window: nothing else matters then.
         if let Some(c) = &self.connect { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(c.clone()).map(|d| crate::window::framed(d, window)) }
+        self.tell_ask(cx);
         let side = match (&self.composer, &self.settings, &self.ask) {
             (Some(c), ..) => c.clone().into_any_element(),
             (_, Some(s), _) => s.clone().into_any_element(),

@@ -13,6 +13,7 @@ fn user(s: &Server, i: usize) -> String { s.seen.lock().unwrap()[i].body["messag
 fn system(s: &Server, i: usize) -> String { s.seen.lock().unwrap()[i].body["messages"][0]["content"].as_str().unwrap().into() }
 
 /// The one test that must never be loosened: no model sends mail, and only `organize_threads`, behind the user's own switch, changes any.
+/// What the assistant prepares (`prepare.rs`) is only data; the app carries it out when the user presses its button.
 #[test]
 fn nothing_here_can_send_or_change_mail() {
     for dir in ["src", "../mcp/src"] {
@@ -22,6 +23,8 @@ fn nothing_here_can_send_or_change_mail() {
             let source = std::fs::read_to_string(&path).unwrap();
             let words = |s: &str| s.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string).collect::<Vec<_>>();
             let server = path.ends_with("mcp/src/server.rs");
+            for call in ["remind", "change_reminder", "schedule", "reschedule", "block", "unblock", "set_sender_category", "purge", "trash_messages", "arrange", "add_group", "save_account", "delete_account"] { assert!(!source.contains(&format!(".{call}(")), "{call} is called in {}", path.display()); }
+            for call in ["save_draft", "delete_draft", "set_account_place"] { assert!(server || !source.contains(&format!(".{call}(")), "{call} is called in {}", path.display()); }
             for word in words(&source) {
                 assert!(!["enqueue", "undo", "cancel_send", "send_again", "hurry_postponed", "send_postponed", "create_folder", "rename_folder", "delete_folder", "set_filed", "found_folders"].contains(&&*word), "{word} appears in {}", path.display());
                 assert!(server || !["act", "Action"].contains(&&*word), "{word} appears in {}", path.display());

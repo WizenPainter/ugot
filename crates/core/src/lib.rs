@@ -25,7 +25,7 @@ pub use people::{Person, PersonFile};
 pub use secrets::{KeychainSecrets, MemorySecrets, SecretStore};
 pub use store::Store;
 pub use types::*;
-pub use zero::{Keep, Newsletter};
+pub use zero::{Keep, Newsletter, Sender};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -116,7 +116,7 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::GoTrash, "Go to Trash", &["g b"], "bin deleted"),
     c(Cmd::GoFolder, "Go to folder or label…", &["g l"], "open label"),
     c(Cmd::Summarize, "Summarize conversation", &["m"], "ai tldr summary"),
-    c(Cmd::Ask, "Ask your mail", &["cmd-j"], "ai question chat assistant"),
+    c(Cmd::Ask, "Ask your mail", &["cmd-j"], "ai question chat assistant do organize clean up"),
     c(Cmd::Settings, "Settings", &["cmd-,"], "preferences accounts ai mcp signature"),
     c(Cmd::Status, "Sync status", &[], "outage offline online connection server health problem outbox"),
     #[cfg(not(feature = "store"))]

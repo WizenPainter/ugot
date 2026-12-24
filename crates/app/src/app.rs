@@ -34,7 +34,11 @@ pub enum Scope { All, Group(i64), Account(i64) }
 #[derive(Clone)]
 pub enum Undoable { Mail(Undo, Vec<i64>), Send(i64), /// Back to the time it had.
     Time(i64, i64), Groups(groups::Arrangement), /// Senders, and where their new mail went before.
-    Blocked(Vec<(String, Option<Role>)>) }
+    Blocked(Vec<(String, Option<Role>)>), /// The tab a sender had.
+    Sorted(String, Option<Category>), /// An empty folder made.
+    Folder(i64), /// An account, its name and its group.
+    Account(groups::Arrangement, i64, String, String), /// A step the assistant prepared, by its number.
+    Asked(u64, Box<Undoable>) }
 
 pub struct Toast { pub text: SharedString, pub undo: bool, pub bad: bool, /// A file just saved.
     pub show: Option<std::path::PathBuf>, /// What to do next, if the user likes.
@@ -391,34 +395,58 @@ impl Ugot {
 
     pub fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, u)) = self.undo.pop() else { return self.say("Nothing to undo", None, false, cx) };
+        self.undo_it(text, u, window, cx);
+    }
+    /// Whether it worked. If not, the user has been told why.
+    pub(crate) fn undo_it(&mut self, text: SharedString, u: Undoable, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match u {
+            Undoable::Asked(step, u) => {
+                let done = self.undo_it(text, *u, window, cx);
+                if let (true, Some(a)) = (done, &self.ask) { a.update(cx, |a, cx| a.undone(step, cx)) }
+                return done
+            }
+            Undoable::Sorted(email, was) => {
+                if self.check(self.store.set_sender_category(&email, was), cx).is_none() { return false }
+                self.say(format!("Undone: {text}"), None, false, cx)
+            }
+            Undoable::Folder(id) => {
+                if self.check(self.store.delete_folder(id), cx).is_none() { return false }
+                self.say(format!("Undone: {text}"), None, false, cx)
+            }
+            Undoable::Account(a, id, label, group) => {
+                if self.check(self.store.arrange(&a).and_then(|_| self.store.set_account_place(id, &label, &group)), cx).is_none() { return false }
+                self.say(format!("Undone: {text}"), None, false, cx)
+            }
             Undoable::Mail(u, ids) => {
-                if self.check(self.store.undo(&u), cx).is_none() { return }
+                if self.check(self.store.undo(&u), cx).is_none() { return false }
                 self.say(format!("Undone: {text}"), None, false, cx);
                 self.reload_list(cx);
                 if let Some(i) = self.rows.iter().position(|t| ids.contains(&t.id)) { (self.at, self.daily.resting) = (i, false) }
-                return self.show(false, window, cx)
+                self.show(false, window, cx);
+                return true
             }
             Undoable::Groups(a) => {
-                if self.check(self.store.arrange(&a), cx).is_none() { return }
+                if self.check(self.store.arrange(&a), cx).is_none() { return false }
                 self.say(format!("Undone: {text}"), None, false, cx)
             }
             Undoable::Time(id, at) => {
-                if self.check(self.store.reschedule(id, at), cx).is_none() { return }
+                if self.check(self.store.reschedule(id, at), cx).is_none() { return false }
                 self.say(format!("Undone: {text}"), None, false, cx)
             }
             Undoable::Blocked(were) => {
-                for (email, to) in &were { if self.check(match to { Some(r) => self.store.block(email, *r), None => self.store.unblock(email) }, cx).is_none() { return } }
-                return self.say(format!("Undone: {text}"), None, false, cx)
+                for (email, to) in &were { if self.check(match to { Some(r) => self.store.block(email, *r), None => self.store.unblock(email) }, cx).is_none() { return false } }
+                self.say(format!("Undone: {text}"), None, false, cx);
+                return true
             }
             Undoable::Send(id) => match self.check(self.store.cancel_send(id), cx) {
                 Some(Some(d)) => { self.toast = None; self.compose(d, window, cx) }
                 Some(None) => self.say("Too late: it has already been sent", None, true, cx),
-                None => return,
+                None => return false,
             },
         }
         self.reload(cx);
         self.show(false, window, cx);
+        true
     }
 
     /// Selects from where the last selection began up to here. Nothing is opened or marked as read.
@@ -680,6 +708,8 @@ impl Ugot {
                     this.asking = false;
                     this.show_mail(*id, window, cx);
                 }
+                AskEvent::Do(steps) => this.carry_out(steps, window, cx),
+                AskEvent::Undo(step) => this.undo_step(*step, window, cx),
             }).detach();
             self.ask = Some(a);
         }

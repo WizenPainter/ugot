@@ -21,7 +21,7 @@ Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard.
 - **An empty inbox.** Unsubscribe with `cmd-u`, see who sends the most, and archive everything older than a week at once.
 - **Send later in their time.** Type "tomorrow morning singapore time". Get a reminder if nobody replies.
 - **Private.** An encrypted mailbox on your Mac, no account with us, no tracking of who reads your mail.
-- **AI if you want it.** Your own key or a model on your Mac. It can write drafts, never send.
+- **AI if you want it.** Your own key or a model on your Mac. It answers questions, prepares changes you confirm, and writes drafts. It never sends.
 
 **[Download for Mac](https://github.com/WizenPainter/ugot/releases/latest/download/Ugot.dmg)** (macOS 13 or later, Apple silicon and Intel, notarized by Apple), or build it as below. It looks for a new version once a day and installs one when you click "Update". You can switch that off in Settings > General.
 
@@ -34,7 +34,7 @@ Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard.
 - `crates/app`: the window (GPUI)
 - `crates/page`, `crates/page-linux`: how open mail is drawn on Windows and Linux
 
-No AI can send mail. Only the MCP tool `organize_threads` can move or delete it, and only with its own switch on. A test scans both crates for this (`crates/ai/tests/safety.rs`).
+No AI can send mail. What the assistant in Ugot prepares is only carried out by your click. Of the AI apps outside, only the MCP tool `organize_threads` can move or delete mail, and only with its own switch on. A test scans both crates for this (`crates/ai/tests/safety.rs`).
 
 ## Run
 
@@ -48,7 +48,7 @@ A firewall such as LuLu asks about each new build.
 
 ### Windows and Linux
 
-New, and not released yet. The [Desktop workflow](.github/workflows/desktop.yml) builds both on GitHub and tests them in a real window; its packages are at the bottom of each run. Where this file says `cmd`, press `ctrl` there. Mail that is open is drawn by WebView2 or WebKitGTK out of sight and shown as a picture, under the same rules as on the Mac.
+In beta: see the [releases](https://github.com/WizenPainter/ugot/releases). The [Desktop workflow](.github/workflows/desktop.yml) builds both on GitHub and tests them in a real window; its packages are at the bottom of each run. Where this file says `cmd`, press `ctrl` there. Mail that is open is drawn by WebView2 or WebKitGTK out of sight and shown as a picture, under the same rules as on the Mac.
 
 **Linux** (x86_64, Wayland or X11, glibc 2.35 or later). To run it: `webkit2gtk-4.1`, a Vulkan driver, and a keyring such as `gnome-keyring` or KeePassXC. To build it on Arch:
 
@@ -61,7 +61,7 @@ On Debian and Ubuntu the packages are `libwebkit2gtk-4.1-dev libxkbcommon-x11-de
 **Windows** (10 version 2004 or later, x64). To build it: the Visual Studio build tools with the Windows SDK, [NASM](https://nasm.us) and [Strawberry Perl](https://strawberryperl.com).
 
     cargo +1.100.1 build --release -p ugot             # target\release\ugot.exe
-    ISCC /DVersion=0.1.2 /DBuilt=%CD%\target\release packaging\windows\ugot.iss    # the installer, with Inno Setup
+    ISCC /DVersion=0.1.3 /DBuilt=%CD%\target\release packaging\windows\ugot.iss    # the installer, with Inno Setup
 
 It is not signed, so Windows warns before the first start. Mail is in `%LOCALAPPDATA%\Ugot`, its key and all passwords in Windows Credential Manager.
 
@@ -130,7 +130,7 @@ A key is meant to show its effect in under 100 ms with 100,000 messages. "Show t
 - **Snippets** (Settings › Snippets): type `;` and the name, then Tab. `{first_name}` and the like are filled in; Ugot asks before it sends a message with one left.
 - **Undo send** can be off or 5 to 30 seconds, in Settings › Mail.
 
-None of this is open to AI apps: they can write drafts, not send, schedule or remind.
+None of this is open to AI apps: they can write drafts, not send, schedule or remind. The assistant in Ugot can prepare a reminder, which you confirm.
 
 ## People
 
@@ -139,6 +139,18 @@ Click a name or picture in a message for the card: address, what you wrote each 
 Bcc is shown for mail you sent. For older mail Ugot asks the server once; where that has no copy of it, the details say so.
 
 While writing, `**bold**`, `_italic_`, `[text](https://…)`, `- `, `1. ` and `> ` are formatting. The mail goes out as HTML with the text, signs included, as the plain part.
+
+## Ask your mail
+
+`cmd-j` opens a chat about your mail that can also get things done: "archive all newsletters older than a week", "file everything from my bank in Money", "answer this: Thursday works". It can prepare archiving, deleting, folders and labels, snoozing, stars, read marks, spam, mute, messages, reminders, rules for a sender, blocking, unsubscribing, and names and groups of accounts.
+
+For whole mailboxes ("organize my mail, delete things like AliExpress, keep what is from Acme in a folder") it looks at who writes to you and prepares one step for each folder and one for what to delete, in all accounts at once. Each account gets its own folder of that name.
+
+Preparing changes nothing. A mail could try to give the model orders, so each step is a card with every conversation it touches. You can leave some out, and it happens only when you press the button (`cmd-enter` for all of them). Everything except unsubscribing can be undone, on the card or with `z`. Messages open as drafts for you to read and send.
+
+"This" and "these" mean what is open or selected, shown above the field; the `x` beside it keeps it out. Questions, answers, prepared messages and the whole chat have a copy button, text can be selected with the mouse, and the up arrow brings back earlier questions. The chat is gone when Ugot quits.
+
+The model can only hand over data (`crates/ai/src/prepare.rs`); `crates/app/src/views/asked.rs` carries it out.
 
 ## AI apps
 
@@ -167,6 +179,7 @@ Off until you turn them on in Settings › Scripts. Programs in `~/Library/Appli
     CARGO_TARGET_DIR=target/mail cargo test -p ugot-mail -p ugot-core     # needs node
     CARGO_TARGET_DIR=target/ai cargo test -p ugot-ai -p ugot-mcp
     ./check.sh build --features driver && python3 crates/app/tests/mailserver.py   # the real window against a local mail server
+    python3 crates/app/tests/ask.py                                              # asking and doing, with a made-up model
     crates/app/tests/webview.sh                                                  # a hostile message must make no requests
     python3 crates/app/tests/status.py                                           # what the window says while servers are down
     python3 crates/app/tests/list.py                                             # tabs and selecting

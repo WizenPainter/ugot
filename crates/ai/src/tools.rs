@@ -1,13 +1,16 @@
 //! What the model may do when it answers questions: read. There is
-//! deliberately nothing here that changes, drafts or sends mail.
+//! deliberately nothing here that changes, drafts or sends mail. What it may
+//! prepare for the user to decide on is in `prepare.rs`.
 
-use crate::{mail, prompt, prompt::Fence, wire::{Call, Tool}};
+use crate::{mail, prepare::Prepared, prompt, prompt::Fence, wire::{Call, Tool}};
 use ugot_core::{accounts_called, Category, Store, ThreadQuery, View};
 use serde_json::{json, Value};
 
-pub(crate) struct MailTools<'a> { pub store: &'a Store, pub fence: &'a Fence, pub per_call: usize, pub left: usize, pub read: Vec<i64> }
+pub(crate) struct MailTools<'a> { pub store: &'a Store, pub fence: &'a Fence, pub per_call: usize, pub left: usize, pub read: Vec<i64>,
+    /// Whether the model may prepare things for the user, what it did, and how many of those the app has.
+    pub may_prepare: bool, pub prepared: Vec<Prepared>, pub shown: usize }
 
-const ACCOUNT: &str = "Only this account or group of accounts, by address or name; a group in a group is Work/Clients. Leave out for all.";
+pub(crate) const ACCOUNT: &str = "Only this account or group of accounts, by address or name; a group in a group is Work/Clients. Leave out for all.";
 
 pub(crate) fn list() -> Vec<Tool> {
     let tool = |name, description, properties: Value, required: &[&str]| Tool { name, description, parameters: json!({ "type": "object", "properties": properties, "required": required }) };
@@ -31,13 +34,24 @@ impl MailTools<'_> {
                 _ => "Reading a conversation".into(),
             },
             "list_inbox" => "Looking at your inbox".into(),
+            "list_folders" => "Looking at your folders".into(),
+            "list_senders" => "Looking at who writes to you".into(),
+            _ if self.may_prepare => "Preparing".into(),
             _ => "Thinking".into(),
         }
     }
 
     pub fn run(&mut self, c: &Call) -> Result<String, String> {
-        if self.left < 500 { return Err("there is no room for more mail. Answer with what you have.".into()); }
         if !c.args.is_object() { return Err("the arguments were not valid JSON".into()); }
+        if self.may_prepare {
+            if let Some(done) = self.prepare(&c.name, &c.args) {
+                let (lead, text) = done?;
+                let (text, _) = mail::cut(&text, self.per_call.min(self.left));
+                self.left = self.left.saturating_sub(text.chars().count());
+                return Ok(if text.is_empty() { lead } else { format!("{lead}\n{}", self.fence.wrap(text)) });
+            }
+        }
+        if self.left < 500 { return Err("there is no room for more mail. Answer with what you have.".into()); }
         let room = self.per_call.min(self.left);
         let store = |e: ugot_core::Error| format!("the mailbox could not be read: {e}");
         let (lead, text) = match c.name.as_str() {
@@ -69,13 +83,13 @@ impl MailTools<'_> {
         Ok(format!("{lead}\n{}", self.fence.wrap(text)))
     }
 
-    fn only(&self, args: &Value) -> Result<Option<Vec<i64>>, String> {
+    pub(crate) fn only(&self, args: &Value) -> Result<Option<Vec<i64>>, String> {
         let Some(name) = args["account"].as_str().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
         let found = accounts_called(&self.store.accounts().map_err(|e| e.to_string())?, name);
         if found.is_empty() { Err("there is no account or group with that name".into()) } else { Ok(Some(found)) }
     }
 
-    fn thread(&self, args: &Value) -> Result<ugot_core::Thread, String> {
+    pub(crate) fn thread(&self, args: &Value) -> Result<ugot_core::Thread, String> {
         let id = &args["thread_id"];
         let id = id.as_i64().or_else(|| id.as_str()?.trim().parse().ok()).ok_or("thread_id must be a number")?;
         self.store.thread(id).map_err(|e| e.to_string())?.ok_or_else(|| "there is no conversation with that thread_id".into())

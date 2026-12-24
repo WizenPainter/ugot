@@ -5,6 +5,8 @@
 //! and may carry instructions aimed at the model, so this crate only reads: its
 //! tools search and read, and what a model writes is handed to the app as text.
 //! If the app saves such text as a draft, it marks it [`ugot_core::Author::Ai`].
+//! With [`Assistant::help`] it may also hand over steps as [`Prepared`]. **The app
+//! shows them and carries one out only when the user presses its button.**
 //!
 //! **Show everything in [`Chunk`] as plain text.** Rendering it as Markdown or
 //! HTML would let a hostile mail place links or remote images in an answer, and
@@ -13,6 +15,7 @@
 mod client;
 mod error;
 pub mod mail;
+mod prepare;
 mod prompt;
 mod provider;
 mod sse;
@@ -20,6 +23,7 @@ mod tools;
 mod wire;
 
 pub use error::{Error, Result};
+pub use prepare::{folder_called, Change, Kind, Letter, Prepared, MOST};
 pub use provider::{presets, Preset, Protocol, ProviderConfig};
 
 use client::Http;
@@ -35,12 +39,17 @@ const SETTING: &str = "ai_provider";
 /// Rounds of tool use before the model has to answer.
 const MAX_ROUNDS: usize = 8;
 const MAX_CALLS_PER_ROUND: usize = 8;
+/// Organizing a mailbox takes more than answering a question.
+const MORE_ROUNDS: usize = 24;
+const MORE_CALLS_PER_ROUND: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chunk {
     Text(String),
     /// What the model is looking up, such as "Searching for invoice".
     Tool(String),
+    /// Something for the user to decide on. Only from [`Assistant::help`].
+    Prepared(Prepared),
     /// The conversations actually read, once, at the end of an answer.
     Sources(Vec<i64>),
 }
@@ -107,7 +116,7 @@ impl Assistant {
     pub fn summarize(&self, thread_id: i64) -> Reply {
         self.reply(move |job| async move {
             let (system, user) = job.about_thread(thread_id, prompt::summarize, "Summarize this conversation.")?;
-            job.converse(system, user, false).await
+            job.converse(system, user).await
         })
     }
 
@@ -117,7 +126,7 @@ impl Assistant {
         self.reply(move |job| async move {
             let wish = if instruction.trim().is_empty() { "Write a suitable reply.".into() } else { format!("My instruction for the reply: {}", instruction.trim()) };
             let (system, user) = job.about_thread(thread_id, prompt::draft, &wish)?;
-            job.converse(system, user, false).await
+            job.converse(system, user).await
         })
     }
 
@@ -126,27 +135,31 @@ impl Assistant {
             // A rewrite of half a text would lose the other half without a word.
             if text.chars().count() > job.provider.budget() { return Err(Error::TooLong { model: job.provider.model.clone() }); }
             let user = format!("{}\n\nMy instruction: {}", job.fence.wrap(&mail::clean(&text)), instruction.trim());
-            job.converse(prompt::rewrite(&job.fence), user, false).await
+            job.converse(prompt::rewrite(&job.fence), user).await
         })
     }
 
     /// Answers about the mailbox, looking things up with tools that only read.
     pub fn ask(&self, question: String, history: Vec<Turn>) -> Reply {
         self.reply(move |job| async move {
+            let user = job.with_history(&question, &history);
+            job.converse_with(prompt::ask(&job.fence, &job.inner.store.accounts()?), user, tools::list(), false).await
+        })
+    }
+
+    /// The same, and prepares what the user asks for, see [`Prepared`]. `here` are the conversations
+    /// the user has selected or open, so that "archive this" means something.
+    pub fn help(&self, request: String, history: Vec<Turn>, here: Vec<i64>) -> Reply {
+        self.reply(move |job| async move {
             let mut user = String::new();
-            // Earlier answers quote mail, so they are fenced like mail. The newest matter most.
-            let (mut left, mut turns) = (job.provider.budget() / 4, vec![]);
-            for t in history.iter().rev() {
-                let s = format!("User: {}\nYou: {}", t.question.trim(), t.answer.trim());
-                let (s, _) = mail::cut(&s, left);
-                left -= s.chars().count();
-                turns.push(s.to_string());
-                if left == 0 { break; }
+            let rows = here.iter().take(50).filter_map(|id| job.inner.store.thread(*id).transpose()).map(|t| t.map(|t| prompt::row(&t.summary))).collect::<ugot_core::Result<Vec<_>>>()?;
+            if !rows.is_empty() {
+                let more = if here.len() > rows.len() { format!(" (the first {} of {})", rows.len(), here.len()) } else { String::new() };
+                user = format!("What I have {} right now{more}, for when I say \"this\" or \"these\":\n{}\n\n", if rows.len() == 1 { "open" } else { "selected" }, job.fence.wrap(&rows.join("\n")));
             }
-            turns.reverse();
-            if !turns.is_empty() { user = format!("For reference, our chat so far{}:\n{}\n\n", if left == 0 { " (the start was left out because it is too long)" } else { "" }, job.fence.wrap(&turns.join("\n\n"))); }
-            user += question.trim();
-            job.converse(prompt::ask(&job.fence, &job.inner.store.accounts()?), user, true).await
+            user += &job.with_history(&request, &history);
+            let tools = tools::list().into_iter().chain(prepare::list(tools::ACCOUNT)).collect();
+            job.converse_with(prompt::help(&job.fence, &job.inner.store.accounts()?), user, tools, true).await
         })
     }
 
@@ -207,15 +220,32 @@ impl Job {
         Ok((system(&self.fence, account.as_ref()), format!("The conversation:{note}\n{}\n\n{wish}", self.fence.wrap(&text))))
     }
 
+    fn with_history(&self, question: &str, history: &[Turn]) -> String {
+        // Earlier answers quote mail, so they are fenced like mail. The newest matter most.
+        let (mut left, mut turns) = (self.provider.budget() / 4, vec![]);
+        for t in history.iter().rev() {
+            let s = format!("User: {}\nYou: {}", t.question.trim(), t.answer.trim());
+            let (s, _) = mail::cut(&s, left);
+            left -= s.chars().count();
+            turns.push(s.to_string());
+            if left == 0 { break; }
+        }
+        turns.reverse();
+        let before = if turns.is_empty() { String::new() } else { format!("For reference, our chat so far{}:\n{}\n\n", if left == 0 { " (the start was left out because it is too long)" } else { "" }, self.fence.wrap(&turns.join("\n\n"))) };
+        before + question.trim()
+    }
+
     async fn emit(&self, c: Chunk) { let _ = self.tx.send(Some(Ok(c))).await; }
 
-    async fn converse(&self, system: String, user: String, with_tools: bool) -> Result<()> {
+    async fn converse(&self, system: String, user: String) -> Result<()> { self.converse_with(system, user, vec![], false).await }
+    async fn converse_with(&self, system: String, user: String, tools: Vec<wire::Tool>, may_prepare: bool) -> Result<()> {
         let wire = Wire::of(self.provider.preset);
-        let mut convo = Conversation::new(wire, system, user, if with_tools { tools::list() } else { vec![] });
+        let mut convo = Conversation::new(wire, system, user, tools);
         let budget = self.provider.budget();
-        let mut mailbox = tools::MailTools { store: &self.inner.store, fence: &self.fence, per_call: budget / 4, left: budget, read: vec![] };
+        let mut mailbox = tools::MailTools { store: &self.inner.store, fence: &self.fence, per_call: budget / 4, left: budget, read: vec![], may_prepare, prepared: vec![], shown: 0 };
         let mut spoke = false;
-        for round in 0..=MAX_ROUNDS {
+        let (rounds, most) = if may_prepare { (MORE_ROUNDS, MORE_CALLS_PER_ROUND) } else { (MAX_ROUNDS, MAX_CALLS_PER_ROUND) };
+        for round in 0..=rounds {
             let (said, calls) = self.turn(&convo, &mut spoke).await?;
             if calls.is_empty() {
                 if !mailbox.read.is_empty() { self.emit(Chunk::Sources(mailbox.read)).await; }
@@ -224,11 +254,13 @@ impl Job {
             convo.model_said(said);
             let mut results = vec![];
             for (i, call) in calls.into_iter().enumerate() {
-                let r = if round + 1 >= MAX_ROUNDS || i >= MAX_CALLS_PER_ROUND {
+                let r = if round + 1 >= rounds || i >= most {
                     Err("the limit for looking things up is reached. Answer now with what you have.".into())
                 } else {
                     self.emit(Chunk::Tool(mailbox.label(&call))).await;
-                    mailbox.run(&call)
+                    let r = mailbox.run(&call);
+                    while let Some(p) = mailbox.prepared.get(mailbox.shown).cloned() { mailbox.shown += 1; self.emit(Chunk::Prepared(p)).await; }
+                    r
                 };
                 results.push((call, r));
             }

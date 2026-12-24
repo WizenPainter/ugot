@@ -64,7 +64,7 @@ impl Ugot {
     }
 
     /// Only from a key or a click of the user. One request each where that is safe; see `ugot_mail::unsubscribe`.
-    fn leave(&mut self, all: Vec<Newsletter>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave(&mut self, all: Vec<Newsletter>, window: &mut Window, cx: &mut Context<Self>) {
         let mut work = vec![];
         for n in all {
             let r = self.store.message(n.message);

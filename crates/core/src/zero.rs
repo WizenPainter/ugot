@@ -18,6 +18,10 @@ impl Default for Keep { fn default() -> Self { Self { starred: true, people: tru
 
 fn json(v: &impl serde::Serialize) -> Result<Value> { Ok(serde_json::to_string(v)?.into()) }
 
+/// See [`Store::senders`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sender { pub email: String, pub name: String, pub count: usize, pub inbox: usize, pub unread: usize }
+
 impl Store {
     /// Most mail first. `threads`: only who wrote in these conversations.
     pub fn newsletters(&self, accounts: Option<&[i64]>, threads: Option<&[i64]>, limit: usize) -> Result<Vec<Newsletter>> {
@@ -32,6 +36,39 @@ impl Store {
                 WHERE m.unsubscribe IS NOT NULL AND m.role NOT IN {HIDDEN} AND m.role != 'sent'{also} GROUP BY m.from_email ORDER BY n DESC, d DESC LIMIT ?
             ) g LEFT JOIN contacts k ON k.email = g.e ORDER BY g.n DESC, g.d DESC"))?;
         let v = s.query_map(params_from_iter(args), |r| Ok(Newsletter { email: r.get(0)?, count: r.get::<_, i64>(1)? as usize, read: r.get::<_, i64>(2)? as usize, inbox: r.get::<_, i64>(3)? as usize, last: r.get(4)?, message: r.get(5)?, name: r.get(6)? }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Everyone who wrote to the user, most mail first. Not the user's own addresses.
+    pub fn senders(&self, accounts: Option<&[i64]>) -> Result<Vec<Sender>> {
+        let mut args = vec![];
+        let also = if let Some(a) = accounts { args.push(json(&a)?); " AND m.account_id IN (SELECT value FROM json_each(?))" } else { "" };
+        let c = self.read();
+        let mut s = c.prepare_cached(&format!("SELECT m.from_email, MAX(m.from_name), COUNT(*) n, SUM(m.role = 'inbox'), SUM(m.seen = 0) FROM messages m
+            WHERE m.role NOT IN {HIDDEN} AND m.role != 'sent' AND m.from_email NOT IN (SELECT lower(email) FROM accounts){also} GROUP BY m.from_email ORDER BY n DESC, m.from_email"))?;
+        let v = s.query_map(params_from_iter(args), |r| Ok(Sender { email: r.get(0)?, name: r.get(1)?, count: r.get::<_, i64>(2)? as usize, inbox: r.get::<_, i64>(3)? as usize, unread: r.get::<_, i64>(4)? as usize }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+    /// Conversations, wherever they are filed, in which any of these wrote: an address, a domain with all below it, or words of the name or address.
+    /// What the user wrote does not count, also when they are at that domain.
+    pub fn threads_from(&self, who: &[String], accounts: Option<&[i64]>) -> Result<Vec<i64>> {
+        let (mut any, mut args) = (vec![], Vec::<rusqlite::types::Value>::new());
+        for w in who {
+            let w = w.trim().trim_start_matches('@').to_lowercase();
+            if w.contains('@') { any.push("m.from_email = ?".to_string()); args.push(w.into()) }
+            else if w.contains('.') && !w.contains(char::is_whitespace) {
+                // substr and not LIKE, where _ would match anything.
+                for end in [format!("@{w}"), format!(".{w}")] { any.push("substr(m.from_email, -length(?)) = ?".into()); args.extend([end.clone().into(), end.into()]) }
+            } else {
+                let terms: Vec<String> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(|t| format!("sender : \"{t}\"*")).collect();
+                if !terms.is_empty() { any.push("m.id IN (SELECT rowid FROM fts WHERE fts MATCH ?)".into()); args.push(terms.join(" AND ").into()) }
+            }
+        }
+        if any.is_empty() { return Ok(vec![]) }
+        let also = if let Some(a) = accounts { args.push(json(&a)?); " AND m.account_id IN (SELECT value FROM json_each(?))" } else { "" };
+        let c = self.read();
+        let mut s = c.prepare(&format!("SELECT DISTINCT m.thread_id FROM messages m WHERE m.role NOT IN {HIDDEN} AND m.role != 'sent' AND m.from_email NOT IN (SELECT lower(email) FROM accounts) AND ({}){also}", any.join(" OR ")))?;
+        let v = s.query_map(params_from_iter(args), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
 
