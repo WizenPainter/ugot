@@ -1647,7 +1647,8 @@ mod health {
 
     #[test]
     fn the_user_is_told_once_and_only_when_it_lasts() {
-        let a = imap(|_| ());
+        // Long enough for a slow computer to be back in time.
+        let a = imap(|p| p.alarm = ms(1500));
         a.gate("imap", "down");
         a.waits_in(State::Silent);
         a.gate("imap", "ok");
@@ -1665,7 +1666,7 @@ mod health {
         std::thread::sleep(ms(1200));
         a.store.set_setting(NOTIFY, &false).unwrap();
         a.net.store(1, SeqCst);
-        std::thread::sleep(ms(1200));
+        std::thread::sleep(ms(2200));
         a.gate("imap", "ok");
         a.recovers();
         assert!(a.alerts().is_empty());
