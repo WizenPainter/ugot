@@ -8396,7 +8396,7 @@ dependencies = [
 
 [[package]]
 name = "ugot"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -8420,7 +8420,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-ai"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "ego-tree",
@@ -8437,7 +8437,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -8452,7 +8452,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-mail"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "futures-executor",
@@ -8479,7 +8479,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rmcp",
  "schemars",
