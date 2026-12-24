@@ -7,7 +7,7 @@ export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d) UGOT_SESSION_OUT=$out
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
 unset DISPLAY WAYLAND_DISPLAY
 exec dbus-run-session bash -c '
-  printf "xwayland disable\noutput * resolution 1920x1200 bg #305060 solid_color\ndefault_border none\nfor_window [app_id=\"ugot\"] floating enable, move position 0 0\n" > "$HOME/sway.conf"
+  printf "xwayland disable\noutput * resolution %s scale %s bg #305060 solid_color\ndefault_border none\nfor_window [app_id=\"ugot\"] floating enable, move position 0 0\n" "${UGOT_SCREEN:-1920x1200}" "${UGOT_SCALE:-1}" > "$HOME/sway.conf"
   sway -c "$HOME/sway.conf" >"$UGOT_SESSION_OUT/sway.log" 2>&1 & sway=$!
   for _ in $(seq 50); do s=$(ls "$XDG_RUNTIME_DIR" | grep -m1 "^wayland-[0-9]$") && break; sleep 0.2; done
   export WAYLAND_DISPLAY=$s SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.* | head -1)

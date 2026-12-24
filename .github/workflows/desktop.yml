@@ -108,6 +108,7 @@ jobs:
           # Node 18 on Ubuntu has it only on request.
           [ "$(node -p 'process.versions.node.split(`.`)[0]')" -ge 19 ] || export NODE_OPTIONS=--experimental-global-webcrypto
           for c in demo mail signin real; do mkdir -p shots/$c; echo "== $c"; crates/app/tests/session.sh shots/$c python3 crates/app/tests/systems.py $c shots/$c || bad=1; done
+          echo "== a sharp screen"; mkdir -p shots/sharp; UGOT_SCREEN=2880x1800 UGOT_SCALE=1.6 crates/app/tests/session.sh shots/sharp python3 crates/app/tests/systems.py demo shots/sharp || bad=1
           echo "== locked keyring"; mkdir -p shots/locked shots/none; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/locked || bad=1
           rm -f /usr/share/dbus-1/services/org.freedesktop.secrets.service /usr/share/dbus-1/services/org.gnome.keyring.service
           echo "== no keyring"; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/none || bad=1
