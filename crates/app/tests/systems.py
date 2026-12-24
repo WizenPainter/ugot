@@ -142,6 +142,8 @@ def mails():
         for _ in range(14): a.do("key space", "wait 250")
         a.do("wait 800"); im = a.shot("long-end"); check("Space goes to the end", has(im, (255, 80, 0)) > 1000)
         a.do("scroll 900 500 0 90000", "wait 1200", "frame 3")
+        # A Wayland program may only copy after a real key.
+        if not WIN: press("F13")
         set_clip("before"); a.do("click 700 420", "wait 200", "key ctrl-a", "wait 400", "frame 2"); a.shot("long-selected"); a.do("key ctrl-c", "wait 600", "frame 2")
         got = clip(); check(f"selecting all and copying ({len(got)})", "Line 0 of a long letter" in got and "Line 199" in got)
         a.do("key j", "wait 500", "frame 3")
@@ -210,9 +212,10 @@ def real():
     press("?"); check("? shows the keys", a.do("wait 500") and a.seen("Change shortcuts…")); press("escape")
     press("ctrl+,"); a.do("wait 400"); check("Ctrl+,", a.seen("Shortcuts")); press("escape")
     n = len(a.page()); press("j"); a.do("wait 2500"); check("j", len(a.page()) > n)
-    press("#"); check("# deletes", a.do("wait 400") and a.seen("Undo") or a.do('find text:"Undo"', ok=False).get("count", 0) > 0); press("ctrl+z")
+    n = len(a.page()); press("#"); a.do("wait 2500"); check("# deletes, and the next mail opens", len(a.page()) > n); a.shot("real-deleted"); press("ctrl+z")
     press("c"); a.do("wait 600"); check("c", a.seen("Subject"))
-    a.do('click label:"Message"'); write("one"); press("enter"); write("two"); press("ctrl+a", "ctrl+shift+7"); a.do("wait 400"); a.shot("real-list")
+    # wtype presses signs, not keys: this is Shift and 7 on a keyboard for the United States.
+    a.do('click label:"Message"'); write("one"); press("enter"); write("two"); press("ctrl+a", "ctrl+shift+7" if WIN else "ctrl+shift+ampersand"); a.do("wait 400"); a.shot("real-list")
     set_clip("x"); press("ctrl+a", "ctrl+c"); a.do("wait 500"); got = clip().replace("\r", ""); check(f"a numbered list with Ctrl+Shift+7 ({got!r})", got.startswith("1. one\n2. two"))
     press("escape"); a.end()
     exe = os.environ.get("UGOT_RELEASE")

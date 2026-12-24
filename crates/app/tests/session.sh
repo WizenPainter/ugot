@@ -12,7 +12,8 @@ exec dbus-run-session bash -c '
   for _ in $(seq 50); do s=$(ls "$XDG_RUNTIME_DIR" | grep -m1 "^wayland-[0-9]$") && break; sleep 0.2; done
   export WAYLAND_DISPLAY=$s SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.* | head -1)
   # One keyboard that stays. Each call of wtype makes one, and programs miss the first keys of a new one.
-  wtype -s 100000000 & keyboard=$!
+  # The key it would press at the end gives it its layout at the start.
+  wtype -s 100000000 -k a & keyboard=$!
   if [ -n "${UGOT_NO_KEYRING:-}" ]; then
     # Without a keyring it has to say so, and must not keep the key anywhere else.
     timeout 12 "$UGOT_RELEASE" 2>"$UGOT_SESSION_OUT/no-keyring.log" & sleep 8; grim "$UGOT_SESSION_OUT/no-keyring.png"; wait $!
