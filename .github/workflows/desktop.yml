@@ -207,15 +207,23 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
             target
-          key: windows-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          key: windows-store-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: windows-${{ env.RUST }}-
       - run: rustup toolchain install $RUST --profile minimal
       - name: Build
         run: cargo +$RUST build --release -p ugot --features store
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-store-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
       - name: Package
         run: pip install --quiet pillow && python packaging/windows/store.py target/release/ugot.exe out && ls -l out
       - uses: actions/upload-artifact@v4

@@ -200,7 +200,7 @@ impl Ugot {
 
     /// Nothing is installed by itself where nobody could tell whether it is really from us.
     #[cfg(not(target_os = "macos"))]
-    pub fn install_update(&mut self, cx: &mut Context<Self>) { cx.open_url("https://github.com/WizenPainter/ugot/releases/latest") }
+    pub fn install_update(&mut self, cx: &mut Context<Self>) { if !crate::STORE { cx.open_url("https://github.com/WizenPainter/ugot/releases/latest") } }
     #[cfg(target_os = "macos")]
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
         if crate::STORE { return }
