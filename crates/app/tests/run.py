@@ -1,6 +1,6 @@
 """Runs one of the window tests beside this file on Windows or Linux as it is: Ctrl for ⌘, and where the program is.
 run.py TEST.py [ITS ARGUMENTS]. UGOT_APP names the program, else the one in target/app/debug."""
-import os, runpy, subprocess, sys
+import os, re, runpy, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 real = subprocess.Popen
 def grim(path):
@@ -19,7 +19,9 @@ class Popen(real):
         if ours and self.stdin:
             write = self.stdin.write
             def send(s):
-                if s.startswith("key "): s = s.replace("cmd-", "ctrl-")
+                # Ctrl+E is taken by the search here, so what the tests give ⌘E gets Ctrl+L.
+                if s.startswith("key "): s = "key ctrl-l\n" if s == "key cmd-e\n" else s.replace("cmd-", "ctrl-")
+                elif "label:" in s: s = re.sub("[⌃⌥⇧⌘]+", lambda m: "".join(n for c, n in {"⌘": "Ctrl+", "⌥": "Alt+", "⇧": "Shift+"}.items() if c in m[0]), s.replace("⌘E", "Ctrl+L"))
                 elif s.startswith("screenshot ") and sys.platform == "linux": grim(s[11:].strip()); s = "frame 1\n"
                 return write(s)
             self.stdin.write = send
