@@ -151,7 +151,8 @@ impl Sheet {
                 if url == given.borrow().url { return Ok(()) }
                 a.SetCancel(true)?;
                 a.IsUserInitiated(&mut by_user)?;
-                if by_user.as_bool() { clicked(url, true) }
+                // One of our own that a newer one has overtaken also counts as the user's. It is not a link.
+                if by_user.as_bool() && !url.starts_with(HOME) { clicked(url, true) }
                 Ok(())
             }})), &mut t)?;
             web.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new({ let clicked = clicked.clone(); move |_, a| {
@@ -160,7 +161,7 @@ impl Sheet {
                 if url == "about:srcdoc" || url == "about:blank" { return Ok(()) }
                 a.SetCancel(true)?;
                 a.IsUserInitiated(&mut by_user)?;
-                if by_user.as_bool() { clicked(url, false) }
+                if by_user.as_bool() && !url.starts_with(HOME) { clicked(url, false) }
                 Ok(())
             }})), &mut t)?;
             web.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(|_, a| { if let Some(a) = a { a.SetHandled(true)? } Ok(()) })), &mut t)?;
