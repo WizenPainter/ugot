@@ -1,0 +1,22 @@
+[package]
+name = "ugot-page-linux"
+description = "Draws mail for Ugot with WebKitGTK, out of sight"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# A program of its own: the window library and GTK each want to be the only one, a fault in the web engine does not take
+# the mail with it, and Ugot starts and shows plain text where WebKitGTK is not installed.
+[[bin]]
+name = "ugot-page"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ugot-page = { path = "../page" }
+serde_json.workspace = true
+gtk = "0.19"
+gdk = "0.19"
+glib = "0.22"
+cairo-rs = "0.22"
+webkit2gtk = { version = "3.1", features = ["v2_40"] }

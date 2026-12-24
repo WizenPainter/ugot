@@ -111,7 +111,7 @@ impl Settings {
             let r = engine.remove_account(id).await;
             let _ = this.update(cx, |this, cx| {
                 this.load();
-                match r { Ok(()) => cx.emit(SettingsEvent::Say("Account removed from this Mac".into())), Err(e) => this.fail(e, cx) }
+                match r { Ok(()) => cx.emit(SettingsEvent::Say(concat!("Account removed from ", crate::words::here!()).into())), Err(e) => this.fail(e, cx) }
                 cx.notify();
             });
         }).detach();
@@ -241,7 +241,7 @@ impl Settings {
                         .when(a.auth == AuthKind::Password, |d| { let a = a.clone(); d.child(Button::new(("servers", id as usize)).small().ghost().label("Servers").on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Connect(Purpose::Servers(a.clone())))))) })
                         .child(Button::new(("edit", id as usize)).small().ghost().label(if editing { "Cancel" } else { "Edit" }).accessibility_label(format!("{} {}", if editing { "Cancel" } else { "Edit" }, a.title()))
                             .on_click(cx.listener(move |this, _, window, cx| this.edit_account((!editing).then_some(id), window, cx))))
-                        .child(Button::new(("remove", id as usize)).small().map(|b| if removing { b.danger().label("Remove from this Mac") } else { b.ghost().label("Remove") }).on_click(cx.listener(move |this, _, _, cx| {
+                        .child(Button::new(("remove", id as usize)).small().map(|b| if removing { b.danger().label(concat!("Remove from ", crate::words::here!())) } else { b.ghost().label("Remove") }).on_click(cx.listener(move |this, _, _, cx| {
                             if removing { this.remove(id, cx) } else { this.removing = Some(id); cx.notify() }
                         }))))
                     .when(removing, |d| d.child(div().text_xs().text_color(c.muted_foreground).child("Mail on the server is kept. Changes that have not reached the server yet are lost.")))
@@ -330,7 +330,7 @@ impl Settings {
             .when_some(chosen, |d, p| {
                 let model = self.f.model.clone();
                 d.when(p.local || p.id == "custom", |d| d.child(v_flex().gap_1().child(hint("Server address".into())).child(Input::new(&self.f.base_url).small())))
-                    .when(!p.local, |d| d.child(v_flex().gap_1().child(h_flex().child(div().flex_1().child(hint("API key, kept in your Keychain. Leave empty to keep the one saved.".into())))
+                    .when(!p.local, |d| d.child(v_flex().gap_1().child(h_flex().child(div().flex_1().child(hint(concat!("API key, kept in ", crate::words::your_keyring!(), ". Leave empty to keep the one saved.").into())))
                             .children(p.key_url.map(|u| Button::new("get-key").link().xsmall().label("Get a key").on_click(move |_, _, cx| cx.open_url(u)))))
                         .child(Input::new(&self.f.key).small())))
                     .child(v_flex().gap_1().child(hint("Model".into())).child(h_flex().gap_2().child(div().flex_1().child(Input::new(&self.f.model).small()))
@@ -354,7 +354,7 @@ impl Settings {
         let allowed = s.setting::<Vec<i64>>(ugot_mcp::ACCOUNTS).ok().flatten();
         let organize = s.setting::<bool>(ugot_mcp::ORGANIZE).ok().flatten().unwrap_or(false);
         v_flex().gap_4()
-            .child(Switch::new("mcp").checked(on).label("Let AI apps on this Mac use Ugot (MCP)").on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("mcp").checked(on).label(concat!("Let AI apps on ", crate::words::here!(), " use Ugot (MCP)")).on_click(cx.listener(|this, v: &bool, _, cx| {
                 if let Err(e) = this.services.store.set_setting(ugot_mcp::ENABLED, v) { this.fail(e, cx) }
                 cx.notify()
             })))
@@ -405,14 +405,14 @@ impl Settings {
         let (c, key) = (cx.theme().colors, crate::updates::KEY);
         v_flex().gap_4().pt_4().border_t_1().border_color(c.border)
             .child(Switch::new("updates").checked(self.services.store.setting::<bool>(key).ok().flatten().unwrap_or(true)).label("Look for a new version once a day").on_click(cx.listener(move |this, v: &bool, _, cx| { let _ = this.services.store.set_setting(key, v); cx.notify() })))
-            .child(div().text_color(c.muted_foreground).child(format!("This is Ugot {}. It asks GitHub for the newest version number and sends nothing about you. Nothing is installed until you click Update.", env!("CARGO_PKG_VERSION"))))
+            .child(div().text_color(c.muted_foreground).child(format!("This is Ugot {}. It asks GitHub for the newest version number and sends nothing about you. {}", env!("CARGO_PKG_VERSION"), if cfg!(target_os = "macos") { "Nothing is installed until you click Update." } else { "It installs nothing by itself." })))
     }
 
     fn trouble_switch(&self, cx: &mut Context<Self>) -> Div {
         let (c, key) = (cx.theme().colors, ugot_mail::health::NOTIFY);
         v_flex().gap_4().pt_4().border_t_1().border_color(c.border)
             .child(Switch::new("notify-trouble").checked(self.services.store.setting::<bool>(key).ok().flatten().unwrap_or(true)).label("Tell me when mail stops coming in or going out").on_click(cx.listener(move |this, v: &bool, _, cx| { let _ = this.services.store.set_setting(key, v); cx.notify() })))
-            .child(div().text_color(c.muted_foreground).child("One notification when an account gets no mail for 15 minutes while this Mac is online, one when it works again, and one for a message that could not be sent."))
+            .child(div().text_color(c.muted_foreground).child(concat!("One notification when an account gets no mail for 15 minutes while ", crate::words::here!(), " is online, one when it works again, and one for a message that could not be sent.")))
     }
 
     fn inbox_tabs(&self, cx: &mut Context<Self>) -> Div {
@@ -452,7 +452,7 @@ impl Render for Settings {
         let c = cx.theme().colors;
         let body = match self.tab { Tab::Accounts => self.accounts_tab(cx), Tab::Ai => self.ai_tab(cx), Tab::Apps => self.apps_tab(cx), Tab::Looks => self.looks_tab(window, cx), Tab::Scripts => self.scripts_tab(cx), Tab::General => self.general_tab(cx), Tab::Mail => self.mail_tab(cx), Tab::Snippets => { let (store, back) = (self.services.store.clone(), self.focus.clone()); div().child(self.snippets.get_or_insert_with(|| cx.new(|cx| super::snippets::Editor::new(store, back, window, cx))).clone()) }, Tab::Keys => self.keys_tab(window, cx) };
         v_flex().size_full().key_context("Settings").track_focus(&self.focus).on_action(cx.listener(|this, _: &Leave, window, cx| this.leave(window, cx)))
-            .child(h_flex().h(px(52.)).flex_none().px_6().window_control_area(WindowControlArea::Drag)
+            .child(h_flex().h(px(52.)).flex_none().px_6().map(crate::window::strip)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Settings"))
                 .child(Button::new("close-settings").ghost().small().icon(IconName::X).tooltip("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))))
             .child(h_flex().flex_none().flex_wrap().px_6().gap_x_5().border_b_1().border_color(c.border).children([(Tab::Accounts, "Accounts"), (Tab::Ai, "AI provider"), (Tab::Apps, "AI apps"), (Tab::Looks, "Appearance"), (Tab::Keys, "Shortcuts"), (Tab::Scripts, "Scripts"), (Tab::General, "General"), (Tab::Mail, "Mail"), (Tab::Snippets, "Snippets")].into_iter().filter(|t| !(crate::STORE && t.0 == Tab::Scripts)).map(|(t, label)| {

@@ -1,8 +1,8 @@
-//! Attached files on this Mac. Their names and contents come from strangers.
+//! Attached files on this computer. Their names and contents come from strangers.
 
 use std::{io::Write, path::{Path, PathBuf}};
 
-/// What a file is, by its last extension: that is what macOS goes by, whatever the mail claims.
+/// What a file is, by its last extension: that is what the system goes by, whatever the mail claims.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Image, Pdf, Text, Sheet, Archive, Sound, Film, Mail, Other }
 
@@ -26,8 +26,10 @@ pub fn kind(name: &str) -> Kind {
 pub fn risk(name: &str) -> Option<&'static str> {
     match extension(name).as_str() {
         "app" | "pkg" | "mpkg" | "dmg" | "iso" | "command" | "tool" | "sh" | "bash" | "zsh" | "csh" | "fish" | "terminal" | "scpt" | "scptd" | "applescript" | "osax" | "workflow" | "action" | "shortcut" | "jar" | "jnlp" | "py" | "pyc" | "pyw" | "rb"
-            | "pl" | "php" | "js" | "jse" | "mjs" | "vbs" | "vbe" | "wsf" | "wsh" | "ps1" | "exe" | "msi" | "com" | "bat" | "cmd" | "scr" | "pif" | "lnk" | "hta" | "cpl" | "reg" | "dylib" | "so" | "kext" | "bundle" | "prefpane" | "saver" | "qlgenerator" | "xpc" | "plugin" | "xip" => Some("It can run a program on this Mac."),
-        "mobileconfig" | "configprofile" | "provisionprofile" => Some("It can change the settings of this Mac."),
+            | "pl" | "php" | "js" | "jse" | "mjs" | "vbs" | "vbe" | "wsf" | "wsh" | "ps1" | "exe" | "msi" | "com" | "bat" | "cmd" | "scr" | "pif" | "lnk" | "hta" | "cpl" | "reg" | "dylib" | "so" | "kext" | "bundle" | "prefpane" | "saver" | "qlgenerator" | "xpc" | "plugin" | "xip"
+            | "msix" | "msixbundle" | "appx" | "appxbundle" | "appinstaller" | "msp" | "mst" | "vb" | "ws" | "wsc" | "sct" | "psm1" | "psd1" | "application" | "gadget" | "msc" | "chm" | "scf" | "library-ms" | "search-ms" | "img" | "vhd" | "vhdx" | "ade" | "adp" | "mdb"
+            | "appimage" | "run" | "desktop" | "deb" | "rpm" | "flatpak" | "flatpakref" | "snap" | "bin" | "elf" => Some(concat!("It can run a program on ", crate::words::here!(), ".")),
+        "mobileconfig" | "configprofile" | "provisionprofile" => Some(concat!("It can change the settings of ", crate::words::here!(), ".")),
         "docm" | "dotm" | "xlsm" | "xltm" | "xlam" | "pptm" | "potm" | "ppam" | "xll" | "slk" | "iqy" => Some("It can contain macros, which are programs."),
         "html" | "htm" | "xhtml" | "shtml" | "svg" | "webarchive" | "webloc" | "inetloc" | "fileloc" | "url" | "ics" | "vcf" => Some("It can lead to a web page or change something in another app."),
         "" => Some("Its name does not tell what it is."),
@@ -47,7 +49,7 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
     (1..).map(|n| folder.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| p.symlink_metadata().is_err()).unwrap_or_else(|| folder.join(name))
 }
 
-/// Writes it marked as downloaded, so that macOS checks it before it runs. `replace` only where the user
+/// Writes it marked as downloaded, so that the system checks it before it runs. `replace` only where the user
 /// chose the name in a save dialog, which has asked them.
 pub fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
     let mut o = std::fs::OpenOptions::new();
@@ -61,6 +63,13 @@ pub fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
     f.write_all(data).map_err(|e| e.to_string())
 }
 
+/// Nothing on Linux asks for it.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn quarantine(_: &Path) {}
+/// "From the internet": Windows asks before it runs, and Office opens it in a safe view.
+#[cfg(windows)]
+fn quarantine(path: &Path) { let mut p = path.as_os_str().to_owned(); p.push(":Zone.Identifier"); let _ = std::fs::write(p, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+#[cfg(target_os = "macos")]
 fn quarantine(path: &Path) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(p) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
@@ -72,21 +81,37 @@ fn quarantine(path: &Path) {
 /// Where files are kept to be looked at, for as long as the app runs.
 pub struct Shelf(PathBuf);
 const SHELF: &str = "ugot-files-";
+#[cfg(unix)]
+fn gone(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+}
+/// Files that a running Ugot shows are in use, and only one runs at a time.
+#[cfg(windows)]
+fn gone(pid: i32) -> bool {
+    use windows::Win32::{Foundation::{CloseHandle, ERROR_INVALID_PARAMETER}, System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
+    // SAFETY: the handle is closed at once.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) } { Ok(h) => { let _ = unsafe { CloseHandle(h) }; false } Err(e) => e.code() == ERROR_INVALID_PARAMETER.to_hresult() }
+}
 impl Shelf {
     pub fn new() -> Self {
         let temp = std::env::temp_dir();
         // Left behind by one that was killed.
         for e in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|n| n.strip_prefix(SHELF)?.parse::<i32>().ok()) else { continue };
-            // SAFETY: signal 0 only asks whether the process is there.
-            if unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) { let _ = std::fs::remove_dir_all(e.path()); }
+            if gone(pid) { let _ = std::fs::remove_dir_all(e.path()); }
         }
         Self(temp.join(format!("{SHELF}{}", std::process::id())))
     }
     pub fn keep(&self, message: i64, n: usize, name: &str, data: &[u8]) -> Result<PathBuf, String> {
+        #[cfg(unix)]
         use std::os::unix::fs::DirBuilderExt;
         let dir = self.0.join(format!("{message}-{n}"));
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+        let mut make = std::fs::DirBuilder::new();
+        make.recursive(true);
+        #[cfg(unix)]
+        make.mode(0o700);
+        make.create(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(crate::format::safe_filename(name));
         let _ = std::fs::remove_file(&path);
         write(&path, data, false)?;
@@ -118,11 +143,19 @@ mod tests {
         assert_eq!(free_name(&dir, "plan.pdf"), dir.join("plan (2).pdf"));
         assert!(write(&dir.join("plan.pdf"), b"2", false).is_err() && std::fs::read(dir.join("plan.pdf")).unwrap() == b"1");
         // A link is replaced, not followed.
+        #[cfg(unix)]
+        {
         std::os::unix::fs::symlink(dir.join("plan.pdf"), dir.join("link.pdf")).unwrap();
         write(&dir.join("link.pdf"), b"3", true).unwrap();
         assert_eq!((std::fs::read(dir.join("plan.pdf")).unwrap(), std::fs::read(dir.join("link.pdf")).unwrap()), (b"1".to_vec(), b"3".to_vec()));
+        }
+        #[cfg(windows)]
+        assert!(std::fs::read_to_string(dir.join("plan.pdf:Zone.Identifier")).unwrap().contains("ZoneId=3"));
+        #[cfg(target_os = "macos")]
+        {
         let marked = std::process::Command::new("xattr").arg("-p").arg("com.apple.quarantine").arg(dir.join("plan.pdf")).output().unwrap();
         assert!(String::from_utf8_lossy(&marked.stdout).contains("Ugot"));
+        }
         shelf.clear();
         assert!(!p.exists());
         std::fs::remove_dir_all(&dir).unwrap();

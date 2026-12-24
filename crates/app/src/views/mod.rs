@@ -44,8 +44,10 @@ fn tool(id: &'static str, icon: IconName, tip: &str, cmd: Cmd, cx: &mut Context<
 impl Render for Ugot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme::fit(window);
+        #[cfg(not(target_os = "macos"))]
+        self.title(window);
         // Adding an account takes the whole window: nothing else matters then.
-        if let Some(c) = &self.connect { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(c.clone()).into_any_element() }
+        if let Some(c) = &self.connect { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(c.clone()).map(|d| crate::window::framed(d, window)) }
         let side = match (&self.composer, &self.settings, &self.ask) {
             (Some(c), ..) => c.clone().into_any_element(),
             (_, Some(s), _) => s.clone().into_any_element(),
@@ -63,7 +65,7 @@ impl Render for Ugot {
             .child(self.list_column(window, cx))
             .child(div().flex_1().min_w_0().h_full().border_l_1().border_color(cx.theme().border).child(side))
             .children(self.person_card(window, cx))
-            .children(self.toast_bar(cx)).into_any_element()
+            .children(self.toast_bar(cx)).map(|d| crate::window::framed(d, window))
     }
 }
 
@@ -76,7 +78,7 @@ impl Ugot {
                 .map(|d| if t.bad { d.bg(c.danger).text_color(c.danger_foreground) } else { d.bg(c.foreground).text_color(c.background) })
                 .child(div().min_w_0().child(t.text.clone()))
                 .when_some(t.show.clone(), |d, p| d.child(div().id("toast-show").px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer().whitespace_nowrap()
-                    .hover(|s| s.opacity(0.7)).child("Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&p))))
+                    .hover(|s| s.opacity(0.7)).child(crate::words::REVEAL).on_click(move |_, _, cx| cx.reveal_path(&p))))
                 .children(t.offers.iter().enumerate().map(|(i, (label, run))| { let run = run.clone(); div().id(("offer", i)).role(Role::Button).aria_label(label.clone()).flex_none().px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer().whitespace_nowrap()
                     .hover(|s| s.opacity(0.7)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| { this.toast = None; run(this, window, cx); cx.notify() })) }))
                 .when(t.undo, |d| d.child(div().id("toast-undo").px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer()

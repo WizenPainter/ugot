@@ -15,7 +15,7 @@ use crate::theme::px;
 use gpui_kit::*;
 
 /// Wide enough for the three window buttons, whose size does not follow ours.
-const RAIL: Pixels = gpui_kit::px(78.);
+const RAIL: Pixels = gpui_kit::px(if cfg!(target_os = "macos") { 78. } else { 56. });
 
 /// Not on top of the menu that a right click just opened here.
 fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
@@ -54,7 +54,7 @@ impl Ugot {
         // Written out, because nobody finds a key that is not shown.
         let key = key_label(Cmd::Palette);
         let palette = Button::new("palette").small().accessibility_label("Command palette").tooltip(with("Do anything by typing its name", 0, key.clone())).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Palette, window, cx)));
-        let palette = if rail || key.is_empty() || key.chars().count() > 5 { palette.ghost().icon(IconName::Search) } else { palette.outline().label(key) };
+        let palette = if rail || key.is_empty() || key.chars().count() > if cfg!(target_os = "macos") { 5 } else { 8 } { palette.ghost().icon(IconName::Search) } else { palette.outline().label(key) };
         let (right, below) = if rail { (None, Some(v_flex().items_center().gap_2().child(toggle).child(palette))) } else { (Some(h_flex().gap_1().child(palette).child(toggle)), None) };
         let compose = Button::new("compose").primary().icon(IconName::Pencil).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Compose, window, cx)));
         let foot = |id: &'static str, name: &'static str, icon: IconName, on: bool, cmd: Cmd, cx: &mut Context<Self>| row(id.into(), name, on).child(Icon::new(icon).small())
@@ -63,7 +63,7 @@ impl Ugot {
 
         v_flex().w(if rail { RAIL } else { crate::theme::column(212.) }).flex_none().h_full().bg(theme.sidebar).text_color(theme.sidebar_foreground)
             // Room for the window buttons; also where the window is dragged from.
-            .child(h_flex().h(px(44.).max(gpui_kit::px(36.))).flex_none().px_3().justify_end().window_control_area(WindowControlArea::Drag).children(right))
+            .child(h_flex().h(if rail && cfg!(not(target_os = "macos")) { px(12.) } else { px(44.).max(gpui_kit::px(36.)) }).flex_none().px_3().justify_end().map(crate::window::strip).children(right))
             .child(v_flex().flex_none().items_center().gap_2().px_3().pb_3().children(below)
                 .child(if rail { compose.tooltip(with("New message", 0, key_label(Cmd::Compose))).accessibility_label("New message") } else { compose.w_full().label("New message") }))
             // Folders and accounts scroll together: in a small window the accounts would have no room of their own.

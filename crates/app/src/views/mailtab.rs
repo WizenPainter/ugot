@@ -4,7 +4,7 @@ use super::daily::{After, Ways};
 use super::settings::{Settings, SettingsEvent};
 use crate::notify::{clock, Badge, Prefs};
 use crate::theme::px;
-use crate::mac;
+use crate::system;
 use ugot_core::{Event, Role as Box_};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
@@ -62,19 +62,21 @@ impl Settings {
                     .child(Switch::new("quiet").checked(p.quiet).label("Quiet hours").on_click(cx.listener(|this, v: &bool, _, cx| { let v = *v; this.set_prefs(|p| p.quiet = v, cx) })))
                     .children(quiet))
                 .child(hint("Muted conversations, blocked senders and spam never notify."))
-                .child(row("Number on the Dock icon", badge.into())))
+                .when(cfg!(not(target_os = "macos")), |d| d.child(Switch::new("stay").checked(self.services.store.setting::<bool>("stay").ok().flatten().unwrap_or(false)).label("Keep getting mail after the window is closed").on_click(cx.listener(|this, v: &bool, _, cx| { if let Err(e) = this.services.store.set_setting("stay", v) { cx.emit(SettingsEvent::Say(e.to_string())) } cx.notify() })))
+                    .child(hint(&format!("Snoozed mail and messages for later need this too. Start Ugot again to see its window. {} quits.", crate::keys::label("ugot::Quit")))))
+                .child(row(crate::words::COUNT, badge.into())))
             .child(part().child(title("Blocked senders"))
                 .when(blocked.is_empty(), |d| d.child(hint(&crate::keys::tip("Nobody. To block someone, right-click a conversation or use the command palette on it.", "palette"))))
                 .children(blocked.into_iter().enumerate().map(|(i, b)| h_flex().gap_2().child(div().flex_1().min_w_0().truncate().child(b.email.clone())).child(div().flex_none().text_color(c.muted_foreground).child(if b.goes_to == Box_::Spam { "to Spam" } else { "to Trash" }))
                     .child(Button::new(("unblock", i)).small().label("Unblock").on_click(cx.listener(move |this, _, _, cx| { if let Err(e) = this.services.store.unblock(&b.email) { cx.emit(SettingsEvent::Say(e.to_string())) } cx.notify() }))))))
-            .child(part().child(title("Default mail app")).map(|d| match mac::default_mail_app() {
+            .child(part().child(title("Default mail app")).map(|d| match system::default_mail_app() {
                 None => d.child(hint("Available in the installed app.")),
                 Some((_, true)) => d.child(hint("Mail addresses in other apps open in Ugot.")),
                 Some((name, false)) => d.child(h_flex().gap_3().child(div().flex_1().text_color(c.muted_foreground).child(format!("Mail addresses in other apps open in {name}.")))
                     .child(Button::new("default-app").small().label("Use Ugot").on_click(cx.listener(|_, _, window, cx| {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         let tx = std::cell::RefCell::new(Some(tx));
-                        mac::become_default(move |e| if let Some(tx) = tx.borrow_mut().take() { let _ = tx.send(e); });
+                        system::become_default(move |e| if let Some(tx) = tx.borrow_mut().take() { let _ = tx.send(e); });
                         cx.spawn_in(window, async move |this, cx| { let e = rx.await.ok().flatten(); let _ = this.update(cx, |_, cx| { if let Some(e) = e { cx.emit(SettingsEvent::Say(e)) } cx.notify() }); }).detach();
                     })))),
             }))

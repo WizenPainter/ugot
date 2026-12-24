@@ -55,7 +55,17 @@ fn way_out() -> Option<String> {
     let (four, six) = (at("State:/Network/Global/IPv4"), at("State:/Network/Global/IPv6"));
     (four.is_some() || six.is_some()).then(|| format!("{four:?} {six:?}"))
 }
-#[cfg(not(target_os = "macos"))]
+/// The address this computer would use to reach the internet. Connecting a UDP socket only looks up the route and sends
+/// nothing; the two addresses are kept for documentation and belong to nobody.
+#[cfg(any(target_os = "linux", windows))]
+fn way_out() -> Option<String> {
+    let from = |own: &str, to: &str| { let s = std::net::UdpSocket::bind(own).ok()?; s.connect(to).ok()?; s.local_addr().ok().map(|a| a.ip()).filter(|a| !a.is_loopback() && !a.is_unspecified()) };
+    let (four, six) = (from("0.0.0.0:0", "192.0.2.1:9"), from("[::]:0", "[2001:db8::1]:9"));
+    // The router too: another network may hand out the same address.
+    let router: String = if cfg!(windows) { String::new() } else { std::fs::read_to_string("/proc/net/route").unwrap_or_default().lines().filter_map(|l| { let mut f = l.split_whitespace(); let (card, to, by) = (f.next()?, f.next()?, f.next()?); (to == "00000000").then(|| format!(" {card} {by}")) }).collect() };
+    (four.is_some() || six.is_some()).then(|| format!("{four:?} {six:?}{router}"))
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn way_out() -> Option<String> { Some(String::new()) }
 
 impl Shared {

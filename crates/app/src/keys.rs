@@ -1,6 +1,9 @@
 //! Which key does what, now. The usual keys stand in `COMMANDS` and in the
 //! `bind` of each view; a ready set replaces some of them, and the user's own
 //! changes come on top. Every place that shows a key asks `label` or `of`.
+//!
+//! Shortcuts are written and kept as on the Mac everywhere, so that a file of them works on every system: `cmd-` is
+//! the ⌘ of a Mac and the Ctrl of other keyboards. `native` and `stroke` are the only places that know the difference.
 
 use crate::commands::{Cmd, Do, COMMANDS, EVERYWHERE, SHEET};
 use ugot_core::Store;
@@ -139,16 +142,30 @@ fn meet(a: &str, b: &str) -> bool { a == b || a.is_empty() || b.is_empty() || ma
 // ---------------------------------------------------------------- the keys
 
 const NAMED: &[(&str, &str)] = &[("enter", "↩"), ("escape", "esc"), ("backspace", "⌫"), ("delete", "⌦"), ("tab", "⇥"), ("space", "Space"), ("up", "↑"), ("down", "↓"), ("left", "←"), ("right", "→"), ("home", "↖"), ("end", "↘"), ("pageup", "⇞"), ("pagedown", "⇟"), ("insert", "Insert")];
+const PLAIN: &[(&str, &str)] = &[("enter", "Enter"), ("escape", "Esc"), ("backspace", "Backspace"), ("delete", "Del"), ("tab", "Tab"), ("space", "Space"), ("up", "↑"), ("down", "↓"), ("left", "←"), ("right", "→"), ("home", "Home"), ("end", "End"), ("pageup", "PgUp"), ("pagedown", "PgDn"), ("insert", "Insert")];
 fn f_key(k: &str) -> bool { k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=35).contains(&n)) }
 
 fn write(m: &Modifiers, key: &str) -> String {
     [(m.platform, "cmd-"), (m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-"), (m.function, "fn-")].iter().filter(|x| x.0).map(|x| x.1).collect::<String>() + key
 }
+const MAC: bool = cfg!(target_os = "macos");
+/// The strokes to listen for on this keyboard.
+fn native(keys: &str) -> Vec<String> {
+    if MAC { return vec![keys.into()] }
+    let mut out = vec![keys.replace("cmd-", "ctrl-")];
+    // Linux tells which sign was typed and not which key was pressed. These are the signs of an American keyboard.
+    if cfg!(target_os = "linux") {
+        let signs = out[0].split(' ').map(|s| { let (m, k) = split(s); match "1234567890".find(k).filter(|_| m.contains("shift-") && k.len() == 1) { Some(i) => format!("{}{}", m.replace("shift-", ""), &"!@#$%^&*()"[i..=i]), None => s.into() } }).collect::<Vec<_>>().join(" ");
+        if signs != out[0] { out.push(signs) }
+    }
+    out
+}
 /// How a key just pressed is kept. A sign that needs ⌥ on this keyboard is kept as the sign.
 pub fn stroke(k: &Keystroke) -> Option<String> {
     if k.is_modifier_key() || k.key.is_empty() { return None }
-    let m = &k.modifiers;
-    if let Some(c) = k.key_char.as_deref().filter(|c| m.alt && !m.platform && !m.control && c.len() == 1 && c.chars().all(|c| c.is_ascii_punctuation())) { return Some(c.to_string()) }
+    let m = &if MAC { k.modifiers } else { Modifiers { platform: k.modifiers.control, control: k.modifiers.platform, ..k.modifiers } };
+    // AltGr on Windows is Ctrl and Alt.
+    if let Some(c) = k.key_char.as_deref().filter(|c| m.alt && (!m.platform || !MAC) && !m.control && c.len() == 1 && c.chars().all(|c| c.is_ascii_punctuation())) { return Some(c.to_string()) }
     Some(write(m, &k.key.to_lowercase()))
 }
 /// The one way to write a shortcut, or `None` if it is not one.
@@ -168,10 +185,14 @@ fn types(keys: &str) -> bool { let (m, k) = split(keys.split(' ').next().unwrap_
 /// One is the other, or the beginning of it.
 pub fn overlap(a: &str, b: &str) -> bool { a.split(' ').zip(b.split(' ')).all(|(a, b)| a == b) }
 
-/// As a Mac writes it: ⌃⌥⇧⌘K.
+/// As a Mac writes it: ⌃⌥⇧⌘K. Elsewhere: Ctrl+Alt+Shift+K.
 pub fn pretty(keys: &str) -> String {
     keys.split(' ').filter(|k| !k.is_empty()).map(|s| {
         let (m, k) = split(s);
+        if !MAC {
+            let mods: String = [("ctrl-", if cfg!(windows) { "Win+" } else { "Super+" }), ("cmd-", "Ctrl+"), ("alt-", "Alt+"), ("shift-", "Shift+")].iter().filter(|x| m.contains(x.0)).map(|x| x.1).collect();
+            return mods + &PLAIN.iter().find(|n| n.0 == k).map_or_else(|| k.to_uppercase(), |n| n.1.to_string())
+        }
         let mods: String = [("fn-", "fn "), ("ctrl-", "⌃"), ("alt-", "⌥"), ("shift-", "⇧"), ("cmd-", "⌘")].iter().filter(|x| m.contains(x.0)).map(|x| x.1).collect();
         mods + &NAMED.iter().find(|n| n.0 == k).map_or_else(|| k.to_uppercase(), |n| n.1.to_string())
     }).collect::<Vec<_>>().join(" then ")
@@ -186,7 +207,9 @@ pub fn judge(row: &Row, keys: &str) -> Verdict {
     let (m, k) = split(one);
     let plain = |s: &str| m == s;
     const MACOS: &[&str] = &["cmd-tab", "cmd-shift-tab", "cmd-space", "cmd-alt-space", "ctrl-space", "cmd-ctrl-space", "cmd-`", "cmd-shift-3", "cmd-shift-4", "cmd-shift-5", "cmd-ctrl-q", "cmd-shift-q", "cmd-alt-escape", "cmd-alt-d", "ctrl-up", "ctrl-down", "ctrl-left", "ctrl-right"];
-    if keys.split(' ').any(|k| MACOS.contains(&k)) { return Verdict::No("macOS keeps this key for itself, so Ugot would never get it.") }
+    if MAC && keys.split(' ').any(|k| MACOS.contains(&k)) { return Verdict::No("macOS keeps this key for itself, so Ugot would never get it.") }
+    const OTHERS: &[&str] = &["alt-tab", "alt-shift-tab", "alt-escape", "alt-space", "alt-f4", "cmd-escape", "cmd-shift-escape", "cmd-alt-delete"];
+    if !MAC && keys.split(' ').any(|k| OTHERS.contains(&k) || split(k).0.contains("ctrl-")) { return Verdict::No(concat!("Usually ", crate::words::system!(), " keeps this key for itself, so Ugot would never get it.")) }
     if keys.split(' ').any(|k| ["cmd-c", "cmd-x", "cmd-v"].contains(&k)) { return Verdict::No("This key copies, cuts or pastes.") }
     let usual = row.usual.iter().any(|u| u == keys);
     let text = row.in_text();
@@ -194,10 +217,11 @@ pub fn judge(row: &Row, keys: &str) -> Verdict {
     if wide && !usual {
         if ["cmd-a", "cmd-z", "cmd-shift-z"].contains(&one) { return Verdict::No("This key selects or undoes text while you write.") }
         if ["left", "right", "up", "down", "backspace", "delete", "home", "end"].contains(&k) { return Verdict::No("This key moves through text or deletes it while you write.") }
-        if text && !f_key(k) && (plain("") || plain("shift-") || plain("alt-") || plain("alt-shift-")) && !["enter", "escape", "tab"].contains(&k) { return Verdict::No("You could no longer type this. Add ⌘ or ⌃.") }
+        if text && !f_key(k) && (plain("") || plain("shift-") || plain("alt-") || plain("alt-shift-")) && !["enter", "escape", "tab"].contains(&k) { return Verdict::No(if MAC { "You could no longer type this. Add ⌘ or ⌃." } else { "You could no longer type this. Add Ctrl." }) }
         if plain("ctrl-") && k.len() == 1 && "abdefhknptvwy".contains(k) { return Verdict::Warn("macOS uses this key to move or delete in text fields. That would no longer work.") }
-        if row.spots(keys).contains(&"") && types(keys) { return Verdict::No("This works everywhere, also while you write. Add ⌘ or ⌃.") }
+        if row.spots(keys).contains(&"") && types(keys) { return Verdict::No(if MAC { "This works everywhere, also while you write. Add ⌘ or ⌃." } else { "This works everywhere, also while you write. Add Ctrl." }) }
     }
+    if !MAC && wide && !usual && m.contains("cmd-alt-") && !f_key(k) { return Verdict::Warn("On some keyboards this key types a sign.") }
     if text && k == "tab" && !usual { return Verdict::Warn("Tab would no longer go to the next field.") }
     Verdict::Fine
 }
@@ -226,7 +250,7 @@ pub fn set(name: &str) -> &'static Set { SETS.iter().find(|s| s.name == name).un
 /// key for moves to where macOS puts it in menus; without ⌘ it is found by what is typed.
 fn given(row: &Row, name: &str, layout: &HashMap<char, char>) -> Vec<String> {
     let raw = match row.what { What::Cmd(c) => set(name).keys.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|k| k.to_string()).collect()), _ => None }.unwrap_or_else(|| row.usual.clone());
-    raw.iter().filter_map(|k| tidy(k)).map(|k| {
+    raw.iter().filter_map(|k| tidy(k)).filter(|k| MAC || !k.contains("ctrl-")).map(|k| {
         let (m, c) = split(&k);
         match c.chars().next().filter(|_| c.chars().count() == 1 && m.contains("cmd-") && !k.contains(' ')).and_then(|c| layout.get(&c)) { Some(to) => format!("{m}{to}"), None => k }
     }).collect()
@@ -262,6 +286,7 @@ pub fn label(id: &str) -> String { of(id).first().map(|k| pretty(k)).unwrap_or_d
 pub fn tip(text: &str, id: &str) -> String { let k = label(id); if k.is_empty() { text.to_string() } else { format!("{text}  {k}") } }
 pub fn saved() -> Saved { LIVE.with_borrow(|l| l.saved.clone()) }
 pub fn rows() -> Vec<Row> { LIVE.with_borrow(|l| l.rows.clone()) }
+#[cfg(target_os = "macos")]
 /// What a menu of macOS wants to know: the sign, and ⌘, ⌃, ⌥, ⇧. A sequence cannot be shown there.
 pub fn for_menu(cmd: Cmd) -> Option<(String, [bool; 4])> {
     let k = of(&id(cmd)).into_iter().find(|k| !k.contains(' '))?;
@@ -334,7 +359,7 @@ fn use_now(cx: &mut App) {
         l.layout = layout;
         l.map = resolve(&l.rows, &l.saved, &l.layout);
         let mut keys: Vec<KeyBinding> = l.base.clone();
-        let mut add = |key: &str, action: Box<dyn Action>, on: Option<Rc<KeyBindingContextPredicate>>| match KeyBinding::load(key, action, on, false, None, cx) { Ok(b) => keys.push(b), Err(e) => log::warn!("shortcut left out: {e}") };
+        let mut add = |key: &str, action: Box<dyn Action>, on: Option<Rc<KeyBindingContextPredicate>>| for key in native(key) { match KeyBinding::load(&key, action.boxed_clone(), on.clone(), false, None, cx) { Ok(b) => keys.push(b), Err(e) => log::warn!("shortcut left out: {e}") } };
         let at = |s: &str| KeyBindingContextPredicate::parse(s).ok().map(Rc::new);
         for (id, of) in &l.map {
             let row = l.rows.iter().find(|r| r.id == *id).cloned().unwrap_or_else(|| Row::entry(id.clone(), "", ""));
@@ -407,7 +432,7 @@ mod tests {
         let m = map(&own(&[("snooze", &["g"])]));
         assert!(m["go-inbox"].is_empty() && m["first"] == ["home"] && m["last"] == ["shift-g", "end"]);
         // Nonsense, by hand or from a newer version, is left out.
-        let m = map(&own(&[("archive", &["hyper-q", "", "a b c d", "cmd-c", "cmd-tab", "w"]), ("star", &["w"])]));
+        let m = map(&own(&[("archive", &["hyper-q", "", "a b c d", "cmd-c", "ctrl-space", "w"]), ("star", &["w"])]));
         assert_eq!((m["archive"].join(), m["star"].len()), ("w".into(), 0));
         assert_eq!(map(&own(&[("nothing-such", &["q"])]))["archive"], ["e"]);
     }
@@ -419,27 +444,37 @@ mod tests {
         assert_eq!(tidy("shift-cmd-K").as_deref(), Some("cmd-shift-k"));
         assert_eq!((tidy("G i").as_deref(), tidy("cmd--").as_deref(), tidy("ñ").as_deref()), (Some("shift-g i"), Some("cmd--"), Some("ñ")));
         assert_eq!([tidy("cmd-"), tidy("shift"), tidy("cmd-foo"), tidy("")], [None, None, None, None]);
-        assert_eq!((pretty("cmd-shift-k"), pretty("g i"), pretty("cmd--"), pretty("ctrl-alt-f5"), pretty("ñ")), ("⇧⌘K".into(), "G then I".into(), "⌘-".into(), "⌃⌥F5".into(), "Ñ".into()));
+        if !MAC { assert_eq!((pretty("cmd-shift-k"), pretty("g i"), pretty("cmd--"), pretty("cmd-alt-f5"), pretty("ñ")), ("Ctrl+Shift+K".into(), "G then I".into(), "Ctrl+-".into(), "Ctrl+Alt+F5".into(), "Ñ".into())) } else { assert_eq!((pretty("cmd-shift-k"), pretty("g i"), pretty("cmd--"), pretty("ctrl-alt-f5"), pretty("ñ")), ("⇧⌘K".into(), "G then I".into(), "⌘-".into(), "⌃⌥F5".into(), "Ñ".into())) }
         let k = |key: &str, ch: Option<&str>, alt: bool| stroke(&Keystroke { modifiers: Modifiers { alt, ..Default::default() }, key: key.into(), key_char: ch.map(Into::into) });
         // # on a Spanish keyboard, and the ⌥S that types ß.
         assert_eq!((k("3", Some("#"), true).as_deref(), k("s", Some("ß"), true).as_deref(), k("shift", None, false)), (Some("#"), Some("alt-s"), None));
+    }
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn ctrl_stands_for_command() {
+        let k = |key: &str, control, platform| stroke(&Keystroke { modifiers: Modifiers { control, platform, ..Default::default() }, key: key.into(), key_char: None });
+        assert_eq!((k("K", true, false).as_deref(), k("k", false, true).as_deref()), (Some("cmd-k"), Some("ctrl-k")));
+        assert_eq!(native("cmd-shift-k")[0], "ctrl-shift-k");
+        assert_eq!(native("cmd-shift-7").len(), if cfg!(target_os = "linux") { 2 } else { 1 });
+        // AltGr and 2 on a Spanish keyboard.
+        assert_eq!(stroke(&Keystroke { modifiers: Modifiers { control: true, alt: true, ..Default::default() }, key: "2".into(), key_char: Some("@".into()) }).as_deref(), Some("@"));
     }
     #[test]
     fn a_spanish_keyboard_reaches_every_key() {
         let layout: HashMap<char, char> = [('\\', '¿'), ('/', '\''), ('=', '*')].into();
         let m = resolve(&commands(), &Saved::default(), &layout);
-        assert_eq!((&m["sidebar"], &m["search"], m["larger"][1].as_str()), (&vec!["cmd-¿".to_string()], &vec!["/".to_string(), "cmd-alt-f".into()], "cmd-+"));
+        assert_eq!((&m["sidebar"], &m["search"], m["larger"][1].as_str()), (&vec!["cmd-¿".to_string()], &row("search").usual, "cmd-+"));
         // What the user pressed on it stays what they pressed.
         assert_eq!(resolve(&commands(), &own(&[("sidebar", &["cmd-/"])]), &layout)["sidebar"], ["cmd-/"]);
     }
     #[test]
     fn keys_that_would_break_typing_are_refused() {
         let no = |id: &str, k: &str| matches!(judge(&row(id), k), Verdict::No(_));
-        assert!(no("archive", "cmd-c") && no("palette", "cmd-z") && no("palette", "cmd-left") && no("archive", "cmd-tab") && no("archive", "g cmd-space"));
+        assert!(no("archive", "cmd-c") && no("palette", "cmd-z") && no("palette", "cmd-left") && no("archive", if MAC { "cmd-tab" } else { "alt-tab" }) && no("archive", if MAC { "g cmd-space" } else { "g ctrl-l" }));
         assert!(!no("archive", "w") && !no("mark-all", "cmd-a") && !no("undo", "cmd-z") && !no("trash", "cmd-backspace"));
         // A letter for a command that works everywhere only works in the list.
         assert_eq!((row("palette").spots("w"), row("palette").spots("cmd-w"), row("archive").spots("cmd-e")), (vec!["Mail"], vec!["Ugot"], vec!["Mail"]));
-        assert!(matches!(judge(&row("palette"), "ctrl-k"), Verdict::Warn(_)));
+        assert!(matches!(judge(&row("palette"), if MAC { "ctrl-k" } else { "cmd-alt-q" }), Verdict::Warn(_)));
     }
     #[test]
     fn a_file_is_read_with_care() {

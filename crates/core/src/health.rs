@@ -29,7 +29,7 @@ impl State {
     pub fn is_trouble(self) -> bool { matches!(self, State::Offline | State::Silent | State::Busy | State::SignIn | State::Problem) }
     pub fn as_str(self) -> &'static str {
         match self {
-            State::Unknown => "not tried yet", State::Connecting => "connecting", State::Fetching => "getting mail", State::Ok => "up to date", State::Offline => "this Mac is offline",
+            State::Unknown => "not tried yet", State::Connecting => "connecting", State::Fetching => "getting mail", State::Ok => "up to date", State::Offline => if cfg!(any(target_os = "macos", target_os = "ios")) { "this Mac is offline" } else { "this computer is offline" },
             State::Silent => "the server does not answer", State::Busy => "the server asks to wait", State::SignIn => "sign-in needed", State::Problem => "server problem",
         }
     }

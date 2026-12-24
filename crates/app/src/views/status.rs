@@ -143,9 +143,9 @@ impl Ugot {
     pub(super) fn status_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (c, now) = (cx.theme().colors, now_ms());
         let known = &self.status.known;
-        let network = known.network.map(|n| format!("This Mac is {} since {}", if n.online { "online" } else { "offline" }, status::at(n.since, now)));
+        let network = known.network.map(|n| format!("{} is {} since {}", crate::words::HERE_BIG, if n.online { "online" } else { "offline" }, status::at(n.since, now)));
         v_flex().size_full().key_context("Mail")
-            .child(h_flex().h(px(52.)).flex_none().px_6().gap_2().window_control_area(WindowControlArea::Drag)
+            .child(h_flex().h(px(52.)).flex_none().px_6().gap_2().map(crate::window::strip)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Sync status"))
                 .child(Button::new("status-report").ghost().small().label("Copy report").tooltip("Servers, states and times. No addresses, passwords or mail").on_click(cx.listener(|this, _, _, cx| {
                     let text = status::report(&this.status.known, &this.accounts, &this.status.facts, &this.status.history, now_ms());
@@ -177,7 +177,7 @@ impl Ugot {
         let row = |label: &'static str| h_flex().items_start().gap_2().child(div().flex_none().w(px(150.)).text_color(c.muted_foreground).child(label));
         let lane = |label: &'static str, l: &health::Lane, sending: bool| {
             // What worked an hour ago says nothing while there is no network.
-            let (level, text) = match offline { Some(t) if sending => (Level::Trouble, format!("This Mac is offline since {}", status::at(t, now))), _ => status::lane(l, &h, sending, now) };
+            let (level, text) = match offline { Some(t) if sending => (Level::Trouble, format!("{} is offline since {}", crate::words::HERE_BIG, status::at(t, now))), _ => status::lane(l, &h, sending, now) };
             row(label).child(div().flex_none().mt(px(6.)).size(px(7.)).rounded_full().bg(color(level, cx)))
                 .child(v_flex().flex_1().min_w_0().child(text).children(l.detail.clone().map(|d| div().text_xs().text_color(c.muted_foreground).child(d))))
         };
@@ -224,7 +224,7 @@ impl Ugot {
                 let offline = self.status.known.is_offline(&self.accounts).is_some();
                 (Level::Trouble, if offline { "Waiting until you are online".into() } else { format!("Not sent yet, {}", status::next(&l, now)) }, error.filter(|_| !offline))
             }
-            SendStatus::Queued => (Level::Fine, format!("Will be sent {}", crate::format::future_date(o.send_at, now)), o.planned.map(|_| "By this Mac, if it is awake and Ugot is open".into())),
+            SendStatus::Queued => (Level::Fine, format!("Will be sent {}", crate::format::future_date(o.send_at, now)), o.planned.map(|_| concat!("By ", crate::words::here!(), ", if it is awake and Ugot is open").into())),
         }
     }
     pub(super) fn can_sign_in(&self, o: &OutboxItem) -> Option<Account> {

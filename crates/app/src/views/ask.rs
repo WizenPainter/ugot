@@ -74,11 +74,11 @@ impl Render for Ask {
         let name = provider.as_ref().and_then(|p| ugot_ai::presets().iter().find(|x| x.id == p.preset)).map(|p| p.name);
         let where_to = match (name, self.assistant.is_local().unwrap_or(false)) {
             (None, _) => "Choose a provider in Settings to start.".to_string(),
-            (Some(n), true) => format!("{n} runs on this Mac. Your mail does not leave it."),
+            (Some(n), true) => format!("{n} runs on {}. Your mail does not leave it.", crate::words::HERE),
             (Some(n), false) => format!("The mail needed to answer is sent to {n}."),
         };
         v_flex().size_full()
-            .child(h_flex().h(px(52.)).flex_none().px_6().gap_1().window_control_area(WindowControlArea::Drag)
+            .child(h_flex().h(px(52.)).flex_none().px_6().gap_1().map(crate::window::strip)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Ask your mail"))
                 .when(!self.chat.is_empty(), |d| d.child(Button::new("clear").ghost().small().label("New chat").on_click(cx.listener(|this, _, _, cx| { this.chat.clear(); this.stop(cx) }))))
                 .child(Button::new("close-ask").ghost().small().icon(IconName::X).tooltip("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::Close)))))

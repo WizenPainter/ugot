@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Ugot
+GenericName=Mail
+Comment=Read and write mail
+Exec=ugot %u
+Icon=ugot
+Terminal=false
+Categories=Network;Email;
+MimeType=x-scheme-handler/mailto;
+Keywords=mail;email;inbox;
+StartupNotify=true
+StartupWMClass=ugot

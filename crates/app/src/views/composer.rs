@@ -418,7 +418,7 @@ impl Render for Composer {
             .on_action(cx.listener(|this, _: &QuoteLines, window, cx| this.key(|t, s, _| Some(marks::lines(t, s, Line::Quote)), window, cx)))
             .on_action(cx.listener(|this, _: &NewLine, window, cx| if !this.take_offer(false, window, cx) { this.key(|t, s, _| if s.is_empty() { marks::enter(t, s.start) } else { None }, window, cx) }))
             .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| this.attach(p.paths().to_vec(), cx)))
-            .child(h_flex().h(px(52.)).flex_none().px_6().window_control_area(WindowControlArea::Drag)
+            .child(h_flex().h(px(52.)).flex_none().px_6().map(crate::window::strip)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(Button::new("close").ghost().small().icon(IconName::X).tooltip(crate::keys::tip("Save and close", "composer::Leave")).on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
             .when(self.draft.author != Author::You, |d| d.child(div().mx_6().mb_2().px_3().py_2().rounded_md().bg(c.primary.opacity(0.13))

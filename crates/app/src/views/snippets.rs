@@ -138,7 +138,7 @@ impl Render for Editor {
                     .children(at.map(|i| Button::new("delete-snippet").small().ghost().label("Delete").on_click(cx.listener(move |this, _, window, cx| { let mut all = this.all.clone(); if i < all.len() { all.remove(i); } this.keep(all, window, cx) })))));
         }
         v_flex().gap_4()
-            .child(hint("Text you write often. In a message, type ; and its name, then Tab, or use the command palette. They stay on this Mac."))
+            .child(hint(concat!("Text you write often. In a message, type ; and its name, then Tab, or use the command palette. They stay on ", crate::words::here!(), ".")))
             .child(v_flex().children(self.all.iter().enumerate().map(|(i, s)| h_flex().id(("edit-snippet", i)).role(Role::Button).aria_label(format!("Edit {}", s.name)).py_2().gap_3().border_b_1().border_color(c.border).cursor_pointer().hover(|s| s.bg(c.muted.opacity(0.5)))
                 .child(div().flex_none().w(px(150.)).truncate().child(s.name.clone())).child(div().flex_1().min_w_0().truncate().text_color(c.muted_foreground).child(first_line(&s.body)))
                 .on_click(cx.listener(move |this, _, window, cx| this.edit(Some(i), window, cx))))))

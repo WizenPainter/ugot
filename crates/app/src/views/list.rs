@@ -35,7 +35,7 @@ impl Ugot {
         let marked = self.marked.len();
         v_flex().w(crate::theme::column(392.)).flex_none().h_full().border_l_1().border_color(cx.theme().border)
             .child(h_flex().h(px(52.)).flex_none().px_3().gap_1()
-                .child(div().id("search-field").flex_1().on_hover(|over, _, _| crate::mac::movable(!over)).child(Input::new(&self.search).small().cleanable(true).prefix(Icon::new(IconName::Search).small()).aria_label("Search mail")))
+                .child(div().id("search-field").flex_1().on_hover(|over, _, _| crate::system::movable(!over)).child(Input::new(&self.search).small().cleanable(true).prefix(Icon::new(IconName::Search).small()).aria_label("Search mail")))
                 .when(matches!(self.place, Place::Mail(_) | Place::Folder(_)) || !self.query.is_empty(), |d| d.child(self.unread_toggle(cx)))
                 .child(tool("refresh", IconName::RefreshCw, "Sync now", Cmd::Refresh, cx)))
             .child(v_flex().flex_1().min_h_0().key_context("Mail").track_focus(&self.focus)

@@ -74,7 +74,7 @@ impl Provider {
         let base = Url::parse(typed).map_err(|_| bad("it should look like https://example.com/v1"))?;
         if base.host().is_none() || !matches!(base.scheme(), "http" | "https") { return Err(bad("it should start with https://")); }
         if !base.username().is_empty() || base.password().is_some() || base.query().is_some() || base.fragment().is_some() { return Err(bad("it must not contain a password, ? or #")); }
-        if base.scheme() == "http" && !on_own_network(&base) { return Err(bad("http is only allowed for this Mac or your own network, use https")); }
+        if base.scheme() == "http" && !on_own_network(&base) { return Err(bad(if cfg!(any(target_os = "macos", target_os = "ios")) { "http is only allowed for this Mac or your own network, use https" } else { "http is only allowed for this computer or your own network, use https" })); }
         Ok(Self { preset, base, model: c.model.trim().trim_start_matches("models/").to_string() })
     }
 

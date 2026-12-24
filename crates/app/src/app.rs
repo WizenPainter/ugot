@@ -147,7 +147,7 @@ impl Ugot {
             }),
             cx.spawn_in(window, async move |this, cx| {
                 while let Some(c) = clicked.next().await {
-                    if this.update_in(cx, |this, window, cx| match c { FromPage::Link(c) => this.link_clicked(c, window, cx), FromPage::Menu(cmd, Some(id)) => this.on_message(cmd, id, window, cx), FromPage::Menu(cmd, None) => this.run(cmd, window, cx), FromPage::Found(at, of) => this.found(at, of, cx) }).is_err() { break }
+                    if this.update_in(cx, |this, window, cx| match c { FromPage::Link(c) => this.link_clicked(c, window, cx), FromPage::Menu(cmd, Some(id)) => this.on_message(cmd, id, window, cx), FromPage::Menu(cmd, None) => this.run(cmd, window, cx), FromPage::Found(at, of) => this.found(at, of, cx), #[cfg(not(target_os = "macos"))] FromPage::Gone(why) => { this.page = None; this.say(why, None, true, cx); cx.notify() } #[cfg(not(target_os = "macos"))] FromPage::Paper(e) => this.say(format!("It could not be printed: {e}"), None, true, cx) }).is_err() { break }
                 }
             }),
             Self::follow_status(cx),

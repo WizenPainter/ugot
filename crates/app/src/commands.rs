@@ -31,6 +31,10 @@ pub struct Command { pub cmd: Cmd, pub label: &'static str, pub keys: &'static [
 
 const fn c(cmd: Cmd, label: &'static str, keys: &'static [&'static str], words: &'static str) -> Command { Command { cmd, label, keys, words } }
 
+// Ctrl with Alt types signs on many keyboards, so other systems have other keys here.
+const SEARCH: &[&str] = if cfg!(target_os = "macos") { &["/", "cmd-alt-f"] } else { &["/", "cmd-e"] };
+const SOURCE: &[&str] = if cfg!(target_os = "macos") { &["cmd-alt-u"] } else { &["cmd-shift-o"] };
+
 pub const COMMANDS: &[Command] = &[
     c(Cmd::Compose, "New message", &["c", "cmd-n"], "write compose email"),
     c(Cmd::Reply, "Reply", &["r", "cmd-r"], "answer"),
@@ -70,18 +74,18 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::CopyPeople, "Copy all addresses", &[], "clipboard email everyone recipients cc"),
     c(Cmd::CopySubject, "Copy subject", &[], "clipboard title"),
     c(Cmd::Undo, "Undo", &["z", "cmd-z"], "revert back"),
-    c(Cmd::Search, "Search mail", &["/", "cmd-alt-f"], "find"),
+    c(Cmd::Search, "Search mail", SEARCH, "find"),
     c(Cmd::Unread, "Show only unread", &["shift-u"], "filter new unseen"),
     c(Cmd::WithFiles, "Show mail with attachments", &[], "filter files paperclip"),
     c(Cmd::Find, "Find in this conversation", &["cmd-f"], "words message page"),
     c(Cmd::FindNext, "Find next", &["cmd-g"], "again"),
     c(Cmd::FindPrevious, "Find previous", &["cmd-shift-g"], "again"),
-    c(Cmd::Look, "Quick Look at the attachment", &["cmd-y"], "preview file"),
+    c(Cmd::Look, if cfg!(target_os = "macos") { "Quick Look at the attachment" } else { "Open the attachment" }, &["cmd-y"], "preview file"),
     c(Cmd::SaveFiles, "Save all attachments…", &[], "download files"),
     c(Cmd::CopyText, "Copy message text", &[], "clipboard body"),
     c(Cmd::Print, "Print…", &["cmd-p"], "paper printer"),
     c(Cmd::SavePdf, "Save as PDF…", &[], "export print file"),
-    c(Cmd::Source, "Show original message", &["cmd-alt-u"], "source headers raw"),
+    c(Cmd::Source, "Show original message", SOURCE, "source headers raw"),
     c(Cmd::SaveMail, "Save original as .eml…", &[], "export source file"),
     c(Cmd::Palette, "Command palette", &["cmd-k", "cmd-shift-p"], "actions everything do anything"),
     c(Cmd::Refresh, "Sync now", &["shift-r", "cmd-shift-n"], "check for new mail refresh fetch reload update get"),
@@ -143,8 +147,10 @@ pub fn bind(cx: &mut App) {
     }
     for n in 1..=9u8 { let k: &'static str = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"][n as usize - 1]; keys.push(KeyBinding::new(k, Do(Cmd::Scope(n - 1)), Some("Ugot"))); }
     keys.push(KeyBinding::new("cmd-q", Quit, None));
-    keys.push(KeyBinding::new("cmd-h", Hide, None));
-    keys.push(KeyBinding::new("cmd-m", Minimize, None));
+    if cfg!(target_os = "macos") {
+        keys.push(KeyBinding::new("cmd-h", Hide, None));
+        keys.push(KeyBinding::new("cmd-m", Minimize, None));
+    }
     keys.push(KeyBinding::new("cmd-w", CloseWindow, None));
     cx.bind_keys(keys);
 }

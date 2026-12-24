@@ -33,7 +33,8 @@ pub enum Error {
     Db(#[from] rusqlite::Error),
     #[error("stored data is damaged: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("could not use the keychain: {0}")]
+    #[cfg_attr(target_vendor = "apple", error("could not use the keychain: {0}"))]
+    #[cfg_attr(not(target_vendor = "apple"), error("{0}"))]
     Secret(String),
     #[error("{0}")]
     Invalid(String),

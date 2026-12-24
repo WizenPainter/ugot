@@ -19,12 +19,18 @@ pub fn key_waited() -> std::time::Duration {
     std::time::Duration::from_secs_f64(if (0. ..10.).contains(&since) { since } else { 0. })
 }
 
+pub fn full_name() -> String { objc2_foundation::NSFullUserName().to_string() }
+pub fn home() -> PathBuf { PathBuf::from(std::env::var_os("HOME").unwrap_or_default()) }
+pub fn support() -> PathBuf { home().join("Library/Application Support") }
+pub fn downloads() -> PathBuf { home().join("Downloads") }
+
 fn file(p: &Path) -> Retained<NSURL> { NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())) }
 
-pub fn copy_file(p: &Path) {
+pub fn copy_file(p: &Path) -> Result<(), String> {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
     board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::<dyn NSPasteboardWriting>::from_retained(file(p))]));
+    Ok(())
 }
 
 /// The preview panel of macOS, in a process of its own: a file that breaks it does not take the mail with it.

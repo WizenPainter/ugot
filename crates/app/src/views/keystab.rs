@@ -199,7 +199,7 @@ impl Settings {
         }
         v_flex().gap_4()
             .child(v_flex().gap_2().child(sets).child(files).children(whole))
-            .child(v_flex().gap_1().child(find).child(muted("Click a key to change it, + to add one. Without ⌘ or ⌃ they work in the list and the open mail only.".into()).text_xs()))
+            .child(v_flex().gap_1().child(find).child(muted(if cfg!(target_os = "macos") { "Click a key to change it, + to add one. Without ⌘ or ⌃ they work in the list and the open mail only." } else { "Click a key to change it, + to add one. Without Ctrl they work in the list and the open mail only." }.into()).text_xs()))
             .child(list)
     }
 

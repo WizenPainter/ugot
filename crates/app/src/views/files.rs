@@ -6,7 +6,7 @@ use crate::app::Ugot;
 use crate::commands::Cmd;
 use crate::files::{self, Kind};
 use crate::theme::px;
-use crate::{format, mac};
+use crate::{format, system, words};
 use ugot_core::Attachment;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -73,12 +73,17 @@ impl Ugot {
         }
     }
     fn use_file(&mut self, want: Want, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = &window;
         match want {
             // The sandbox does not let another program read the file.
-            Want::Look if crate::STORE => if !mac::close_panel(true) { window.preview_file(&p, &crate::commands::Do(crate::commands::Cmd::Look)) },
+            #[cfg(target_os = "macos")]
+            Want::Look if crate::STORE => if !system::close_panel(true) { window.preview_file(&p, &crate::commands::Do(crate::commands::Cmd::Look)) },
+            #[cfg(target_os = "macos")]
             Want::Look => if let Err(e) = self.daily.look.toggle(&p) { self.say(e, None, true, cx) },
+            #[cfg(not(target_os = "macos"))]
+            Want::Look => cx.open_with_system(&p),
             Want::Open => cx.open_with_system(&p),
-            Want::Copy => { mac::copy_file(&p); self.say("File copied", None, false, cx) }
+            Want::Copy => match system::copy_file(&p) { Ok(()) => self.say("File copied", None, false, cx), Err(e) => self.say(e, None, true, cx) },
         }
     }
     fn fetch(&mut self, key: Key, wants: Vec<Want>, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,14 +192,14 @@ impl Ugot {
     }
 }
 fn many_of(this: &Ugot) -> bool { this.attached().len() > 1 }
-fn downloads() -> PathBuf { PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads") }
+fn downloads() -> PathBuf { system::downloads() }
 
 fn file_menu(key: Key, a: Attachment, many: bool, me: &Me) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let me = me.clone();
     move |menu, _, _| {
         let of = a.clone();
-        let menu = if files::risk(&a.filename).is_none() { menu.item(item(&me, "Quick Look", Some(Cmd::Look), move |this, window, cx| this.look(Some(key), window, cx))) } else { menu };
-        let menu = menu.item(item(&me, "Open", None, move |this, window, cx| this.open_file(key, &of, window, cx)))
+        let menu = if files::risk(&a.filename).is_none() && cfg!(target_os = "macos") { menu.item(item(&me, words::LOOK, Some(Cmd::Look), move |this, window, cx| this.look(Some(key), window, cx))) } else { menu };
+        let menu = menu.item(item(&me, "Open", (cfg!(not(target_os = "macos")) && files::risk(&a.filename).is_none()).then_some(Cmd::Look), move |this, window, cx| this.open_file(key, &of, window, cx)))
             .item(item(&me, "Save as…", None, move |this, window, cx| this.save_file(key, window, cx)))
             .item(item(&me, "Copy", None, move |this, window, cx| if !this.closed_in_spam(cx) { this.with(key, Want::Copy, window, cx) }));
         if many { menu.separator().item(item(&me, "Save all…", None, |this, window, cx| this.save_all(window, cx))) } else { menu }

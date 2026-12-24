@@ -1,0 +1,25 @@
+# Puts the files built on GitHub in a package that pacman knows and can remove. Keep the tarball beside this file, then:
+#   makepkg -si
+pkgname=ugot-bin
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="Fast mail app for the keyboard"
+arch=(x86_64)
+url="https://ugotmai.co"
+license=(AGPL-3.0-only)
+depends=(webkit2gtk-4.1 gtk3 libxkbcommon libxkbcommon-x11 wayland fontconfig xdg-utils vulkan-icd-loader)
+optdepends=('gnome-keyring: keeps your passwords, if no other keyring does'
+            'wl-clipboard: copy attachments as files'
+            'xdg-desktop-portal-gtk: dialogs to open and save files')
+provides=(ugot)
+conflicts=(ugot)
+options=(!strip !debug)
+source=("ugot-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+package() {
+  cd "ugot-$pkgver-linux-x86_64"
+  install -Dm755 bin/ugot "$pkgdir/usr/bin/ugot"
+  install -Dm755 lib/ugot/ugot-page "$pkgdir/usr/lib/ugot/ugot-page"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/ugot-bin/LICENSE"
+  cp -r share/applications share/icons "$pkgdir/usr/share/"
+}

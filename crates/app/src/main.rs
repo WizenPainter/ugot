@@ -1,7 +1,12 @@
+// No console window behind the app. Where another program started it, such as an AI app, its input and output still work.
+#![cfg_attr(all(windows, not(any(test, feature = "driver"))), windows_subsystem = "windows")]
+
 extern crate gpui_kit as gpui;
 
 mod ai_apps;
 mod app;
+#[cfg(not(target_os = "macos"))]
+mod background;
 #[cfg(feature = "bench")]
 mod bench;
 mod commands;
@@ -13,24 +18,29 @@ mod fuzzy;
 mod html;
 mod keys;
 mod marks;
-mod mac;
 mod notify;
 mod print;
-#[cfg(feature = "driver")]
+#[cfg(all(feature = "driver", target_os = "macos"))]
 mod real;
 mod scripts;
 mod selection;
 mod snippets;
 mod services;
 mod status;
+#[cfg_attr(target_os = "macos", path = "system/mac.rs")]
+#[cfg_attr(windows, path = "system/windows.rs")]
+#[cfg_attr(not(any(target_os = "macos", windows)), path = "system/linux.rs")]
+mod system;
 mod theme;
 mod timings;
 mod updates;
 mod views;
+#[cfg_attr(not(target_os = "macos"), path = "web/drawn.rs")]
 mod web;
 mod when;
 mod who;
 mod window;
+mod words;
 mod zones;
 
 use ugot_core::{secrets, KeychainSecrets, MemorySecrets, SecretStore, Store};
@@ -51,29 +61,40 @@ impl AssetSource for Assets {
 /// The version for the Mac App Store, which runs in Apple's sandbox.
 pub const STORE: bool = cfg!(feature = "store");
 
-fn support() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support") }
-
 /// The folder and the Keychain service. The app was called Courier once: a mailbox from then stays
 /// where it is, because its files may be open and its key is kept under the same name.
 /// The version from the App Store keeps its mail in its sandbox, but the Keychain is the same one. Under a name of its
 /// own it can never replace the keys and passwords of a Ugot from the website.
-fn name() -> &'static str { if STORE && cfg!(feature = "driver") { "Ugot Trial" } else if STORE { "Ugot App Store" } else { name_in(&support()) } }
+fn name() -> &'static str { if STORE && cfg!(feature = "driver") { "Ugot Trial" } else if STORE { "Ugot App Store" } else { name_in(&system::support()) } }
 fn name_in(support: &std::path::Path) -> &'static str {
     let has = |n: &str| support.join(n).join("mail.db").exists();
     if has("Courier") && !has("Ugot") { "Courier" } else { "Ugot" }
 }
 
 fn data_dir() -> std::path::PathBuf {
-    support().join(name())
+    system::support().join(name())
+}
+/// Only this user may look inside. The Mac's folders are that way already.
+#[cfg(target_os = "linux")]
+fn private(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 fn open_store(secrets: &dyn SecretStore) -> ugot_core::Result<Store> {
     let path = data_dir().join("mail.db");
+    #[cfg(target_os = "linux")]
+    private(&data_dir()).map_err(|e| ugot_core::Error::Invalid(format!("{}: {e}", data_dir().display())))?;
     let key = secrets::database_key(secrets, path.exists())?;
     Store::open(&path, &key)
 }
 
-fn fail(what: &str, e: impl std::fmt::Display) -> ! { eprintln!("{what}: {e}"); std::process::exit(1) }
+fn fail(what: &str, e: impl std::fmt::Display) -> ! {
+    #[cfg(not(target_os = "macos"))]
+    if what.starts_with("Ugot ") && std::env::args().nth(1).is_none_or(|a| a != "mcp") { background::explain(format!("{what}. {e}")) }
+    eprintln!("{what}: {e}"); std::process::exit(1)
+}
 
 fn main() {
     #[cfg(feature = "bench")]
@@ -85,6 +106,14 @@ fn main() {
     let test = cfg!(feature = "driver") && arg == "--test-server";
     // Another build may know this option. Without it the real mail would be opened.
     if arg.starts_with("--") && !demo && !test { fail(&arg, "this build of Ugot has no such option") }
+    let (outside, from) = futures::channel::mpsc::unbounded();
+    #[cfg(not(target_os = "macos"))]
+    if !demo && !test && arg != "mcp" {
+        // A mail address that another app wants to write to comes as the first word.
+        let outside = outside.clone();
+        if !system::only_one(&arg, { let outside = outside.clone(); move |word| { let _ = outside.unbounded_send(views::daily::Outside::Url(word)); } }) { return }
+        if !arg.is_empty() { let _ = outside.unbounded_send(views::daily::Outside::Url(arg.clone())); }
+    }
     // For tests that quit and come back.
     let kept = std::env::var_os("UGOT_TEST_DB").filter(|_| test).map(std::path::PathBuf::from);
     let secrets: Arc<dyn SecretStore> = if demo || test { Arc::new(MemorySecrets::default()) } else { Arc::new(KeychainSecrets::new(name())) };
@@ -94,16 +123,22 @@ fn main() {
     let (services, problem) = services::Services::start(store.clone(), secrets, demo);
     #[cfg(feature = "driver")]
     if test && std::env::args().len() > 2 { add_test_account(&services) }
-    let (outside, from) = futures::channel::mpsc::unbounded();
     let app = gpui_kit::application().with_assets(Assets);
+    #[cfg(not(target_os = "macos"))]
+    let app = app.with_quit_mode(QuitMode::Explicit);
     // Kept until there is a window, because macOS starts the app with them.
     app.on_open_urls({ let outside = outside.clone(); move |urls| for u in urls { let _ = outside.unbounded_send(views::daily::Outside::Url(u)); } });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        #[cfg(feature = "driver")]
+        #[cfg(all(feature = "driver", target_os = "macos"))]
         real::start();
         cx.on_system_notification_response(move |r, _| { let _ = outside.unbounded_send(views::daily::Outside::Notice(r.tag.to_string(), r.action_id.map(|a| a.to_string()))); });
+        #[cfg(target_os = "macos")]
         cx.set_app_identity("co.ugotmai.app", "Ugot");
+        #[cfg(not(target_os = "macos"))]
+        cx.set_app_identity(system::APP, "Ugot");
+        #[cfg(not(target_os = "macos"))]
+        web::bind(cx);
         theme::start(store.clone(), cx);
         scripts::start(if demo || test { None } else { Some(data_dir()) }, cx);
         let theirs = cx.key_bindings().borrow().bindings().len();
@@ -112,21 +147,30 @@ fn main() {
         cx.on_action(|_: &commands::Quit, cx| cx.quit());
         cx.on_action(|_: &commands::Hide, cx| cx.hide());
         // Closing the only window would end the app, and with it new mail.
+        #[cfg(target_os = "macos")]
         cx.on_action(|_: &commands::CloseWindow, cx| cx.hide());
+        #[cfg(not(target_os = "macos"))]
+        cx.on_action(|_: &commands::CloseWindow, cx| in_window(cx, |w| w.remove_window()));
         cx.on_action(|_: &commands::Minimize, cx| in_window(cx, |w| w.minimize_window()));
         cx.on_action(|_: &commands::Zoom, cx| in_window(cx, |w| w.zoom_window()));
         cx.on_action(|_: &commands::FullScreen, cx| in_window(cx, |w| w.toggle_fullscreen()));
         let remember = (!demo && !test || kept.is_some()).then(|| store.clone());
+        let problem = std::cell::RefCell::new(problem);
+        let open = move |services: services::Services, from, cx: &mut App| {
+        let (remember, problem) = (remember.clone(), problem.take());
         let (bounds, display_id) = window::restore(remember.as_ref(), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             window_min_size: Some(window::MIN),
-            titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), appears_transparent: true, traffic_light_position: Some(point(px(14.), px(15.))) }),
+            titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), appears_transparent: cfg!(target_os = "macos"), traffic_light_position: Some(point(px(14.), px(15.))) }),
             window_background: WindowBackgroundAppearance::Opaque,
+            // The name of the .desktop file, by which a Linux desktop finds the icon.
+            app_id: cfg!(target_os = "linux").then(|| "ugot".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let shown = std::rc::Rc::new(std::cell::RefCell::new(None));
+        gpui_kit::open_window(options, cx, { let shown = shown.clone(); move |window, cx| {
             let view = cx.new(|cx| app::Ugot::new(services, window, cx));
             view.read(cx).focus.clone().focus(window, cx);
             if remember.is_some() { view.update(cx, |v, cx| v.tell_palette(cx)) }
@@ -137,9 +181,18 @@ fn main() {
             #[cfg(feature = "bench")]
             if bench { bench::start(view.clone(), began, window, cx) }
             if let Some(p) = problem { view.update(cx, |v, cx| v.say(p, None, true, cx)) }
+            *shown.borrow_mut() = Some(view.clone());
             view
-        }).detach();
-        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        }}).detach();
+        shown.take()
+        };
+        #[cfg(target_os = "macos")]
+        {
+            open(services, from, cx);
+            cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        }
+        #[cfg(not(target_os = "macos"))]
+        background::start(services, from, open, cx);
         cx.activate(true);
     });
 }
@@ -182,7 +235,7 @@ fn menus(cx: &mut App) {
     use commands::{Cmd, Do};
     let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| c.label), Do(cmd));
     cx.set_menus([
-        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), MenuItem::action("Hide Ugot", commands::Hide), MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
+        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action("Hide Ugot", commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
         Menu::new("File").items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action("Close Window", commands::CloseWindow)]),
         Menu::new("Edit").items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action("Cut", input::Cut, OsAction::Cut), MenuItem::os_action("Copy", input::Copy, OsAction::Copy), MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),

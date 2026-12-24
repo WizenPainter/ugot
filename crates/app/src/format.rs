@@ -88,12 +88,16 @@ pub fn complete(s: &str) -> (Vec<ugot_core::Address>, &str) {
 
 /// A name from a message, made safe to suggest in a save dialog.
 pub fn safe_filename(s: &str) -> String {
-    let clean: String = s.chars().map(|c| if c.is_control() || matches!(c, '/' | ':' | '\\' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}') { '_' } else { c }).collect();
+    let clean: String = s.chars().map(|c| if c.is_control() || matches!(c, '/' | ':' | '\\' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}') || cfg!(windows) && matches!(c, '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
     let clean = clean.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
     if clean.is_empty() { return "attachment".into() }
+    // Devices have these names on Windows, with any extension.
+    let device = clean.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let device = cfg!(windows) && (["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")));
+    let clean = &if device { format!("_{clean}") } else { clean.to_string() };
     // macOS takes 255 bytes. The end stays, because it tells what the file is.
     if clean.len() <= 200 { return clean.into() }
-    let (stem, ext) = clean.rsplit_once('.').filter(|(_, e)| e.len() <= 20).unwrap_or((clean, ""));
+    let (stem, ext) = clean.rsplit_once('.').filter(|(_, e)| e.len() <= 20).unwrap_or((clean.as_str(), ""));
     let mut cut = 170;
     while !stem.is_char_boundary(cut.min(stem.len())) { cut -= 1 }
     format!("{}{}{ext}", &stem[..cut.min(stem.len())], if ext.is_empty() { "" } else { "." })

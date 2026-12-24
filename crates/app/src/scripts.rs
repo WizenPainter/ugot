@@ -8,6 +8,7 @@ use ugot_core::{Account, Address, Store, Thread};
 use gpui_kit::{App, Global};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,7 +25,7 @@ pub struct Script { pub name: String, pub path: PathBuf }
 struct Folder(PathBuf);
 impl Global for Folder {}
 
-/// `None` for the demo and tests: a folder of their own that macOS clears away.
+/// `None` for the demo and tests: a folder of their own among the temporary files.
 pub fn start(data: Option<PathBuf>, cx: &mut App) { cx.set_global(Folder(data.unwrap_or_else(temporary).join("actions"))) }
 fn temporary() -> PathBuf { std::env::temp_dir().join(format!("ugot-demo-{}", std::process::id())) }
 pub fn folder(cx: &App) -> PathBuf { cx.try_global::<Folder>().map_or_else(|| temporary().join("actions"), |f| f.0.clone()) }
@@ -34,12 +35,18 @@ pub fn enabled(store: &Store) -> bool { !crate::STORE && store.setting::<bool>(E
 /// The scripts to offer: none while the switch in Settings is off.
 pub fn offered(store: &Store, cx: &App) -> Vec<Script> { if enabled(store) { find(&folder(cx)) } else { vec![] } }
 
+#[cfg(unix)]
+fn runs(_: &str, m: &std::fs::Metadata) -> bool { m.permissions().mode() & 0o111 != 0 }
+/// Windows goes by the name.
+#[cfg(windows)]
+fn runs(file: &str, _: &std::fs::Metadata) -> bool { ["exe", "bat", "cmd", "ps1"].contains(&crate::files::extension(file).as_str()) }
+
 /// Executable files in the folder, by name. The folder is small, so this is read each time.
 pub fn find(dir: &Path) -> Vec<Script> {
     let mut out: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
         let (path, file) = (e.path(), e.file_name().to_string_lossy().into_owned());
         let m = std::fs::metadata(&path).ok()?;
-        if file.starts_with('.') || file.eq_ignore_ascii_case("readme.md") || !m.is_file() || m.permissions().mode() & 0o111 == 0 { return None }
+        if file.starts_with('.') || file.eq_ignore_ascii_case("readme.md") || !m.is_file() || !runs(&file, &m) { return None }
         Some(Script { name: name(&path).unwrap_or_else(|| file.rsplit_once('.').map_or(file.as_str(), |x| x.0).to_string()), path })
     }).collect();
     out.sort_by_key(|s| s.name.to_lowercase());
@@ -57,14 +64,28 @@ fn name(path: &Path) -> Option<String> {
     })
 }
 
+#[cfg(target_os = "macos")]
+const README: &str = include_str!("scripts/README.md");
+#[cfg(target_os = "macos")]
+const EXAMPLES: [(&str, &str); 2] = [("Copy as quote.sh", include_str!("scripts/copy-as-quote.sh")), ("Save text to Downloads.sh", include_str!("scripts/save-text.sh"))];
+#[cfg(windows)]
+const README: &str = include_str!("scripts/README.windows.md");
+#[cfg(windows)]
+const EXAMPLES: [(&str, &str); 2] = [("Copy as quote.ps1", include_str!("scripts/copy-as-quote.ps1")), ("Save text to Downloads.ps1", include_str!("scripts/save-text.ps1"))];
+#[cfg(not(any(target_os = "macos", windows)))]
+const README: &str = include_str!("scripts/README.linux.md");
+#[cfg(not(any(target_os = "macos", windows)))]
+const EXAMPLES: [(&str, &str); 2] = [("Copy as quote.py", include_str!("scripts/copy-as-quote.py")), ("Save text to Downloads.py", include_str!("scripts/save-text.py"))];
+
 /// Makes the folder. A new one gets an explanation and two harmless examples.
 pub fn ensure(dir: &Path) -> std::io::Result<()> {
     if dir.exists() { return Ok(()) }
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("README.md"), include_str!("scripts/README.md"))?;
-    for (file, body) in [("Copy as quote.sh", include_str!("scripts/copy-as-quote.sh")), ("Save text to Downloads.sh", include_str!("scripts/save-text.sh"))] {
+    std::fs::write(dir.join("README.md"), README)?;
+    for (file, body) in EXAMPLES {
         let p = dir.join(file);
         std::fs::write(&p, body)?;
+        #[cfg(unix)]
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
@@ -90,20 +111,44 @@ pub fn input(threads: &[Thread], accounts: &[Account]) -> Value {
     }).collect::<Vec<_>>() })
 }
 
+/// No black window for a moment.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
 /// Runs a script and returns the first line it printed. Blocks: call it in the background.
 pub fn run(script: &Script, input: &Value) -> Result<String, String> { run_for(script, input, TIMEOUT) }
 
 fn run_for(script: &Script, input: &Value, timeout: Duration) -> Result<String, String> {
     let count = input["conversations"].as_array().map_or(0, |c| c.len());
     let env = |k: &str| std::env::var_os(k).unwrap_or_default();
-    let mut child = Command::new(&script.path).current_dir(script.path.parent().unwrap_or(Path::new("/")))
-        // Only what a script needs to find programs and the user's files.
-        .env_clear().env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("HOME", env("HOME")).env("USER", env("USER")).env("TMPDIR", std::env::temp_dir()).env("LANG", "en_US.UTF-8")
+    let mut command = Command::new(&script.path);
+    #[cfg(windows)]
+    if crate::files::extension(&script.path.to_string_lossy()) == "ps1" {
+        command = Command::new("powershell.exe");
+        // Windows runs no scripts unless told to. This one was put in the folder by the user.
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script.path);
+    }
+    // Only what a script needs to find programs and the user's files.
+    command.env_clear();
+    #[cfg(target_os = "macos")]
+    command.env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin").env("HOME", env("HOME")).env("USER", env("USER")).env("TMPDIR", std::env::temp_dir()).env("LANG", "en_US.UTF-8");
+    #[cfg(windows)]
+    for k in ["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "ComSpec", "USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramData", "TEMP", "TMP"] { command.env(k, env(k)); }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        command.env("PATH", format!("{}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", env("HOME").to_string_lossy())).env("TMPDIR", std::env::temp_dir());
+        // The last ones are for the clipboard and for programs with a window.
+        for k in ["HOME", "USER", "LANG", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"] { if let Some(v) = std::env::var_os(k) { command.env(k, v); } }
+    }
+    // Its own group, so that what it started is stopped with it.
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
+    let mut child = command.current_dir(script.path.parent().unwrap_or(Path::new("/")))
         .env("UGOT_COUNT", count.to_string()).env("UGOT_VERSION", env!("CARGO_PKG_VERSION"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        // Its own group, so that what it started is stopped with it.
-        .process_group(0).spawn().map_err(|e| format!("{} could not start: {e}", script.name))?;
+        .spawn().map_err(|e| format!("{} could not start: {e}", script.name))?;
     let (mut stdin, body) = (child.stdin.take(), input.to_string());
     // A script may ignore its input; then this write fails, which is fine.
     std::thread::spawn(move || if let Some(s) = &mut stdin { let _ = s.write_all(body.as_bytes()); });
@@ -114,7 +159,11 @@ fn run_for(script: &Script, input: &Value, timeout: Duration) -> Result<String, 
             Ok(Some(s)) => break s,
             Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
             other => {
+                // Its children too.
+                #[cfg(windows)]
+                { let _ = std::os::windows::process::CommandExt::creation_flags(Command::new("taskkill.exe").args(["/T", "/F", "/PID", &child.id().to_string()]), NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); let _ = child.kill(); }
                 // SAFETY: a plain system call; the group is the one made above and its leader is not yet reaped.
+                #[cfg(unix)]
                 unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
                 let _ = child.wait();
                 return Err(match other { Err(e) => format!("{}: {e}", script.name), _ => format!("{} was stopped after {} seconds", script.name, timeout.as_secs()) });
@@ -150,7 +199,7 @@ fn first_line(out: &[u8]) -> Option<String> {
     Some(if l.chars().count() > 200 { l.chars().take(200).chain(['…']).collect() } else { l })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -178,7 +227,7 @@ mod tests {
         ensure(&d.0).unwrap();
         let found = find(&d.0);
         assert_eq!(found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Copy as quote", "Save text to Downloads"]);
-        for s in &found { assert!(Command::new("/bin/bash").arg("-n").arg(&s.path).status().unwrap().success(), "{}", s.name) }
+        for s in &found { assert!(if cfg!(target_os = "macos") { Command::new("/bin/bash").arg("-n").arg(&s.path).status() } else { Command::new("python3").args(["-c", "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec')"]).arg(&s.path).status() }.unwrap().success(), "{}", s.name) }
         // Deleted examples stay deleted.
         std::fs::remove_file(&found[0].path).unwrap();
         ensure(&d.0).unwrap();
@@ -198,14 +247,14 @@ mod tests {
         let d = dir("hostile");
         let evil = "\"; touch pwned; $(touch pwned) `touch pwned` '\n\u{0}--rm -rf";
         // Written the way the README explains it.
-        let s = script(&d, "mail=$(cat)\nget() { /usr/bin/plutil -extract \"$1\" raw -o - - <<<\"$mail\"; }\nsubject=$(get conversations.0.subject)\nprintf 'got %s' \"$subject\"");
+        let s = script(&d, if cfg!(target_os = "linux") { "subject=$(python3 -c 'import json,sys; print(json.load(sys.stdin)[\"conversations\"][0][\"subject\"])')\nprintf 'got %s' \"$subject\"" } else { "mail=$(cat)\nget() { /usr/bin/plutil -extract \"$1\" raw -o - - <<<\"$mail\"; }\nsubject=$(get conversations.0.subject)\nprintf 'got %s' \"$subject\"" });
         let out = run(&s, &mail(&evil.replace('\u{0}', ""))).unwrap();
         assert_eq!(out, "got \"; touch pwned; $(touch pwned) `touch pwned` '");
         assert!(!d.0.join("pwned").exists());
         // Nothing from the mail, and nothing of ours, is in the environment or the command line.
         let s = script(&d, "env | cut -d= -f1 | sort | tr '\\n' ' '; echo \"args $#\"");
         let names = run(&s, &mail(evil)).unwrap();
-        for w in names.split(' ').filter(|w| !w.is_empty()) { assert!(["PATH", "HOME", "USER", "TMPDIR", "LANG", "PWD", "OLDPWD", "SHLVL", "_", "UGOT_COUNT", "UGOT_VERSION", "args", "0", "__CF_USER_TEXT_ENCODING"].contains(&w), "{w}") }
+        for w in names.split(' ').filter(|w| !w.is_empty()) { assert!(["PATH", "HOME", "USER", "TMPDIR", "LANG", "PWD", "OLDPWD", "SHLVL", "_", "UGOT_COUNT", "UGOT_VERSION", "args", "0", "__CF_USER_TEXT_ENCODING", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"].contains(&w), "{w}") }
         assert!(names.ends_with("args 0"));
     }
     #[test]
@@ -232,5 +281,28 @@ mod tests {
         assert_eq!(run(&script(&d, "echo; echo 'no such note' >&2; exit 3"), &v).unwrap_err(), "Test: no such note");
         assert_eq!(run(&script(&d, "printf '\\033[31mred'"), &v).unwrap(), "[31mred");
         assert!(run(&Script { name: "Gone".into(), path: d.0.join("gone") }, &v).unwrap_err().starts_with("Gone could not start"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_new_folder_has_working_examples() {
+        let d = std::env::temp_dir().join(format!("ugot-test-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        ensure(&d).unwrap();
+        assert_eq!(find(&d).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Copy as quote", "Save text to Downloads"]);
+        let script = |name: &str, body: &str| { let path = d.join(name); std::fs::write(&path, body).unwrap(); Script { name: "Test".into(), path } };
+        let evil = "\"; New-Item pwned; $(New-Item pwned) é";
+        let v = json!({ "conversations": [{ "subject": evil }] });
+        let s = script("a.ps1", "[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\r\n$mail = [Console]::In.ReadToEnd() | ConvertFrom-Json\r\nWrite-Output \"got $($mail.conversations[0].subject)\"");
+        assert_eq!(run(&s, &v).unwrap(), format!("got {evil}"));
+        assert!(!d.join("pwned").exists());
+        assert_eq!(run(&script("b.cmd", "@echo no such note 1>&2\r\n@exit /b 3"), &v).unwrap_err(), "Test: no such note");
+        let t = Instant::now();
+        assert_eq!(run_for(&script("c.cmd", "@ping -n 30 127.0.0.1 >nul"), &v, Duration::from_secs(1)).unwrap_err(), "Test was stopped after 1 seconds");
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

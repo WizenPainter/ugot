@@ -18,5 +18,13 @@ getrandom = "0.3"
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service: GNOME Keyring, KWallet or KeePassXC. The same crate and features as in the window library.
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
+futures-lite = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
 [dev-dependencies]
 tempfile = "3"

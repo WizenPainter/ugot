@@ -68,7 +68,7 @@ fn step(store: &Store, a: Ask, pick: Pick) -> Step {
     })), ..Default::default() }
 }
 
-const HONEST: &str = "This Mac sends it, so it must be awake with Ugot open. If it is up to 3 hours late, it goes out as soon as Ugot runs again; later than that you are asked first.";
+const HONEST: &str = if cfg!(target_os = "macos") { "This Mac sends it, so it must be awake with Ugot open. If it is up to 3 hours late, it goes out as soon as Ugot runs again; later than that you are asked first." } else { "This computer sends it, so it must be awake with Ugot open. If it is up to 3 hours late, it goes out as soon as Ugot runs again; later than that you are asked first." };
 const SENDING: &[(&str, &str)] = &[("Tomorrow morning", "tomorrow morning"), ("Tomorrow morning, their time", "tomorrow morning their time"), ("In an hour", "in an hour"), ("Tomorrow afternoon", "tomorrow afternoon"), ("Monday morning", "next monday")];
 const REMINDING: &[(&str, &str)] = &[("In 3 days", "in 3 days"), ("Tomorrow", "tomorrow"), ("In a week", "in a week"), ("In 2 weeks", "in 2 weeks"), ("In a month", "in a month")];
 const REMINDER: &str = "It comes back to the top of the inbox if nobody but you has written by then. Out-of-office notes do not count as a reply. Nothing is sent by itself.";
@@ -230,7 +230,7 @@ fn reads_like_an_introduction(subject: &str, text: &str) -> bool {
     [" intro ", " intro:", " introduction", " introducing ", " introduce ", " meet ", " connect you", " connecting you", " connect the two", " put you in touch", " putting you in touch", " <> ", " te presento ", " les presento ", " os presento ", " presentaros", " presentarte ", " ponerlos en contacto", " poneros en contacto"].iter().any(|w| t.contains(w))
 }
 
-fn notice(r: &Reminder, store: &Store, prefs: &crate::notify::Prefs, minute: u32) -> Option<SystemNotification> {
+pub(crate) fn notice(r: &Reminder, store: &Store, prefs: &crate::notify::Prefs, minute: u32) -> Option<SystemNotification> {
     // The same rules as for new mail; it is in the inbox in any case.
     let e = Event::NewMail { account_id: r.account_id, thread_id: r.thread_id.unwrap_or(0), from: String::new(), subject: r.subject.clone(), snippet: String::new() };
     let n = prefs.notice(&e, minute)?;

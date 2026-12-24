@@ -22,7 +22,7 @@ impl Ugot {
         let answer = |id: &'static str, label: &'static str, icon: IconName, cmd: Cmd, cx: &mut Context<Self>| Button::new(id).small().icon(icon).label(label)
             .tooltip(key_label(cmd)).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
         v_flex().size_full().key_context("Mail")
-            .child(h_flex().h(px(52.)).flex_none().px_4().gap_1().window_control_area(WindowControlArea::Drag)
+            .child(h_flex().h(px(52.)).flex_none().px_4().gap_1().map(crate::window::strip)
                 .child(tool("archive", IconName::Archive, "Archive", Cmd::Archive, cx))
                 .child(tool("trash", IconName::Trash, "Delete", Cmd::Trash, cx))
                 .child(tool("spam", IconName::ShieldAlert, if self.in_spam() { "Not spam" } else { "Report spam" }, Cmd::Spam, cx))

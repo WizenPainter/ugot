@@ -14,6 +14,8 @@ use crate::theme::px;
 use gpui_kit::*;
 
 actions!(connect, [Back]);
+const PASSWORDS: &str = if cfg!(target_os = "macos") { "Passwords stay in your Mac’s Keychain and go only to your mail server." } else if cfg!(windows) { "Passwords stay in Windows Credential Manager and go only to your mail server." } else { "Passwords stay in your keyring and go only to your mail server." };
+
 pub fn bind(cx: &mut App) { cx.bind_keys([KeyBinding::new("escape", Back, Some("Connect"))]) }
 
 pub enum ConnectEvent { Close, RestartEngine }
@@ -216,7 +218,7 @@ impl Connect {
             subs.push(cx.subscribe(port, move |this, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { this.port_changed(side, cx) }));
         }
         let me = services.store.accounts().ok().and_then(|a| a.first().map(|a| a.name.clone())).filter(|n| !n.is_empty())
-            .unwrap_or_else(|| objc2_foundation::NSFullUserName().to_string());
+            .unwrap_or_else(|| crate::system::full_name());
         f.name.update(cx, |s, cx| s.set_value(me, window, cx));
         let mut this = Self { services, purpose: purpose.clone(), page: Page::Address, f, protocol: Protocol::Imap, security: [Security::Tls, Security::Tls], trusted: [None, None], own_login: false,
             manual: false, found: None, check: None, busy: false, added: vec![], placing: None, resume: None, note: None, work: None, focus: cx.focus_handle(), refocus: true, scroll: ScrollHandle::new(), _subs: subs };
@@ -548,7 +550,7 @@ impl Connect {
                 .child(Button::new("continue").primary().w_full().label("Continue").on_click(cx.listener(|this, _, window, cx| this.look_up(window, cx)))))
             .child(h_flex().gap_3().child(div().flex_1().h(px(1.)).bg(c.border)).child(div().text_xs().text_color(c.muted_foreground).child("or choose")).child(div().flex_1().h(px(1.)).bg(c.border)))
             .child(h_flex().flex_wrap().gap(px(10.)).children(["Google", "Outlook", "iCloud", "Yahoo", "Fastmail", "Other"].map(|n| tile(n, cx))))
-            .child(div().text_xs().text_color(c.muted_foreground).child("Passwords stay in your Mac’s Keychain and go only to your mail server."))
+            .child(div().text_xs().text_color(c.muted_foreground).child(PASSWORDS))
     }
 
     fn google_page(&mut self, cx: &mut Context<Self>) -> Div {
@@ -620,7 +622,7 @@ impl Connect {
         let c = cx.theme().colors;
         let line = |what: &'static str, side: Side, host: &Entity<InputState>| h_flex().gap_3().child(div().w(px(70.)).flex_none().text_color(c.muted_foreground).child(what))
             .child(div().flex_1().min_w_0().truncate().child(self.text(host, cx)))
-            .child(div().text_xs().text_color(c.muted_foreground).child(if self.security[side as usize] == Security::None { "On this Mac" } else { "Encrypted" }));
+            .child(div().text_xs().text_color(c.muted_foreground).child(if self.security[side as usize] == Security::None { concat!("On ", crate::words::here!()) } else { "Encrypted" }));
         let source = self.found.as_ref().and_then(|d| d.options.iter().find(|o| o.settings.protocol == self.protocol)).map(|f| match f.source {
             Source::Known => "Known settings", Source::Published => "Published by the domain", Source::Dns => "From the domain’s DNS", Source::Directory => "From Thunderbird’s directory", Source::Probed => "These servers answered",
         });
@@ -636,7 +638,7 @@ impl Connect {
             .when(self.protocol == Protocol::Pop, |d| d.child(self.pop_note(cx)))
     }
     fn pop_note(&self, cx: &App) -> Div {
-        div().text_xs().text_color(cx.theme().muted_foreground).child("POP only downloads. Mail stays on the server, and what you read, archive or delete here changes only on this Mac. Choose IMAP if your host has it.")
+        div().text_xs().text_color(cx.theme().muted_foreground).child(concat!("POP only downloads. Mail stays on the server, and what you read, archive or delete here changes only on ", crate::words::here!(), ". Choose IMAP if your host has it."))
     }
 
     fn servers(&mut self, cx: &mut Context<Self>) -> Div {
@@ -693,12 +695,12 @@ impl Connect {
         let c = cx.theme().colors;
         let local = is_local(&x.host);
         let why = match x.problem {
-            P::SelfSigned | P::UnknownIssuer if local => "No authority vouches for this certificate. That is normal for a server on your own Mac, such as Proton Mail Bridge.",
+            P::SelfSigned | P::UnknownIssuer if local => if cfg!(target_os = "macos") { "No authority vouches for this certificate. That is normal for a server on your own Mac, such as Proton Mail Bridge." } else { "No authority vouches for this certificate. That is normal for a server on your own computer, such as Proton Mail Bridge." },
             P::SelfSigned | P::UnknownIssuer => "No authority vouches for this certificate. That is common with your own server, but someone could also be intercepting the connection.",
             P::OtherName => "The certificate belongs to another server name. If that is the company that hosts your mail, use its name. If you do not know it, stop here.",
             P::Changed => "This is not the certificate you trusted before. Expected if it was renewed; otherwise someone may be intercepting the connection.",
             P::Expired => "The certificate has expired. Whoever runs the server has to renew it.",
-            P::NotYetValid => "The certificate is not valid yet. Check the date on your Mac.",
+            P::NotYetValid => if cfg!(target_os = "macos") { "The certificate is not valid yet. Check the date on your Mac." } else { "The certificate is not valid yet. Check the date on your computer." },
         };
         let fact = |k: &'static str, v: String| h_flex().gap_3().items_start().text_xs().child(div().w(px(80.)).flex_none().text_color(c.muted_foreground).child(k)).child(div().flex_1().min_w_0().child(v));
         let print = x.sha256.to_uppercase().as_bytes().chunks(4).map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join(" ");
@@ -756,7 +758,7 @@ impl Render for Connect {
         let c = cx.theme().colors;
         let nowhere = matches!(self.page, Page::Address | Page::Done) && self.services.store.accounts().unwrap_or_default().is_empty();
         v_flex().size_full().bg(c.background).key_context("Connect").track_focus(&self.focus).on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
-            .child(h_flex().h(px(52.)).flex_none().pl(px(84.)).window_control_area(WindowControlArea::Drag)
+            .child(h_flex().h(px(52.)).flex_none().pl(px(if cfg!(target_os = "macos") { 84. } else { 16. })).map(crate::window::strip)
                 .when(!nowhere, |d| d.child(Button::new("back").ghost().small().icon(IconName::ArrowLeft).tooltip("Back  ESC").accessibility_label("Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))))))
             .child(div().id("connect-body").track_scroll(&self.scroll).flex_1().min_h_0().overflow_y_scroll().child(v_flex().w_full().items_center().pt(px(56.)).pb(px(48.))
                 .child(v_flex().w(px(456.)).gap_4().child(body)

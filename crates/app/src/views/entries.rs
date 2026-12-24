@@ -213,7 +213,7 @@ fn themes(cx: &App) -> Step {
         if look.mode != Some(side) { return None }
         Some(Entry { preview: Some(look), ..Entry::new(if side { "Dark" } else { "Light" }, name, move |this, _, cx| {
             theme::change(cx, |l| l.choose(name));
-            if theme::dark_now(cx) != side { this.say(format!("{name} is used when macOS is {}", if side { "dark" } else { "light" }), None, false, cx) }
+            if theme::dark_now(cx) != side { this.say(format!("{name} is used when {} is {}", crate::words::system!(), if side { "dark" } else { "light" }), None, false, cx) }
         }).hint(if name == used { "now" } else { "" }).words(if side { "dark" } else { "light" }) })
     }).collect();
     Step { title: "Theme".into(), placeholder: "Move through them to try them on…".into(), at: entries.iter().position(|e| e.label == used).unwrap_or(0), entries, ..Default::default() }

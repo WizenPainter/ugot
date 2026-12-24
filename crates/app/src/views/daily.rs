@@ -6,7 +6,7 @@ use crate::commands::{key_label, Cmd};
 use crate::files::Shelf;
 use crate::notify::Prefs;
 use crate::theme::px;
-use crate::{format, mac};
+use crate::{format, system};
 use chrono::Timelike;
 use ugot_core::actions::Action as Act;
 use ugot_core::*;
@@ -39,7 +39,7 @@ enum Left { Mail(View), Folder(i64), Drafts }
 #[derive(Serialize, Deserialize)]
 enum Whose { All, Group(i64), Account(i64) }
 
-/// From macOS, not from this window.
+/// From the system, not from this window.
 pub enum Outside { Url(String), /// A notification was clicked, or one of its buttons.
     Notice(String, Option<String>) }
 
@@ -49,6 +49,8 @@ pub struct Daily {
     pub ways: Ways,
     pub prefs: Prefs,
     badge: Option<usize>,
+    #[cfg(not(target_os = "macos"))]
+    titled: Option<usize>,
     /// Nothing is open on purpose, although the list has mail.
     pub resting: bool,
     pub find: Option<Find>,
@@ -56,14 +58,15 @@ pub struct Daily {
     pub(super) kept: HashMap<super::files::Key, super::files::Kept>,
     /// The attachment that Space and ⌘Y look at.
     pub(crate) chosen: Option<super::files::Key>,
-    pub(crate) look: mac::Look,
-    paper: Option<mac::Paper>,
+    pub(crate) look: system::Look,
+    #[cfg(target_os = "macos")]
+    paper: Option<system::Paper>,
     /// Which conversation the attachments and the search belong to.
     about: Option<i64>,
 }
 impl Daily {
     pub fn new(store: &Store) -> Self {
-        Self { ways: store.setting("ways").ok().flatten().unwrap_or_default(), prefs: Prefs::load(store), badge: None, resting: false, find: None, shelf: Rc::new(Shelf::new()), kept: HashMap::new(), chosen: None, look: Default::default(), paper: None, about: None }
+        Self { ways: store.setting("ways").ok().flatten().unwrap_or_default(), prefs: Prefs::load(store), badge: None, #[cfg(not(target_os = "macos"))] titled: None, resting: false, find: None, shelf: Rc::new(Shelf::new()), kept: HashMap::new(), chosen: None, look: Default::default(), #[cfg(target_os = "macos")] paper: None, about: None }
     }
     pub fn close(&mut self) { self.look.close(); self.shelf.clear() }
 }
@@ -91,7 +94,13 @@ impl Ugot {
         self.daily.ways = self.store.setting("ways").ok().flatten().unwrap_or_default();
         self.daily.prefs = Prefs::load(&self.store);
         let n = self.daily.prefs.count(&self.unread);
-        if self.daily.badge != Some(n) { self.daily.badge = Some(n); mac::badge(n) }
+        if self.daily.badge != Some(n) { self.daily.badge = Some(n); #[cfg(target_os = "macos")] system::badge(n) }
+    }
+    /// Other systems have no number on an icon.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn title(&mut self, window: &mut Window) {
+        let n = self.daily.badge.unwrap_or(0);
+        if self.daily.titled != Some(n) { self.daily.titled = Some(n); window.set_window_title(&if n == 0 { "Ugot".into() } else { format!("Ugot ({n})") }) }
     }
     /// Called before something leaves the list, for [`Ugot::move_on`].
     pub(crate) fn order(&self) -> (Vec<i64>, usize) { (self.rows.iter().map(|t| t.id).collect(), self.at) }
@@ -318,17 +327,21 @@ impl Ugot {
 
     // ---------------------------------------------------- paper and originals
 
+    #[cfg(target_os = "macos")]
+    fn on_paper(&mut self, page: &str, to: Option<std::path::PathBuf>, _: &mut Context<Self>) { self.daily.paper = system::Paper::new(page, to) }
+    #[cfg(not(target_os = "macos"))]
+    fn on_paper(&mut self, page: &str, to: Option<std::path::PathBuf>, cx: &mut Context<Self>) { match &self.page { Some(p) => p.paper(page, to), None => self.say("This needs the program that shows formatted mail, which is missing", None, true, cx) } }
     fn print(&mut self, pdf: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = &self.open else { return };
         let page = crate::print::page(&t.summary.subject, &t.messages, self.images_shown(t.summary.id));
-        if !pdf { self.daily.paper = mac::Paper::new(&page, None); return }
+        if !pdf { return self.on_paper(&page, None, cx) }
         let name = format!("{}.pdf", if t.summary.subject.trim().is_empty() { "Message" } else { &t.summary.subject });
         let chosen = self.ask_path(&name, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = chosen.await else { return };
             // Whatever has this name goes only now that the user agreed to replace it, so that its return means success.
             let _ = std::fs::remove_file(&path);
-            let _ = this.update(cx, |this, _| this.daily.paper = mac::Paper::new(&page, Some(path.clone())));
+            let _ = this.update(cx, |this, cx| this.on_paper(&page, Some(path.clone()), cx));
             for _ in 0..80 {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) { let _ = this.update(cx, |this, cx| this.saved("Saved the PDF".into(), path, cx)); return }
@@ -363,7 +376,7 @@ impl Ugot {
             let c = cx.theme().colors;
             let (lines, me, m, text) = (lines.clone(), me.clone(), m.clone(), whole.clone());
             dialog.w(px(820.)).title("Original message").child(v_flex().gap_3()
-                .child(div().h((window.viewport_size().height - px(240.)).max(px(160.))).rounded_md().bg(c.muted).p_2().font_family("Menlo").text_size(px(11.5)).line_height(px(17.))
+                .child(div().h((window.viewport_size().height - px(240.)).max(px(160.))).rounded_md().bg(c.muted).p_2().font_family(crate::words::MONO).text_size(px(11.5)).line_height(px(17.))
                     .child(uniform_list("source", lines.len(), move |range, _, _| range.map(|i| div().h(px(17.)).whitespace_nowrap().child(lines[i].clone())).collect::<Vec<_>>()).track_scroll(&scroll).size_full()))
                 .child(h_flex().justify_end().gap_2()
                     .child(Button::new("copy-source").label("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))))
@@ -399,6 +412,10 @@ impl Ugot {
                 // Only shown: what a web page put in there is sent by nobody but the user.
                 self.settings = None;
                 self.mailto(&u, window, cx)
+            } else if u.is_empty() {
+                // Started again while it is open.
+                cx.activate(true);
+                window.activate_window()
             },
             Outside::Notice(tag, action) => {
                 if self.alert_clicked(&tag, window, cx) { cx.activate(true); return window.activate_window() }

@@ -131,7 +131,7 @@ impl Render for Card {
                 .child(copy("Copy address", "copy-address", p.email.clone(), "Address copied", cx))
                 .child(copy("With name", "copy-full", full, "Name and address copied", cx)))
             .child(v_flex().flex_none().text_color(c.muted_foreground)
-                .child(if self.me { "This is one of your own addresses.".into() } else if p.wrote + p.received == 0 { "No mail to or from them on this Mac.".to_string() } else { format!("You wrote {}, they wrote {}.", times(p.wrote), times(p.received)) })
+                .child(if self.me { "This is one of your own addresses.".into() } else if p.wrote + p.received == 0 { format!("No mail to or from them on {}.", crate::words::HERE) } else { format!("You wrote {}, they wrote {}.", times(p.wrote), times(p.received)) })
                 .children(p.first.zip(p.last).filter(|_| !self.me).map(|(a, b)| if a == b { format!("On {}", format::long_date(a)) } else { format!("First {}, last {}", format::short_date(a, now), format::short_date(b, now)) })))
             .when(!self.me, |d| d.child(self.clock.clone()))
             .when(!p.recent.is_empty(), |d| d.child(v_flex().flex_none()

@@ -62,7 +62,7 @@ impl Settings {
         let remember = window::remembers(&self.services.store);
         v_flex().gap_6()
             .child(v_flex().gap_2().child(title("Light or dark"))
-                .child(h_flex().gap_2().child(mode("mode-system", "Same as macOS", None)).child(mode("mode-light", "Light", Some(false))).child(mode("mode-dark", "Dark", Some(true))))
+                .child(h_flex().gap_2().child(mode("mode-system", concat!("Same as ", crate::words::system!()), None)).child(mode("mode-light", "Light", Some(false))).child(mode("mode-dark", "Dark", Some(true))))
                 .child(hint(if follow { format!("Light: {}. Dark: {}. Click a palette to use it for its mode.", l.name(false), l.name(true)) } else { "Click a palette to use it.".into() })))
             .child(v_flex().gap_2().child(title("Palette")).child(h_flex().flex_wrap().gap_2().children(PRESETS.iter().map(|(name, _)| {
                 let name = *name;
@@ -112,7 +112,7 @@ impl Settings {
                 if let Err(e) = this.services.store.set_setting(scripts::ENABLED, v) { this.fail(e, cx) }
                 cx.notify()
             })))
-            .child(div().text_color(c.muted_foreground).child("Programs you put in the scripts folder appear when you right-click a conversation, and in the command palette. One runs only when you pick it, and gets the text of the conversations you picked it for. It can do anything you can do on this Mac, so only add scripts you trust."))
+            .child(div().text_color(c.muted_foreground).child(concat!("Programs you put in the scripts folder appear when you right-click a conversation, and in the command palette. One runs only when you pick it, and gets the text of the conversations you picked it for. It can do anything you can do on ", crate::words::here!(), ", so only add scripts you trust.")))
             .child(h_flex().child(Button::new("open-scripts").small().label("Open scripts folder").on_click(cx.listener(|this, _, _, cx| {
                 let dir = scripts::folder(cx);
                 match scripts::ensure(&dir) { Ok(()) => cx.open_with_system(&dir), Err(e) => this.fail(e, cx) }

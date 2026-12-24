@@ -1,0 +1,158 @@
+name: Desktop
+
+# Ugot for Windows and Linux: builds it, tests it in a real window with made-up mail, and keeps the packages and
+# pictures of the window with the run. Nothing is published, and there are no secrets here.
+
+on:
+  push:
+    branches: [desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: 1.100.1
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    # The oldest system here, so that the result also runs on others: glibc 2.35.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: linux-${{ env.RUST }}-
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev clang cmake >/dev/null
+          rustup toolchain install $RUST --profile minimal
+      - name: Build what is released
+        run: cargo +$RUST build --release -p ugot -p ugot-page-linux
+      - name: Package
+        run: packaging/linux/package.sh target/release out && ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: Ugot for Linux, path: out }
+      - name: Build what is tested
+        env: { CARGO_PROFILE_DEV_DEBUG: 0 }
+        run: |
+          cargo +$RUST build -p ugot --features driver
+          mkdir -p try/target/app/debug && cp target/debug/ugot target/release/ugot-page try/target/app/debug/
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-driver, path: try, retention-days: 3 }
+      - name: Unit tests
+        env: { CARGO_PROFILE_DEV_DEBUG: 0 }
+        run: cargo +$RUST test --no-fail-fast -p ugot -p ugot-core -p ugot-ai -p ugot-mcp -p ugot-page --bins --lib
+
+  linux-window:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: arch, image: 'archlinux:latest' }
+          - { name: ubuntu, image: 'ubuntu:24.04' }
+    runs-on: ubuntu-24.04
+    # WebKit puts its parts in a sandbox of their own, which a plain container does not allow.
+    container: { image: '${{ matrix.image }}', options: --privileged }
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Tools
+        run: |
+          if command -v pacman; then pacman -Syu --noconfirm --needed base-devel git python-pillow webkit2gtk-4.1 sway mesa ttf-dejavu noto-fonts dbus vulkan-swrast vulkan-icd-loader gnome-keyring wl-clipboard wtype grim nodejs npm xdg-utils libxkbcommon-x11 fontconfig libsecret procps-ng >/dev/null
+          else export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git python3-pil libwebkit2gtk-4.1-0 sway mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri fonts-dejavu fonts-noto-core dbus gnome-keyring wl-clipboard wtype grim nodejs npm xdg-utils libxkbcommon-x11-0 libfontconfig1 libsecret-tools procps >/dev/null; fi
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: linux-driver, path: '.' }
+      - uses: actions/download-artifact@v4
+        with: { name: Ugot for Linux, path: packages }
+      - name: Install the package
+        run: |
+          chmod +x target/app/debug/*; (cd crates/mail/tests/fixture && npm ci --silent)
+          if command -v pacman; then
+            useradd -m builder; cp -r packages /home/builder/p; chown -R builder /home/builder/p
+            su builder -c 'cd ~/p && makepkg --noconfirm' && pacman -U --noconfirm /home/builder/p/*.pkg.tar.zst
+            mkdir -p arch && cp /home/builder/p/*.pkg.tar.zst arch/
+          else tar -xzf packages/*.tar.gz && PREFIX=/usr/local ./ugot-*/install.sh; fi
+          command -v ugot; desktop-file-validate /usr/share/applications/ugot.desktop 2>/dev/null || true
+      - name: In the window
+        run: |
+          mkdir -p shots; export UGOT_APP=$PWD/target/app/debug/ugot UGOT_RELEASE=$(command -v ugot); bad=0
+          for c in demo mail real; do mkdir -p shots/$c; echo "== $c"; crates/app/tests/session.sh shots/$c python3 crates/app/tests/systems.py $c shots/$c || bad=1; done
+          echo "== no keyring"; mkdir -p shots/none; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/none || bad=1
+          exit $bad
+      - name: The tests of the Mac
+        if: always() && matrix.name == 'arch'
+        run: |
+          export UGOT_APP=$PWD/target/app/debug/ugot
+          for t in list folders palette sidebar zero later status "onboarding imap" "onboarding pop" "onboarding jmap"; do set -- $t; d=shots/mac-$1$2; mkdir -p $d; echo "== $t"
+            timeout 240 crates/app/tests/session.sh $d python3 crates/app/tests/run.py $1.py $2 $PWD/$d 2>&1 | tail -12; echo "ended with ${PIPESTATUS[0]}"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'pictures-${{ matrix.name }}', path: shots }
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'arch'
+        with: { name: Ugot for Arch, path: arch }
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    env:
+      # So that nothing has to be installed beside it.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-${{ env.RUST }}-
+      - run: rustup toolchain install $RUST --profile minimal
+      - name: Build what is released
+        run: cargo +$RUST build --release -p ugot
+      - name: Package
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); mkdir -p out/zip/Ugot; cp target/release/ugot.exe out/zip/Ugot/; cp LICENSE out/zip/Ugot/LICENSE.txt
+          (cd out/zip && 7z a -bso0 ../Ugot-$v-windows-x64.zip Ugot); rm -r out/zip
+          iscc=$(ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe" 2>/dev/null | head -1)
+          [ -n "$iscc" ] || { choco install innosetup -y --no-progress | tail -3; iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"; }
+          MSYS_NO_PATHCONV=1 "$iscc" /Q "/DVersion=$v" "/DBuilt=$(cygpath -w "$PWD/target/release")" "/O$(cygpath -w "$PWD/out")" packaging/windows/ugot.iss; ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: Ugot for Windows, path: out }
+      - name: Unit tests
+        env: { CARGO_PROFILE_DEV_DEBUG: 0, UGOT_TEST_SECRETS: 1 }
+        run: cargo +$RUST test --no-fail-fast -p ugot -p ugot-core -p ugot-ai -p ugot-mcp -p ugot-page --bins --lib
+      - name: Build what is tested
+        if: always()
+        env: { CARGO_PROFILE_DEV_DEBUG: 0 }
+        run: cargo +$RUST build -p ugot --features driver
+      - name: In the window
+        if: always()
+        run: |
+          pip install --quiet pillow; (cd crates/mail/tests/fixture && npm ci --silent)
+          cmd //c "$(ls out/*setup.exe | tr / '\\') /VERYSILENT /SUPPRESSMSGBOXES /NORESTART"; ls -l "$LOCALAPPDATA/Programs/Ugot"
+          export UGOT_APP=$(cygpath -w $PWD/target/debug/ugot.exe) UGOT_RELEASE="$LOCALAPPDATA\\Programs\\Ugot\\ugot.exe" PYTHONIOENCODING=utf-8; bad=0
+          for c in demo mail real; do mkdir -p shots/$c; echo "== $c"; timeout 600 python crates/app/tests/systems.py $c shots/$c || bad=1; done
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures-windows, path: shots }

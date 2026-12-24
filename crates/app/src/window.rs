@@ -11,6 +11,18 @@ const KEY: &str = "window";
 /// Off means: always open at the first size, in the middle.
 pub const REMEMBER: &str = "remember_window";
 
+/// The free part of a top strip. On the Mac, where there is no title bar, the window is dragged by it.
+pub fn strip<E: InteractiveElement>(e: E) -> E { if cfg!(target_os = "macos") { e.window_control_area(WindowControlArea::Drag) } else { e } }
+
+/// Where the desktop draws no title bar, such as GNOME on Wayland, there is one of ours above everything.
+pub fn framed(e: impl IntoElement, _window: &Window) -> AnyElement {
+    #[cfg(target_os = "linux")]
+    if matches!(_window.window_decorations(), Decorations::Client { .. }) {
+        return div().size_full().flex().flex_col().child(gpui_kit::component::TitleBar::new().child("Ugot")).child(div().flex_1().min_h_0().child(e)).into_any_element()
+    }
+    e.into_any_element()
+}
+
 /// Measured from the top left of its screen.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Saved { x: f32, y: f32, w: f32, h: f32, #[serde(default)] screen: String }
