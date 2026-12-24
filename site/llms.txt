@@ -1,0 +1,20 @@
+# Ugot
+
+> Ugot is a free, open source email client for macOS, with Windows and Linux in beta. It is a native app written in Rust, driven from the keyboard, that puts Gmail, Outlook, Hotmail, Microsoft 365 and any IMAP account in one inbox. Mail is stored encrypted on the user's computer; there is no Ugot account or server.
+
+- Newest version: 0.1.3. License: AGPL-3.0. Price: free.
+- Systems: macOS 13 or later (Apple silicon and Intel); Windows 10 or later, 64-bit (beta); Linux x86_64 with glibc 2.35 or later, with a package for Arch and Omarchy (beta). No phone app yet.
+- AI is optional and uses the user's own key (Claude, ChatGPT, Gemini and others) or a local model. "Ask your mail" answers questions and prepares changes such as archiving, deleting, filing and drafting. The user confirms every change. It cannot send mail.
+- Has an MCP server, off by default, for apps such as Claude and Codex.
+- Limits: Gmail needs an app password. Send later and reminders need the computer to be awake with Ugot open. Proton Mail is untested.
+- Ugot Cloud, a paid hosted service for sending later and syncing devices, is planned and does not exist yet.
+
+## Pages
+
+- [Home and downloads](https://ugotmai.co/): features, speed measurements, questions
+- [A free, open source Superhuman alternative](https://ugotmai.co/superhuman-alternative): Ugot is a free, open source, keyboard-driven email app for Mac, with Windows and Linux in beta. How it compares with Superhuman Mail, including what it lacks.
+- [An open source Spark alternative for the desktop](https://ugotmai.co/spark-alternative): Ugot is a free, open source email app for Mac, with Windows and Linux in beta. How it compares with Spark Mail by Readdle, and when Spark is the better choice.
+- [A Mimestream alternative for more than Gmail](https://ugotmai.co/mimestream-alternative): Ugot is a free, open source native email app for Mac that works with Gmail, Outlook and any IMAP account. How it compares with Mimestream.
+- [A fast, native email client for Linux and Omarchy](https://ugotmai.co/linux-email-client): Ugot is an open source email app for Linux, written in Rust, with a pacman package for Arch and Omarchy. In beta.
+- [Privacy](https://ugotmai.co/privacy): what leaves the computer and who receives it
+- [Source code](https://github.com/WizenPainter/ugot): README with full documentation
