@@ -223,7 +223,7 @@ def press(*keys):
             for m in reversed(mods): user.keybd_event(vk[m], 0, 2, 0)
         else:
             named = {"enter": "Return", "escape": "Escape", "tab": "Tab"}
-            args = [x for m in mods for x in ("-M", m)] + (["-k", named[key]] if key in named else ["-k", key] if len(key) == 1 and key.isalnum() else [key]) + [x for m in mods for x in ("-m", m)]
+            args = [x for m in mods for x in ("-M", m)] + (["-k", named.get(key, key)] if len(key) > 1 or key.isalnum() else [key]) + [x for m in mods for x in ("-m", m)]
             # It stays until the next one has pressed: without a keyboard, Sway tells new programs about keys but not which keyboard.
             global keyboard
             before, keyboard = keyboard, subprocess.Popen(["wtype", *args, "-s", "600000"]); time.sleep(0.3)

@@ -75,7 +75,7 @@ pub fn explain(what: String) -> ! {
     gpui_kit::application().with_assets(crate::Assets).run(move |cx| {
         gpui_kit::init(cx);
         cx.set_app_identity(crate::system::APP, "Ugot");
-        let options = WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(520.), px(240.)), cx)), titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), ..Default::default() }), app_id: Some(crate::system::APP.into()), ..Default::default() };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(330.)), cx)), titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), ..Default::default() }), app_id: Some(crate::system::APP.into()), ..Default::default() };
         gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("Ugot");
             cx.new(|_| Why(what.into()))
