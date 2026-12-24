@@ -43,6 +43,19 @@ async function join(request, env) {
   } catch (e) { console.error(e); return answer(503, 'The list is not reachable right now. Please try again later.'); }
 }
 
+// The newest release, so the page never has to be changed for one. GitHub answers this address with a redirect to its tag.
+async function latest() {
+  try {
+    const r = await fetch('https://github.com/WizenPainter/ugot/releases/latest', { method: 'HEAD', redirect: 'manual', cf: { cacheTtlByStatus: { '300-399': 120 } } });
+    const version = /\/releases\/tag\/v(\d+\.\d+\.\d+)$/.exec(r.headers.get('location') || '')?.[1];
+    if (version) return Response.json({ version }, { headers: { 'cache-control': 'public, max-age=120' } });
+  } catch (e) { console.error(e); }
+  return Response.json({}, { status: 503, headers: { 'cache-control': 'no-store' } });
+}
+
 export default {
-  fetch: (request, env) => new URL(request.url).pathname === '/api/waitlist' ? join(request, env) : env.ASSETS.fetch(request),
+  fetch: (request, env) => {
+    const path = new URL(request.url).pathname;
+    return path === '/api/waitlist' ? join(request, env) : path === '/api/latest' ? latest() : env.ASSETS.fetch(request);
+  },
 };

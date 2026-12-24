@@ -47,6 +47,7 @@ nav a:not(.word,.btn){display:flex;align-items:center;min-height:44px;text-decor
 .hero{text-align:center;padding:clamp(40px,6.5vw,88px) 0 0}
 .hero p{max-width:33em;margin:26px auto 30px;font-size:clamp(18px,1.8vw,22px);line-height:1.45}
 .go{display:flex;flex-wrap:wrap;gap:8px 26px;justify-content:center;align-items:center;font-weight:600}.go a:not(.btn){display:flex;align-items:center;min-height:44px}
+.hero .on{max-width:none;margin:14px auto 0;font-size:16px;color:var(--soft)}.hero .ver:not(:empty)::after{content:" · "}
 .film{position:relative;border-radius:clamp(14px,2.2vw,28px);overflow:hidden}
 .film video{display:block;width:100%;height:auto}
 .film button{position:absolute;right:clamp(8px,1.4vw,18px);bottom:clamp(8px,1.4vw,18px);width:44px;height:44px;border:0;border-radius:50%;background:var(--ink);cursor:pointer;display:grid;place-items:center}
@@ -72,6 +73,7 @@ kbd{font:700 .84em Grotesk,sans-serif;background:#fff;border-radius:6px;padding:
 .plan strong{font-size:clamp(32px,3.6vw,44px);line-height:1;letter-spacing:-.04em}
 .plan pre{width:100%;background:var(--ink);color:#fff;border-radius:14px;padding:16px 18px;overflow-x:auto;font:14px/1.7 ui-monospace,"SF Mono",Menlo,monospace}
 .plan .btn{margin-top:auto}
+.get{list-style:none;padding:0;width:100%;margin-top:auto}.get li{display:flex;align-items:center;gap:14px;min-height:60px;border-top:1.5px solid #1c17131f}.get b{margin-right:auto;font-size:19px}.get span{color:var(--soft);font-size:16px}.plan .get .btn{min-height:44px;padding:0 18px;border-radius:12px;margin:0}
 .cloud{background:var(--yellow)}
 form{width:100%;display:grid;gap:14px;margin-top:auto}
 form label,legend{font-weight:700;font-size:16px}
@@ -109,6 +111,7 @@ footer nav{height:auto;flex-wrap:wrap;color:#cfc6be}footer nav span{margin-right
 <h1 aria-label="U got mail. Get it done."><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path class="flag" fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg> <span class="got">got</span> <span class="mail">mail.</span><br>Get it done.</h1>
 <p>Gmail, Outlook, Hotmail and your own domains in one native Mac app. Every action is a key away, and your mail stays on your Mac.</p>
 <div class="go"><a class="btn" href="https://github.com/WizenPainter/ugot/releases/latest/download/Ugot.dmg">Download for Mac</a><a href="https://github.com/WizenPainter/ugot">Get the source</a></div>
+<p class="on"><span class="ver"></span>For macOS 13 or later. Windows and Linux are in the works.</p>
 <figure class="film"><video src="/hero.mp4" poster="/hero.webp" width="1600" height="1130" muted loop playsinline controls preload="auto" aria-label="Ugot in use: two conversations are archived, one is snoozed until Friday at nine, one is starred, and the theme is changed, all from the keyboard"></video></figure>
 </div>
 <section class="speed"><div class="in">
@@ -132,7 +135,7 @@ footer nav{height:auto;flex-wrap:wrap;color:#cfc6be}footer nav span{margin-right
 </ul></div></section>
 <section id="plans"><div class="in"><h2>Free on your Mac</h2><div class="plans">
 <div class="plan"><h3>Ugot for Mac</h3><strong>Free, open source</strong><p>The whole app, with as many accounts as you like. For macOS 13 or later, on Apple silicon and Intel. Checked by Apple, so it opens without a warning. Or build it yourself with Rust and Xcode:</p><pre tabindex="0">git clone https://github.com/WizenPainter/ugot
-cd ugot &amp;&amp; ./make_app.sh</pre><a class="btn" href="https://github.com/WizenPainter/ugot/releases/latest/download/Ugot.dmg">Download for Mac</a></div>
+cd ugot &amp;&amp; ./make_app.sh</pre><ul class="get" aria-label="Downloads"><li><b>Mac</b><span class="ver"></span><a class="btn" href="https://github.com/WizenPainter/ugot/releases/latest/download/Ugot.dmg">Download</a></li><li><b>Windows</b><span>In the works</span></li><li><b>Linux</b><span>In the works</span></li></ul></div>
 <div class="plan cloud" id="cloud"><h3>Ugot Cloud</h3><strong>Want it? Tell us</strong><p>A paid, hosted version for what a sleeping Mac cannot do: send later while it is closed, remind you anywhere, and keep several devices the same. We build it if enough people want it.</p>
 <form id="waitlist" action="/api/waitlist" method="post">
 <label for="email">Your email address</label>
@@ -146,7 +149,7 @@ cd ugot &amp;&amp; ./make_app.sh</pre><a class="btn" href="https://github.com/Wi
 </div></div></section>
 <section class="ask" id="questions"><div class="in"><h2>Questions</h2><div>
 <details><summary>Which accounts work?</summary><p>Gmail and Google Workspace, Outlook, Hotmail and Microsoft 365, and any provider that offers IMAP and SMTP, including your own domain.</p></details>
-<details><summary>Is there an iPhone app?</summary><p>Not yet. Ugot is a Mac app today.</p></details>
+<details><summary>Is there a Windows, Linux or iPhone app?</summary><p>Not yet. Ugot is a Mac app today. Windows comes next, then iPhone and Linux.</p></details>
 <details><summary>Does Proton Mail work?</summary><p>Maybe, but we have not tested it. Proton only opens its mail to other apps through its Bridge program, which needs a paid Proton plan. Ugot can connect to a mail server on your own Mac, which is how Bridge works.</p></details>
 <details><summary>Does send later work when my Mac is asleep?</summary><p>No. Your Mac sends the message, so it must be awake with Ugot open. If it is up to three hours late, the message goes out as soon as Ugot runs again. After that, Ugot asks you first.</p></details>
 <details><summary>Can Claude or Codex use my mail?</summary><p>If you allow it. Ugot has an MCP server, off until you turn it on, that can search, read and write drafts. A second switch, also off, lets it archive, move and delete mail. It can never send.</p></details>
@@ -154,5 +157,5 @@ cd ugot &amp;&amp; ./make_app.sh</pre><a class="btn" href="https://github.com/Wi
 </div></div></section>
 </main>
 <footer><div class="in"><div class="word" aria-hidden="true"><svg viewBox="15 10.500 71 75" aria-hidden="true"><path fill="#1C1713" d="M17 37h17v18.500a11 11 0 0 0 22 0V37h17v18.500a28 28 0 0 1-56 0z"/><path fill="#EE4B2B" d="M56 37V14.500a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v13.500a2 2 0 0 1-2 2H64.500v7z"/></svg>got</div><nav aria-label="More"><span>The mail in the films is made up.</span><a href="/privacy">Privacy</a><a href="https://github.com/WizenPainter/ugot">Source</a><a href="https://github.com/WizenPainter/ugot/issues">Report a problem</a><a href="https://github.com/WizenPainter/ugot/blob/main/SECURITY.md">Security</a></nav></div></footer>
-<script src="/films.js"></script><script src="/waitlist.js"></script>
+<script src="/films.js"></script><script src="/latest.js"></script><script src="/waitlist.js"></script>
 </body></html>
