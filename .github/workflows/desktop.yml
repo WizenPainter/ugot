@@ -143,8 +143,8 @@ jobs:
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); mkdir -p out/zip/Ugot; cp target/release/ugot.exe out/zip/Ugot/; cp LICENSE out/zip/Ugot/LICENSE.txt
           (cd out/zip && 7z a -bso0 ../Ugot-$v-windows-x64.zip Ugot); rm -r out/zip
-          iscc=$(ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe" 2>/dev/null | head -1)
-          [ -n "$iscc" ] || { choco install innosetup -y --no-progress | tail -3; iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"; }
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || choco install innosetup -y --no-progress | tail -3
           MSYS_NO_PATHCONV=1 "$iscc" /Q "/DVersion=$v" "/DBuilt=$(cygpath -w "$PWD/target/release")" "/O$(cygpath -w "$PWD/out")" packaging/windows/ugot.iss; ls -l out
       - uses: actions/upload-artifact@v4
         with: { name: Ugot for Windows, path: out }
@@ -167,8 +167,8 @@ jobs:
         if: always()
         run: |
           pip install --quiet pillow; (cd crates/mail/tests/fixture && npm ci --silent)
-          cmd //c "$(ls out/*setup.exe | tr / '\\') /VERYSILENT /SUPPRESSMSGBOXES /NORESTART"; ls -l "$LOCALAPPDATA/Programs/Ugot"
-          export UGOT_APP=$(cygpath -w $PWD/target/debug/ugot.exe) UGOT_RELEASE="$LOCALAPPDATA\\Programs\\Ugot\\ugot.exe" PYTHONIOENCODING=utf-8; bad=0
+          bad=0; MSYS_NO_PATHCONV=1 out/*-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART && ls -l "$LOCALAPPDATA/Programs/Ugot" || bad=1
+          export UGOT_APP=$(cygpath -w $PWD/target/debug/ugot.exe) UGOT_RELEASE="$LOCALAPPDATA\\Programs\\Ugot\\ugot.exe" PYTHONIOENCODING=utf-8
           for c in demo mail real; do mkdir -p shots/$c; echo "== $c"; timeout 600 python crates/app/tests/systems.py $c shots/$c || bad=1; done
           exit $bad
       - uses: actions/upload-artifact@v4
