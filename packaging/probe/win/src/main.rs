@@ -46,8 +46,8 @@ fn main() -> Result<()> { unsafe {
     let v = c.CoreWebView2()?;
     v.Settings()?.SetIsScriptEnabled(std::env::args().nth(1).as_deref() == Some("scripts"))?;
     let mut t = 0i64;
-    v.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, a| { let a = a.unwrap(); let mut u = PWSTR::null(); a.Uri(&mut u)?; println!("navigate {}", u.to_string().unwrap().chars().take(60).collect::<String>()); Ok(()) })), &mut t)?;
-    v.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, a| { let a = a.unwrap(); let mut u = PWSTR::null(); a.Uri(&mut u)?; println!("frame navigates {}", u.to_string().unwrap().chars().take(60).collect::<String>()); Ok(()) })), &mut t)?;
+    v.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, a| { let a = a.unwrap(); let mut u = PWSTR::null(); a.Uri(&mut u)?; let u = u.to_string().unwrap(); println!("navigate {}", u.chars().take(60).collect::<String>()); if u.starts_with("http") { a.SetCancel(true)?; } Ok(()) })), &mut t)?;
+    v.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, a| { let a = a.unwrap(); let mut u = PWSTR::null(); a.Uri(&mut u)?; let u = u.to_string().unwrap(); println!("frame navigates {}", u.chars().take(60).collect::<String>()); if u.starts_with("http") { a.SetCancel(true)?; } Ok(()) })), &mut t)?;
     c.add_GotFocus(&FocusChangedEventHandler::create(Box::new(|_, _| { println!("got focus"); Ok(()) })), &mut t)?;
     cc.add_CursorChanged(&CursorChangedEventHandler::create(Box::new(|c, _| { let mut id = 0u32; c.unwrap().SystemCursorId(&mut id)?; println!("cursor {id}"); Ok(()) })), &mut t)?;
     // capture
@@ -88,5 +88,12 @@ fn main() -> Result<()> { unsafe {
     pump(500); println!("frames {} focus {:?} ours {:?}", n.load(SeqCst), GetFocus(), hwnd);
     js(&v, "document.querySelector('p a').click();document.querySelector('iframe').contentDocument.querySelector('#l').click();''"); pump(600);
     js(&v, "window.n.join()+' '+document.title+' '+document.querySelector('#d').open"); pump(500);
+    println!("border {:?} cursor {:?}", session.SetIsBorderRequired(false), session.SetIsCursorCaptureEnabled(false));
+    println!("clear {:?}", c.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 }));
+    let a = n.load(SeqCst);
+    for _ in 0..60 { cc.SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, (-30i32) as u32, POINT { x: 100, y: 400 })?; pump(33) }
+    println!("frames while scrolling 2 s: {}", n.load(SeqCst) - a);
+    js(&v, "document.addEventListener('mouseup',()=>window.n.push('up'));setTimeout(()=>window.n.push('timer'),10);requestAnimationFrame(()=>window.n.push('raf'));new ResizeObserver(()=>window.n.push('observer')).observe(document.body);window.p=new Promise(r=>r()).then(()=>window.n.push('promise'));''"); pump(400);
+    js(&v, "window.n.join()"); pump(300);
     Ok(())
 } }
