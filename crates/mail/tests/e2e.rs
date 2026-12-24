@@ -1132,7 +1132,10 @@ fn jmap_sign_in_by_password_or_token_and_never_in_the_clear() {
     assert_eq!(account.settings.jmap_url.as_deref(), Some(format!("http://127.0.0.1:{}/jmap/session", s.jmap).as_str()));
     block_on(engine.remove_account(account.id)).unwrap();
 
-    let tls = at(format!("https://127.0.0.1:{}/.well-known/jmap", s.jmaps));
+    // A server of its own: a last request of the account above must not look like one to a place nobody trusts.
+    let s = Fixture::jmap(&usual());
+    s.call(json!({ "op": "jmapSet", "set": { "token": "short-token" } }));
+    let tls = ServerSettings { jmap_url: Some(format!("https://127.0.0.1:{}/.well-known/jmap", s.jmaps)), ..s.jmap_settings() };
     s.call(json!({ "op": "jmap" }));
     let Some(Error::Certificate(c)) = refused("short-token", tls.clone()).incoming else { panic!("no certificate") };
     assert_eq!((c.problem, s.call(json!({ "op": "jmap" }))["requests"].clone()), (CertificateProblem::SelfSigned, json!([])));
