@@ -4,6 +4,7 @@ Needs Node with the packages of crates/mail/tests/fixture, and Pillow. On Linux 
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 from email.utils import formatdate
 from PIL import Image
+from run import grim
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 WIN = os.name == "nt"
 APP = os.environ.get("UGOT_APP") or os.path.join(ROOT, "target/app/debug/ugot" + (".exe" if WIN else ""))
@@ -13,13 +14,14 @@ OUT = tempfile.mkdtemp(prefix="ugot-systems-")
 failed = 0
 
 class App:
-    def __init__(self, *args, size="1320x840", **env):
+    def __init__(self, *args, **env):
         self.said = []
         self.p = subprocess.Popen([APP, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
-                                  env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": size, "UGOT_TEST_SAVE": OUT, "UGOT_TEST_PAGE": "1", **env})
+                                  env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": "1320x840", "UGOT_TEST_SAVE": OUT, "UGOT_TEST_PAGE": "1", **env})
         threading.Thread(target=lambda: [self.said.append(l.rstrip()) for l in self.p.stderr], daemon=True).start()
     def do(self, *lines, ok=True):
         for l in lines:
+            if l.startswith("screenshot ") and not WIN: grim(l[11:]); l = "frame 1"
             self.p.stdin.write(l + "\n"); self.p.stdin.flush()
             while not (r := self.p.stdout.readline()).startswith('{"ok"'):
                 if not r: time.sleep(1); print("\n".join(self.said[-30:])); raise SystemExit("the app ended at " + l)

@@ -92,7 +92,7 @@ fn open_store(secrets: &dyn SecretStore) -> ugot_core::Result<Store> {
 
 fn fail(what: &str, e: impl std::fmt::Display) -> ! {
     #[cfg(not(target_os = "macos"))]
-    if what.starts_with("Ugot ") && std::env::args().nth(1).is_none_or(|a| a != "mcp") { background::explain(format!("{what}. {e}")) }
+    if what.starts_with("Ugot ") && std::env::args().nth(1).is_none_or(|a| a != "mcp") { background::explain(format!("{what}: {e}.")) }
     eprintln!("{what}: {e}"); std::process::exit(1)
 }
 

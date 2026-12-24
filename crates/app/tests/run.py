@@ -3,6 +3,13 @@ run.py TEST.py [ITS ARGUMENTS]. UGOT_APP names the program, else the one in targ
 import os, runpy, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 real = subprocess.Popen
+def grim(path):
+    """GPUI cannot take a picture of its window on Linux, so the compositor does."""
+    import json
+    def windows(n): return ([n] if n.get("app_id") == "ugot" else []) + [w for c in n.get("nodes", []) + n.get("floating_nodes", []) for w in windows(c)]
+    all = windows(json.loads(subprocess.run(["swaymsg", "-t", "get_tree"], capture_output=True).stdout))
+    r = (next((w for w in all if w["focused"]), None) or all[-1])["rect"]
+    subprocess.run(["grim", "-g", f"{r['x']},{r['y']} {r['width']}x{r['height']}", path], check=True)
 class Popen(real):
     def __init__(self, args, *a, **k):
         ours = isinstance(args, list) and str(args[0]).replace("\\", "/").endswith("target/app/debug/ugot")
@@ -11,8 +18,13 @@ class Popen(real):
         super().__init__(args, *a, **k)
         if ours and self.stdin:
             write = self.stdin.write
-            self.stdin.write = lambda s: write(s.replace("cmd-", "ctrl-") if s.startswith("key ") else s)
-subprocess.Popen = Popen
-sys.argv = sys.argv[1:]
-sys.path.insert(0, HERE)
-runpy.run_path(os.path.join(HERE, sys.argv[0]), run_name="__main__")
+            def send(s):
+                if s.startswith("key "): s = s.replace("cmd-", "ctrl-")
+                elif s.startswith("screenshot ") and sys.platform == "linux": grim(s[11:].strip()); s = "frame 1\n"
+                return write(s)
+            self.stdin.write = send
+if __name__ == "__main__":
+    subprocess.Popen = Popen
+    sys.argv = sys.argv[1:]
+    sys.path.insert(0, HERE)
+    runpy.run_path(os.path.join(HERE, sys.argv[0]), run_name="__main__")

@@ -99,7 +99,9 @@ jobs:
         run: |
           mkdir -p shots; export UGOT_APP=$PWD/target/app/debug/ugot UGOT_RELEASE=$(command -v ugot); bad=0
           for c in demo mail real; do mkdir -p shots/$c; echo "== $c"; crates/app/tests/session.sh shots/$c python3 crates/app/tests/systems.py $c shots/$c || bad=1; done
-          echo "== no keyring"; mkdir -p shots/none; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/none || bad=1
+          echo "== locked keyring"; mkdir -p shots/locked shots/none; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/locked || bad=1
+          rm -f /usr/share/dbus-1/services/org.freedesktop.secrets.service /usr/share/dbus-1/services/org.gnome.keyring.service
+          echo "== no keyring"; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/none || bad=1
           exit $bad
       - name: The tests of the Mac
         if: always() && matrix.name == 'arch'
