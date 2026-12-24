@@ -11,7 +11,7 @@ import { SMTPServer } from 'smtp-server'
 import { makeJmap } from './jmap.mjs'
 
 const hoodiecrow = createRequire(import.meta.url)('hoodiecrow-imap')
-const opt = JSON.parse(process.argv[2], (k, v) => (k === 'internaldate' ? new Date(v) : v))
+const opt = JSON.parse(process.argv[2].startsWith('@') ? fs.readFileSync(process.argv[2].slice(1), 'utf8') : process.argv[2], (k, v) => (k === 'internaldate' ? new Date(v) : v))
 const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)))
 
 // In front of every server, so that it can break the way real ones do: gone, silent with the line still open, or busy.

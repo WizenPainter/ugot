@@ -144,6 +144,8 @@ fn main() {
         let theirs = cx.key_bindings().borrow().bindings().len();
         bind_all(cx);
         keys::start(theirs, store.clone(), cx);
+        #[cfg(feature = "driver")]
+        if std::env::var_os("UGOT_TEST_PAGE").is_some() { cx.observe_keystrokes(|e, _, _| eprintln!("key: {:?} {:?}", e.keystroke, e.action.as_ref().map(|a| a.name()))).detach() }
         cx.on_action(|_: &commands::Quit, cx| cx.quit());
         cx.on_action(|_: &commands::Hide, cx| cx.hide());
         // Closing the only window would end the app, and with it new mail.

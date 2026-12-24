@@ -158,8 +158,9 @@ def mails():
         a.do("wait 800"); im = a.shot("long-end"); check("Space goes to the end", has(im, (255, 80, 0)) > 1000)
         a.do("scroll 900 500 0 90000", "wait 1200", "frame 3")
         # A Wayland program may only copy after a real key.
+        set_clip("before")
         if not WIN: press("F13")
-        set_clip("before"); a.do("click 700 420", "wait 200", "key ctrl-a", "wait 400", "frame 2"); a.shot("long-selected"); a.do("key ctrl-c", "wait 600", "frame 2")
+        a.do("click 700 420", "wait 200", "key ctrl-a", "wait 400", "frame 2"); a.shot("long-selected"); a.do("key ctrl-c", "wait 600", "frame 2")
         got = clip(); check(f"selecting all and copying ({len(got)})", "Line 0 of a long letter" in got and "Line 199" in got)
         a.do("key j", "wait 500", "frame 3")
         open_mail("plain words"); a.shot("plain")
@@ -204,6 +205,7 @@ def where():
     """The edges of the window of the installed program, on Windows."""
     import ctypes
     r = (ctypes.c_long * 4)(); user = ctypes.windll.user32; user.GetWindowRect(ctypes.c_void_p(user.FindWindowW(None, "Ugot")), r); return list(r)
+keyboard = None
 def press(*keys):
     for k in keys:
         *mods, key = k.split("+") if k != "+" else ["+"]
@@ -218,7 +220,10 @@ def press(*keys):
         else:
             named = {"enter": "Return", "escape": "Escape", "tab": "Tab"}
             args = [x for m in mods for x in ("-M", m)] + (["-k", named[key]] if key in named else ["-k", key] if len(key) == 1 and key.isalnum() else [key]) + [x for m in mods for x in ("-m", m)]
-            subprocess.run(["wtype", *args], check=True)
+            # It stays until the next one has pressed: without a keyboard, Sway tells new programs about keys but not which keyboard.
+            global keyboard
+            before, keyboard = keyboard, subprocess.Popen(["wtype", *args, "-s", "600000"]); time.sleep(0.3)
+            if before: before.kill(); before.wait()
         time.sleep(0.5)
 def write(t):
     for c in t: press(c)
@@ -264,4 +269,5 @@ def real():
 
 {"demo": demo, "mail": mails, "real": real, "signin": signin}[CASE]()
 shutil.rmtree(OUT, ignore_errors=True)
+if keyboard: keyboard.kill()
 sys.exit(1 if failed else 0)

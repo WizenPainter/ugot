@@ -66,10 +66,15 @@ impl Fixture {
         static INSTALL: Once = Once::new();
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixture");
         INSTALL.call_once(|| if !dir.join("node_modules/hoodiecrow-imap").exists() { assert!(Command::new("npm").arg("ci").current_dir(&dir).status().expect("npm is needed").success()); });
-        let mut child = Command::new("node").arg(dir.join("server.mjs")).arg(options.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("node is needed");
+        // Too long for a command line on Windows and Linux.
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let file = std::env::temp_dir().join(format!("ugot-fixture-{}-{}.json", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::write(&file, options.to_string()).unwrap();
+        let mut child = Command::new("node").arg(dir.join("server.mjs")).arg(format!("@{}", file.display())).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("node is needed");
         let (stdin, mut out) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
         let mut line = String::new();
         out.read_line(&mut line).unwrap();
+        let _ = std::fs::remove_file(&file);
         let v: Value = serde_json::from_str(&line).expect("the fixture did not start");
         let port = |k: &str| v[k].as_u64().unwrap() as u16;
         Self { child, io: Mutex::new((stdin, out)), imap: port("imap"), smtp: port("smtp"), web: port("web"), imaps: port("imaps"), smtps: port("smtps"), pop: port("pop"), pops: port("pops"), jmap: port("jmap"), jmaps: port("jmaps") }
