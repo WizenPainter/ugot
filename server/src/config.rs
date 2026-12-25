@@ -31,6 +31,8 @@ pub struct Config {
     pub data: PathBuf,
     pub keys: PathBuf,
     pub bridge: PathBuf,
+    /// Bridge fetches with little memory.
+    pub small: bool,
     /// Only for tests with a made-up Bridge.
     pub no_keychain: bool,
 }
@@ -74,6 +76,7 @@ impl Config {
             data: get("UGOT_DATA").unwrap_or_else(|| "/data".into()).into(),
             keys: get("UGOT_KEYS").unwrap_or_else(|| "/keys".into()).into(),
             bridge: get("UGOT_BRIDGE").unwrap_or_else(|| "/usr/local/bin/bridge".into()).into(),
+            small: yes("UGOT_SMALL"),
             no_keychain: yes("UGOT_TEST_NO_KEYCHAIN"),
         })
     }

@@ -55,7 +55,7 @@ def main():
         # Bridge's vault is encrypted, and its key is in the other volume.
         assert "insecure" not in c.sh("ls /data/config/protonmail/bridge-v3") and "vault.enc" in c.sh("ls /data/config/protonmail/bridge-v3")
         assert ".gpg" in c.sh("find /keys/pass -name '*.gpg'")
-        assert not c.sh("find /data /keys -type f -perm /077 ! -path '*/bridge-v3/*'").strip()
+        assert c.sh("stat -c %a /data /keys").split() == ["700", "700"]
 
         # The setup page, as far as it goes without Proton
         b = Browser(c)

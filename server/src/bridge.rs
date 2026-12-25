@@ -100,6 +100,7 @@ pub struct Bridge {
     bin: PathBuf,
     data: PathBuf,
     keys: PathBuf,
+    small: bool,
     client: Mutex<Option<Client>>,
     status: watch::Sender<Status>,
     /// When Bridge was last told to fetch everything again.
@@ -108,7 +109,7 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn new(c: &Config) -> Arc<Self> {
-        Arc::new(Self { bin: c.bridge.clone(), data: c.data.clone(), keys: c.keys.clone(), client: Mutex::default(), status: watch::channel(Status::default()).0, again: Mutex::default() })
+        Arc::new(Self { bin: c.bridge.clone(), data: c.data.clone(), keys: c.keys.clone(), small: c.small, client: Mutex::default(), status: watch::channel(Status::default()).0, again: Mutex::default() })
     }
 
     pub fn status(&self) -> Status { self.status.borrow().clone() }
@@ -132,6 +133,8 @@ impl Bridge {
         for keep in ["PATH", "TMPDIR", "TZ", "GOMEMLIMIT", "SSL_CERT_FILE"] {
             if let Some(v) = std::env::var_os(keep) { c.env(keep, v); }
         }
+        // Bridge would take up to 2 GB for the first fetch, by the memory of the whole machine.
+        if self.small { c.env("BRIDGE_SYNC_FORCE_MINIMUM_SPEC", "1").env("GOMEMLIMIT", "900MiB"); }
         c
     }
 

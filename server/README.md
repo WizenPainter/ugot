@@ -31,6 +31,16 @@ Needs a paid Proton plan with Proton Mail, and Docker on a machine that stays on
 
 5. **Make a password for each device** on that page. In the app, sign in with your Proton address and that password. By hand: IMAP on port 993 and SMTP on port 465, both TLS, user name is the address.
 
+### Trying it on your own computer
+
+Nobody else can reach it like this. `.env`:
+
+    UGOT_HOST=localhost
+    UGOT_BIND=127.0.0.1
+    UGOT_SMALL=1
+
+Then `docker compose up`, open <https://localhost>, and accept the browser's warning about the certificate. When you are done, choose "Delete everything" on the page, then press ctrl-c and run `docker compose down -v`.
+
 ## Other settings
 
 All go in `.env`.
@@ -40,6 +50,7 @@ All go in `.env`.
 | `UGOT_TLS_CERT`, `UGOT_TLS_KEY`, `UGOT_CERTS` | Your own certificate: `UGOT_CERTS` is the folder on the machine, the other two are paths under `/certs`. User 10001 must be able to read them. New files are used within a minute |
 | `UGOT_WEB_PLAIN=1`, `UGOT_TRUST_PROXY=1` | The setup page is plain HTTP on port 8443 for a proxy that does TLS and sends `X-Forwarded-For`. Never open that port to the internet then |
 | `UGOT_BIND`, `UGOT_WEB_PORT`, `UGOT_IMAP_PORT`, `UGOT_SMTP_PORT`, `UGOT_SETUP_URL` | Another address or other ports. Set `UGOT_SETUP_URL` too if the page is not at `https://` and the host |
+| `UGOT_MEMORY=1500m` with `UGOT_SMALL=1` | For small machines: Bridge fetches with 2 connections instead of 32 and aims at 800 MB instead of 2 GB. Slower |
 
 - **Tailscale** can give a certificate that apps trust without asking: `tailscale cert --cert-file certs/tls.crt --key-file certs/tls.key NAME`, then `UGOT_TLS_CERT=/certs/tls.crt` and `UGOT_TLS_KEY=/certs/tls.key`. Repeat it every two months.
 - **Traefik or Dokploy**: send the domain to port 8443 with the two proxy settings. IMAP and SMTP do not go through the proxy: publish 993 and 465, and give the server the same certificate as files, for example with [traefik-certs-dumper](https://github.com/ldez/traefik-certs-dumper).
@@ -55,8 +66,8 @@ All go in `.env`.
 
 ## What it can see, and what protects it
 
-- **Your mail**, decrypted while Bridge and your apps use it. Bridge's copy on disk is encrypted, and so is its vault with the keys to your account.
-- **The key to that vault** is in the volume `keys`, in a `pass` store whose GPG key has no passphrase, because nobody is there to type one after a restart. So `data` alone tells little, but **whoever has both volumes has your mail**. Use full disk encryption on the machine, and never back up both to one place you do not trust.
+- **Your mail**, decrypted while Bridge and your apps use it. Bridge encrypts the messages it stores and its vault with the keys to your account. It does **not** encrypt its database beside them, in the volume `data`: senders, recipients, subjects, dates and folders can be read there by whoever has the disk.
+- **The key to that vault** is in the volume `keys`, in a `pass` store whose GPG key has no passphrase, because nobody is there to type one after a restart. So whoever has `data` sees who writes to you about what, and **whoever has both volumes has your mail**. Use full disk encryption on the machine, and never back up both to one place you do not trust.
 - **Your Proton password** goes to Bridge and is neither stored nor logged by Ugot Server. The two-factor code and mailbox password neither. Bridge keeps what it needs to stay signed in.
 - **Device and admin passwords** are stored only as argon2 hashes.
 - **Bridge's own password** never leaves the container.

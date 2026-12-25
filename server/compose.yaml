@@ -18,9 +18,10 @@ services:
       UGOT_TLS_KEY: ${UGOT_TLS_KEY:-}
       UGOT_WEB_PLAIN: ${UGOT_WEB_PLAIN:-}
       UGOT_TRUST_PROXY: ${UGOT_TRUST_PROXY:-}
+      UGOT_SMALL: ${UGOT_SMALL:-}
     volumes:
       - data:/data
-      # The key to what is in data. Apart from it, so that a copy of data alone is of no use.
+      # The key to what is in data. Apart from it, so that a copy of data alone does not open the messages.
       - keys:/keys
       - ${UGOT_CERTS:-./certs}:/certs:ro
     read_only: true
@@ -28,7 +29,7 @@ services:
       - /tmp:mode=1777,size=64m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 3g
+    mem_limit: ${UGOT_MEMORY:-3g}
     pids_limit: 512
     stop_grace_period: 20s
     logging:
