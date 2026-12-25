@@ -18,10 +18,16 @@ Needs a paid Proton plan with Proton Mail, and Docker on a machine that stays on
 
    | | `.env` |
    | --- | --- |
-   | At home, in your own network or [Tailscale](https://tailscale.com) (simplest, nothing open to the internet) | `UGOT_HOST=` the machine's name or address there |
+   | At home over [Tailscale](https://tailscale.com) (nothing open to the internet) | `UGOT_HOST=` the machine's full name there, such as `box.tail1234.ts.net`, and the certificate settings below |
    | On a server with a domain | `UGOT_HOST=mail.example.com` and `UGOT_ACME_EMAIL=you@example.com` |
 
-   With the first, the server makes its own certificate and apps ask once whether to trust it. With the second, it gets one from Let's Encrypt and renews it. Port 443 has to be reachable for that, and 993 and 465 for the apps.
+   For the first, Tailscale makes a certificate that apps trust. Run this in this folder, and again every two months:
+
+       mkdir -p certs && tailscale cert --cert-file certs/tls.crt --key-file certs/tls.key box.tail1234.ts.net
+
+   The server runs as user 10001, who has to be able to read them: `sudo chown 10001 certs/*`. Then add `UGOT_TLS_CERT=/certs/tls.crt` and `UGOT_TLS_KEY=/certs/tls.key` to `.env`. With the second, the server gets a certificate from Let's Encrypt and renews it. Port 443 has to be reachable for that, and 993 and 465 for the apps.
+
+   Without either, the server makes its own certificate. Ugot accepts that only from a server on the same computer, so it is good for trying it out and no more.
 
 3. **Start it.** The first time builds everything from source, which takes a while:
 
@@ -29,7 +35,7 @@ Needs a paid Proton plan with Proton Mail, and Docker on a machine that stays on
 
 4. **Open `https://` and your host.** Enter the setup code from the log, choose an admin password, and sign in to Proton. Large mailboxes take hours to arrive; apps can be connected before that.
 
-5. **Make a password for each device** on that page. In the app, sign in with your Proton address and that password. By hand: IMAP on port 993 and SMTP on port 465, both TLS, user name is the address.
+5. **Make a password for each device** on that page. In Ugot, choose Proton Mail, then "On a server", and type the host, your Proton address and that password. By hand: IMAP on port 993 and SMTP on port 465, both TLS, user name is the address.
 
 ### Trying it on your own computer
 
@@ -52,7 +58,6 @@ All go in `.env`.
 | `UGOT_BIND`, `UGOT_WEB_PORT`, `UGOT_IMAP_PORT`, `UGOT_SMTP_PORT`, `UGOT_SETUP_URL` | Another address or other ports. Set `UGOT_SETUP_URL` too if the page is not at `https://` and the host |
 | `UGOT_MEMORY=1500m` with `UGOT_SMALL=1` | For small machines: Bridge fetches with 2 connections instead of 32 and aims at 800 MB instead of 2 GB. Slower |
 
-- **Tailscale** can give a certificate that apps trust without asking: `tailscale cert --cert-file certs/tls.crt --key-file certs/tls.key NAME`, then `UGOT_TLS_CERT=/certs/tls.crt` and `UGOT_TLS_KEY=/certs/tls.key`. Repeat it every two months.
 - **Traefik or Dokploy**: send the domain to port 8443 with the two proxy settings. IMAP and SMTP do not go through the proxy: publish 993 and 465, and give the server the same certificate as files, for example with [traefik-certs-dumper](https://github.com/ldez/traefik-certs-dumper).
 
 ## Looking after it
