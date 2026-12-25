@@ -203,15 +203,15 @@ impl Imap {
         let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: 0, current: None };
         let greeting = match c.response().await? {
             Some(Response::Status { status, text, code, .. }) => {
-                if status == "BYE" { return Err(Error::Busy(format!("the server is not taking connections: {text}"))); }
+                if status == "BYE" { return Err(Error::Busy(t!("the server is not taking connections: {text}"))); }
                 c.learn(&[code]);
                 status
             }
-            _ => return Err(Error::Server("this does not look like an IMAP server".into())),
+            _ => return Err(Error::Server(t!("this does not look like an IMAP server").into())),
         };
         if ep.security == Security::StartTls {
             // A session that is already signed in cannot be ours: someone is in between.
-            if greeting == "PREAUTH" || !c.run(Cmd::new("STARTTLS")).await?.ok { return Err(Error::Server("the server does not offer an encrypted connection".into())); }
+            if greeting == "PREAUTH" || !c.run(Cmd::new("STARTTLS")).await?.ok { return Err(Error::Server(t!("the server does not offer an encrypted connection").into())); }
             c.conn = c.conn.upgrade().await?;
             c.caps.clear();
         }
@@ -247,7 +247,7 @@ impl Imap {
             while !self.collect(&tag, &mut r).await? { self.conn.send(format!("{}\r\n", pending.take().unwrap_or_default()).as_bytes()).await?; }
             r
         } else if self.has("LOGINDISABLED") {
-            return Err(Error::Server("the server does not accept passwords on this connection".into()));
+            return Err(Error::Server(t!("the server does not accept passwords on this connection").into()));
         } else {
             let Auth::Password(p) = auth else { unreachable!("tokens are handled above") };
             self.run(Cmd::new("LOGIN ").string(user).raw(" ").string(p)).await?
@@ -255,7 +255,7 @@ impl Imap {
         if !r.ok {
             let busy = ["UNAVAILABLE", "INUSE", "LIMIT", "SERVERBUG"].iter().any(|c| r.code(c).is_some()) || r.text.to_lowercase().contains("too many");
             if r.code("WEBALERT").is_some() { return Err(Error::SignIn(WEB_LOGIN.into())); }
-            return Err(if busy { Error::Busy(r.text) } else { Error::SignIn(format!("The mail server refused this sign-in ({})", r.text)) });
+            return Err(if busy { Error::Busy(r.text) } else { Error::SignIn(t!("The mail server refused this sign-in ({})", r.text)) });
         }
         self.caps.clear();
         self.learn(&r.codes);
@@ -291,7 +291,7 @@ impl Imap {
             let (n, response) = self.read().await?;
             // Small responses take far more room in memory than on the wire.
             size += n + 128;
-            if size > MAX_REPLY { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+            if size > MAX_REPLY { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
             match response {
                 None => r.skipped += 1,
                 Some(Response::Continue) => return Ok(false),
@@ -299,7 +299,7 @@ impl Imap {
                 Some(Response::Status { tag: t, status, code, text }) => {
                     if !code.is_empty() { r.codes.push(code); }
                     if t == tag { r.ok = status == "OK"; r.text = text; return Ok(true); }
-                    if status == "BYE" { return Err(Error::Network(format!("the server ended the session: {text}"))); }
+                    if status == "BYE" { return Err(Error::Network(t!("the server ended the session: {text}"))); }
                 }
             }
         }
@@ -354,7 +354,7 @@ impl Imap {
         cmd.last().extend_from_slice(&criteria.0[0]);
         cmd.0.extend_from_slice(&criteria.0[1..]);
         let r = self.run(cmd).await?.expect("Could not search a folder")?;
-        if r.skipped > 0 { return Err(Error::Server("the search result could not be read".into())); }
+        if r.skipped > 0 { return Err(Error::Server(t!("the search result could not be read").into())); }
         let mut v: Vec<u32> = r.untagged("SEARCH").flatten().filter_map(Val::num).collect();
         v.sort_unstable();
         v.dedup();
@@ -381,7 +381,7 @@ impl Imap {
     pub async fn idle(&mut self, wake: &Notify, limit: Duration) -> Result<()> {
         if !self.has("IDLE") {
             tokio::select! { _ = wake.notified() => {} _ = sleep(limit) => {} }
-            let alive = timeout(patience().min(QUICK), self.run(Cmd::new("NOOP"))).await.unwrap_or_else(|_| Err(Error::Network("the server stopped answering".into())));
+            let alive = timeout(patience().min(QUICK), self.run(Cmd::new("NOOP"))).await.unwrap_or_else(|_| Err(Error::Network(t!("the server stopped answering").into())));
             return alive.map(drop);
         }
         // Some servers repeat the current count when IDLE starts; that is not news.
@@ -401,7 +401,7 @@ impl Imap {
             tokio::select! {
                 got = self.conn.readable() => {
                     got?;
-                    match timeout(patience(), self.read()).await.map_err(|_| Error::Network("the server stopped answering".into()))??.1 {
+                    match timeout(patience(), self.read()).await.map_err(|_| Error::Network(t!("the server stopped answering").into()))??.1 {
                         Some(Response::Data(d)) => r.data = vec![d],
                         Some(Response::Status { status, text, .. }) if status == "BYE" => return Err(Error::Network(text)),
                         _ => {}
@@ -413,7 +413,7 @@ impl Imap {
         }
         self.conn.send(b"DONE\r\n").await?;
         let done = async { while !self.collect(&tag, &mut r).await? {} Ok(()) };
-        timeout(patience().min(QUICK), done).await.unwrap_or_else(|_| Err(Error::Network("the server stopped answering".into())))
+        timeout(patience().min(QUICK), done).await.unwrap_or_else(|_| Err(Error::Network(t!("the server stopped answering").into())))
     }
 }
 

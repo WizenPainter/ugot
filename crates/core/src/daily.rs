@@ -21,9 +21,9 @@ impl Store {
     /// New mail from this address goes to Trash or Spam from now on. What is here already stays where it is.
     pub fn block(&self, email: &str, goes_to: Role) -> Result<()> {
         let email = email.trim().to_lowercase();
-        if !matches!(goes_to, Role::Trash | Role::Spam) { return Err(Error::Invalid("Blocked mail goes to Trash or Spam".into())); }
-        if !actions::valid_email(&email) { return Err(Error::Invalid(format!("\"{email}\" is not an email address"))); }
-        if self.accounts()?.iter().any(|a| a.email == email) { return Err(Error::Invalid("That is your own address".into())); }
+        if !matches!(goes_to, Role::Trash | Role::Spam) { return Err(Error::Invalid(t!("Blocked mail goes to Trash or Spam").into())); }
+        if !actions::valid_email(&email) { return Err(Error::Invalid(t!("\"{email}\" is not an email address"))); }
+        if self.accounts()?.iter().any(|a| a.email == email) { return Err(Error::Invalid(t!("That is your own address").into())); }
         self.write().execute("INSERT INTO blocked VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET goes_to = excluded.goes_to", params![email, goes_to, now_ms()])?;
         self.emit(Event::Changed);
         Ok(())

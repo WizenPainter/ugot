@@ -86,16 +86,16 @@ fn header(o: &mut String, m: &Message, x: &Around) {
     if name != email { let _ = write!(o, r#"<span class="mail"><bdi>{}</bdi></span>"#, escape(&email)); }
     let _ = write!(o, r#"<time title="{}">{}</time></div><div class="snip">{}</div></div></summary>"#, escape(&format::full_date(m.date)), escape(&format::long_date(m.date)), escape(&m.snippet));
     let _ = write!(o, r#"<details class="more"><summary><span class="to">{}</span><b></b></summary><dl>"#, escape(&who::summary(m, x.accounts, x.known)));
-    line(o, "From", m.id, 'f', std::slice::from_ref(&m.from), x.known);
-    line(o, "Reply to", m.id, 'r', &m.reply_to, x.known);
-    line(o, "To", m.id, 't', &m.to, x.known);
-    line(o, "Cc", m.id, 'c', &m.cc, x.known);
-    line(o, "Bcc", m.id, 'b', m.bcc.as_deref().unwrap_or_default(), x.known);
+    line(o, t!("From"), m.id, 'f', std::slice::from_ref(&m.from), x.known);
+    line(o, t!("Reply to"), m.id, 'r', &m.reply_to, x.known);
+    line(o, t!("To"), m.id, 't', &m.to, x.known);
+    line(o, t!("Cc"), m.id, 'c', &m.cc, x.known);
+    line(o, t!("Bcc"), m.id, 'b', m.bcc.as_deref().unwrap_or_default(), x.known);
     if x.unsure.contains(&m.id) { o.push_str("<dt>Bcc</dt><dd class=\"m\">Not known. The copy on the server does not say whether there was one.</dd>") }
     let _ = write!(o, "<dt>Date</dt><dd>{}</dd>", escape(&format::full_date(m.date)));
     if let Some(a) = x.accounts.iter().find(|a| a.id == m.account_id) {
         let title = if a.title() == a.email { escape(&a.email) } else { format!("{} <span>&lt;{}&gt;</span>", escape(a.title()), escape(&a.email)) };
-        let _ = write!(o, "<dt>{}</dt><dd>{title}</dd>", if who::is_mine(m, x.accounts) { "Sent with" } else { "Arrived in" });
+        let _ = write!(o, "<dt>{}</dt><dd>{title}</dd>", if who::is_mine(m, x.accounts) { t!("Sent with") } else { t!("Arrived in") });
     }
     o.push_str("</dl></details>");
     for w in who::odd(m, x.accounts) { let _ = write!(o, r#"<p class="odd">{}</p>"#, escape(&w)); }

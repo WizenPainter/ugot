@@ -3,6 +3,8 @@
 //! MCP server all read and change mail the same way.
 
 extern crate self as ugot_core;
+#[macro_use]
+extern crate ugot_say;
 
 pub mod actions;
 pub mod classify;

@@ -34,7 +34,7 @@ pub async fn run(shared: Arc<Shared>) {
 
 async fn deliver(shared: &Arc<Shared>, item: OutboxItem) {
     let failed = |e: &Error| { let _ = shared.store.send_failed(item.id, &e.to_string()); };
-    let account = match shared.store.account(item.draft.account_id) { Ok(Some(a)) => a, _ => return failed(&Error::Invalid("This account is no longer here".into())) };
+    let account = match shared.store.account(item.draft.account_id) { Ok(Some(a)) => a, _ => return failed(&Error::Invalid(t!("This account is no longer here").into())) };
     let raw = match send(shared, &account, &item).await {
         Ok(raw) => raw,
         Err((e, at_the_door)) => {
@@ -88,7 +88,7 @@ async fn send(shared: &Shared, account: &Account, item: &OutboxItem) -> Result<V
 }
 
 async fn file_in_sent(shared: &Shared, account: &Account, raw: &[u8]) -> Result<()> {
-    let Some(sent) = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent) else { return Err(Error::Server("no Sent folder yet".into())) };
+    let Some(sent) = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent) else { return Err(Error::Server(t!("no Sent folder yet").into())) };
     let mut imap = shared.imap(account).await?;
     imap.run(crate::imap::Cmd::new("APPEND ").string(&sent.path).raw(" (\\Seen) ").literal(raw)).await?.expect("Could not save to Sent")?;
     let _ = imap.run(crate::imap::Cmd::new("LOGOUT")).await;
@@ -110,9 +110,9 @@ pub fn quote_head(s: &Message, mode: ReplyMode) -> String {
 
 async fn compose(shared: &Shared, account: &Account, item: &OutboxItem) -> Result<Vec<u8>> {
     let d = &item.draft;
-    if let Some(bad) = d.to.iter().chain(&d.cc).chain(&d.bcc).chain([&account.email]).find(|a| !valid_email(a)) { return Err(Error::Invalid(format!("\"{}\" is not an email address", one_line(bad, 200)))); }
+    if let Some(bad) = d.to.iter().chain(&d.cc).chain(&d.bcc).chain([&account.email]).find(|a| !valid_email(a)) { return Err(Error::Invalid(t!("\"{}\" is not an email address", one_line(bad, 200)))); }
     let source = match d.source_id { Some(id) => shared.store.message(id)?.filter(|m| m.account_id == account.id), None => None };
-    if source.is_none() && d.mode == ReplyMode::Forward { return Err(Error::Invalid("The message to forward is no longer here".into())); }
+    if source.is_none() && d.mode == ReplyMode::Forward { return Err(Error::Invalid(t!("The message to forward is no longer here").into())); }
 
     let mut text = if account.signature.trim().is_empty() { d.body.clone() } else { format!("{}\n\n{}", d.body, account.signature) };
     let mut html = rich::html(&d.body);

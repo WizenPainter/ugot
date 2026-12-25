@@ -91,8 +91,8 @@ impl Render for Why {
         use gpui_kit::component::{button::{Button, ButtonVariants}, v_flex, ActiveTheme};
         let c = cx.theme().colors;
         v_flex().size_full().p_6().gap_4().bg(c.background).text_color(c.foreground).text_size(px(14.))
-            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Ugot could not open"))
+            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(t!("Ugot could not open")))
             .child(div().id("why").flex_1().min_h_0().overflow_y_scroll().child(self.0.clone()))
-            .child(div().flex().justify_end().child(Button::new("quit").primary().label("Quit").on_click(|_, _, cx| cx.quit())))
+            .child(div().flex().justify_end().child(Button::new("quit").primary().label(t!("Quit")).on_click(|_, _, cx| cx.quit())))
     }
 }

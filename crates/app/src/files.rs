@@ -28,11 +28,11 @@ pub fn risk(name: &str) -> Option<&'static str> {
         "app" | "pkg" | "mpkg" | "dmg" | "iso" | "command" | "tool" | "sh" | "bash" | "zsh" | "csh" | "fish" | "terminal" | "scpt" | "scptd" | "applescript" | "osax" | "workflow" | "action" | "shortcut" | "jar" | "jnlp" | "py" | "pyc" | "pyw" | "rb"
             | "pl" | "php" | "js" | "jse" | "mjs" | "vbs" | "vbe" | "wsf" | "wsh" | "ps1" | "exe" | "msi" | "com" | "bat" | "cmd" | "scr" | "pif" | "lnk" | "hta" | "cpl" | "reg" | "dylib" | "so" | "kext" | "bundle" | "prefpane" | "saver" | "qlgenerator" | "xpc" | "plugin" | "xip"
             | "msix" | "msixbundle" | "appx" | "appxbundle" | "appinstaller" | "msp" | "mst" | "vb" | "ws" | "wsc" | "sct" | "psm1" | "psd1" | "application" | "gadget" | "msc" | "chm" | "scf" | "library-ms" | "search-ms" | "img" | "vhd" | "vhdx" | "ade" | "adp" | "mdb"
-            | "appimage" | "run" | "desktop" | "deb" | "rpm" | "flatpak" | "flatpakref" | "snap" | "bin" | "elf" => Some(concat!("It can run a program on ", crate::words::here!(), ".")),
-        "mobileconfig" | "configprofile" | "provisionprofile" => Some(concat!("It can change the settings of ", crate::words::here!(), ".")),
-        "docm" | "dotm" | "xlsm" | "xltm" | "xlam" | "pptm" | "potm" | "ppam" | "xll" | "slk" | "iqy" => Some("It can contain macros, which are programs."),
-        "html" | "htm" | "xhtml" | "shtml" | "svg" | "webarchive" | "webloc" | "inetloc" | "fileloc" | "url" | "ics" | "vcf" => Some("It can lead to a web page or change something in another app."),
-        "" => Some("Its name does not tell what it is."),
+            | "appimage" | "run" | "desktop" | "deb" | "rpm" | "flatpak" | "flatpakref" | "snap" | "bin" | "elf" => Some(&*Box::leak(t!("It can run a program on {here}.", here = crate::words::here()).into_boxed_str())),
+        "mobileconfig" | "configprofile" | "provisionprofile" => Some(&*Box::leak(t!("It can change the settings of {here}.", here = crate::words::here()).into_boxed_str())),
+        "docm" | "dotm" | "xlsm" | "xltm" | "xlam" | "pptm" | "potm" | "ppam" | "xll" | "slk" | "iqy" => Some(t!("It can contain macros, which are programs.")),
+        "html" | "htm" | "xhtml" | "shtml" | "svg" | "webarchive" | "webloc" | "inetloc" | "fileloc" | "url" | "ics" | "vcf" => Some(t!("It can lead to a web page or change something in another app.")),
+        "" => Some(t!("Its name does not tell what it is.")),
         _ => None,
     }
 }
@@ -68,7 +68,7 @@ pub fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
 fn quarantine(_: &Path) {}
 /// "From the internet": Windows asks before it runs, and Office opens it in a safe view.
 #[cfg(windows)]
-fn quarantine(path: &Path) { let mut p = path.as_os_str().to_owned(); p.push(":Zone.Identifier"); let _ = std::fs::write(p, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+fn quarantine(path: &Path) { let mut p = path.as_os_str().to_owned(); p.push(t!(":Zone.Identifier")); let _ = std::fs::write(p, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) {
     use std::os::unix::ffi::OsStrExt;

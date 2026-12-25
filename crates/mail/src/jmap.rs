@@ -66,7 +66,7 @@ pub async fn locate(s: &ServerSettings) -> Result<Url> {
         if !res.status().is_redirection() { break; }
         let to = res.headers().get(header::LOCATION).and_then(|l| l.to_str().ok()).and_then(|l| url.join(l).ok());
         let near = |u: &Url| u.origin() == url.origin();
-        url = to.filter(|u| hop <= 3 && (near(u) || may_follow(hop, u))).ok_or_else(|| Error::Server("this JMAP address leads nowhere".into()))?;
+        url = to.filter(|u| hop <= 3 && (near(u) || may_follow(hop, u))).ok_or_else(|| Error::Server(t!("this JMAP address leads nowhere").into()))?;
     }
     Ok(url)
 }
@@ -83,7 +83,7 @@ async fn read(judge: &Judge, mut res: Response, max: usize) -> Result<Vec<u8>> {
     let mut body = vec![];
     while let Some(c) = res.chunk().await.map_err(|e| offline(judge, &e))? {
         body.extend_from_slice(&c);
-        if body.len() > max { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+        if body.len() > max { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
     }
     Ok(body)
 }
@@ -92,7 +92,7 @@ fn refused(status: StatusCode, body: &[u8]) -> Error {
     let detail = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["detail"].as_str().or(v["title"].as_str()).map(|s| one_line(s, 200)));
     let text = detail.unwrap_or_else(|| format!("the server answered {status}"));
     match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::SignIn(format!("The mail server refused this sign-in ({text})")),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::SignIn(t!("The mail server refused this sign-in ({text})")),
         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => Error::Busy(text),
         StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => Error::Network(text),
         _ => Error::Server(text),
@@ -108,26 +108,26 @@ impl Jmap {
         let guess = if matches!(auth, Auth::Token(_)) || secret.starts_with("fmu") || secret.len() >= 60 { Scheme::Bearer } else { Scheme::Basic };
         let other = if guess == Scheme::Basic { Scheme::Bearer } else { Scheme::Basic };
         let order = match known { Some(k) => vec![k], None => vec![guess, other] };
-        let mut last = Error::SignIn("The mail server refused this sign-in".into());
+        let mut last = Error::SignIn(t!("The mail server refused this sign-in").into());
         for scheme in order {
             let value = match scheme { Scheme::Bearer => format!("Bearer {secret}"), Scheme::Basic => format!("Basic {}", BASE64_STANDARD.encode(format!("{}:{secret}", s.username))) };
-            let mut credentials = header::HeaderValue::from_str(&value).map_err(|_| Error::SignIn("The password contains a character that cannot be sent".into()))?;
+            let mut credentials = header::HeaderValue::from_str(&value).map_err(|_| Error::SignIn(t!("The password contains a character that cannot be sent").into()))?;
             credentials.set_sensitive(true);
             let res = http.get(url.clone()).header(header::AUTHORIZATION, &credentials).header(header::ACCEPT, "application/json").timeout(Duration::from_secs(60)).send().await.map_err(|e| offline(&judge, &e))?;
             let status = res.status();
-            if status.is_redirection() { return Err(Error::Server("the JMAP address has moved. Add the account again to find it".into())); }
+            if status.is_redirection() { return Err(Error::Server(t!("the JMAP address has moved. Add the account again to find it").into())); }
             let body = read(&judge, res, 1 << 20).await?;
             if status == StatusCode::UNAUTHORIZED { last = refused(status, &body); continue; }
             if !status.is_success() { return Err(refused(status, &body)); }
-            let session: Session = serde_json::from_slice(&body).map_err(|_| Error::Server("this does not look like a JMAP server".into()))?;
+            let session: Session = serde_json::from_slice(&body).map_err(|_| Error::Server(t!("this does not look like a JMAP server").into()))?;
             return Self::enter(http, judge, credentials, url, session, scheme);
         }
         Err(last)
     }
 
     fn enter(http: reqwest::Client, judge: Judge, credentials: header::HeaderValue, base: Url, session: Session, scheme: Scheme) -> Result<Self> {
-        let account = session.primary_accounts.get(MAIL).cloned().filter(|a| session.accounts.contains_key(a)).ok_or_else(|| Error::Server("this sign-in gives no access to mail".into()))?;
-        if session.accounts[&account].is_read_only { return Err(Error::Server("this sign-in may only read mail. Ugot also needs permission to change it".into())); }
+        let account = session.primary_accounts.get(MAIL).cloned().filter(|a| session.accounts.contains_key(a)).ok_or_else(|| Error::Server(t!("this sign-in gives no access to mail").into()))?;
+        if session.accounts[&account].is_read_only { return Err(Error::Server(t!("this sign-in may only read mail. Ugot also needs permission to change it").into())); }
         let limit = |k: &str, most: usize| session.capabilities.get(CORE).and_then(|c| c[k].as_u64()).map_or(most, |n| (n as usize).clamp(1, most));
         let (max_get, max_set) = (limit("maxObjectsInGet", 500), limit("maxObjectsInSet", 100));
         Ok(Self { http, judge, credentials, base, session, account, scheme, max_get, max_set })
@@ -140,7 +140,7 @@ impl Jmap {
         let mut s = template.to_string();
         for (k, v) in blanks { s = s.replace(&format!("{{{k}}}"), &url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>().replace('+', "%20")); }
         // A server out on the network has no business sending us to this computer.
-        self.base.join(&s).ok().filter(|u| is_safe(u) && (!is_loopback(u) || is_loopback(&self.base))).ok_or_else(|| Error::Server("the server gave an address that is not safe to use".into()))
+        self.base.join(&s).ok().filter(|u| is_safe(u) && (!is_loopback(u) || is_loopback(&self.base))).ok_or_else(|| Error::Server(t!("the server gave an address that is not safe to use").into()))
     }
 
     async fn send(&self, r: reqwest::RequestBuilder, max: usize) -> Result<Vec<u8>> {
@@ -157,7 +157,7 @@ impl Jmap {
         if self.can_send() { using.push(SUBMISSION); }
         let body = serde_json::to_vec(&json!({ "using": using, "methodCalls": calls })).map_err(|e| Error::Invalid(e.to_string()))?;
         let r = self.http.post(self.address(&self.session.api_url, &[])?).header(header::CONTENT_TYPE, "application/json").timeout(Duration::from_secs(120)).body(body);
-        let mut v: Value = serde_json::from_slice(&self.send(r, MAX_ANSWER).await?).map_err(|_| Error::Server("the server gave an unreadable answer".into()))?;
+        let mut v: Value = serde_json::from_slice(&self.send(r, MAX_ANSWER).await?).map_err(|_| Error::Server(t!("the server gave an unreadable answer").into()))?;
         let mut out: [Answer; N] = std::array::from_fn(|_| Err("noAnswer".into()));
         for r in v["methodResponses"].as_array_mut().into_iter().flatten() {
             let Some(slot) = r[2].as_str().and_then(|i| i.parse::<usize>().ok()).and_then(|i| out.get_mut(i)) else { continue };
@@ -168,7 +168,7 @@ impl Jmap {
     }
     pub async fn one(&self, name: &str, args: Value) -> Result<Value> {
         let [a] = self.call([(name, args)]).await?;
-        a.map_err(|e| Error::Server(format!("the server could not do this: {e}")))
+        a.map_err(|e| Error::Server(t!("the server could not do this: {e}")))
     }
 
     pub async fn download(&self, blob: &str, max: usize) -> Result<Vec<u8>> {
@@ -180,7 +180,7 @@ impl Jmap {
         let url = self.address(&self.session.upload_url, &[("accountId", &self.account)])?;
         let r = self.http.post(url).header(header::CONTENT_TYPE, "message/rfc822").body(data.to_vec());
         let v: Value = serde_json::from_slice(&self.send(r, 1 << 20).await?).unwrap_or_default();
-        v["blobId"].as_str().map(Into::into).ok_or_else(|| Error::Server("the server did not take the message".into()))
+        v["blobId"].as_str().map(Into::into).ok_or_else(|| Error::Server(t!("the server did not take the message").into()))
     }
 
     /// Hears about changes as they happen, if the server offers that.

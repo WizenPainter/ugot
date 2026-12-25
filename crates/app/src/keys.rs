@@ -6,7 +6,7 @@
 //! the ⌘ of a Mac and the Ctrl of other keyboards. `native` and `stroke` are the only places that know the difference.
 
 use crate::commands::{Cmd, Do, COMMANDS, EVERYWHERE, SHEET};
-use ugot_core::Store;
+use ugot_core::{lang::mark, Store};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -65,23 +65,23 @@ fn commands() -> Vec<Row> {
     let mut order: Vec<&crate::commands::Command> = COMMANDS.iter().collect();
     order.sort_by_key(|c| (c.cmd != Cmd::Palette, SHEET.iter().position(|s| s.1.contains(&c.cmd)).map_or(SHEET.len(), |i| if SHEET[i].0 == "Ugot" { 0 } else { i + 1 })));
     let mut out: Vec<Row> = order.iter().map(|c| Row {
-        id: id(c.cmd), group: SHEET.iter().find(|s| s.1.contains(&c.cmd)).map_or("More commands", |s| s.0).into(), label: c.label.into(), words: c.words.into(),
+        id: id(c.cmd), group: SHEET.iter().find(|s| s.1.contains(&c.cmd)).map_or(mark("More commands"), |s| s.0).into(), label: c.label.into(), words: c.words.into(),
         usual: c.keys.iter().map(|k| k.to_string()).collect(), what: What::Cmd(c.cmd),
     }).collect();
     let at = out.iter().rposition(|r| r.group == "Go to").map_or(out.len(), |i| i + 1);
-    out.splice(at..at, (0..9u8).map(|n| Row { id: id(Cmd::Scope(n)), group: "Go to".into(), label: format!("Line {} under Accounts", n + 1).into(), words: "switch account group sidebar".into(), usual: vec![format!("cmd-{}", n + 1)], what: What::Cmd(Cmd::Scope(n)) }));
+    out.splice(at..at, (0..9u8).map(|n| Row { id: id(Cmd::Scope(n)), group: "Go to".into(), label: t!("Line {} under Accounts", n + 1).into(), words: "switch account group sidebar".into(), usual: vec![format!("cmd-{}", n + 1)], what: What::Cmd(Cmd::Scope(n)) }));
     out
 }
 
 /// Better names than those in the code. An action that is not here is listed all the same.
 const NAMES: &[(&str, &str)] = &[
-    ("ugot::Quit", "Quit Ugot"), ("ugot::Hide", "Hide Ugot"), ("ugot::Minimize", "Minimise the window"), ("ugot::CloseWindow", "Close the window"), ("ugot::Zoom", "Zoom the window"), ("ugot::FullScreen", "Full screen"),
-    ("composer::SendNow", "Send"), ("composer::SendArchive", "Send and archive"), ("composer::Leave", "Save as a draft and close"), ("composer::MakeLink", "Link"), ("composer::Bullets", "List"), ("composer::Numbers", "Numbered list"), ("composer::QuoteLines", "Quote"), ("composer::NewLine", "Go on with the list on a new line"),
-    ("palette::Up", "Line above"), ("palette::Down", "Line below"), ("palette::Choose", "Do it"), ("palette::Back", "One step back, or close"), ("palette::Erase", "One step back, when nothing is typed"),
-    ("recipients::Up", "Name above"), ("recipients::Down", "Name below"), ("recipients::Take", "Take this name"), ("recipients::Next", "Take this name and go on"), ("recipients::Erase", "Remove the last one, when nothing is typed"), ("recipients::Shut", "Close the list of names"),
-    ("person::Close", "Close the card"), ("connect::Back", "One step back, or close"), ("settings::Leave", "Close"), ("sidebar::Cancel", "Leave the name as it was"), ("find::CloseFind", "Close"), ("find::Do", "Find previous"),
+    ("ugot::Quit", mark("Quit Ugot")), ("ugot::Hide", mark("Hide Ugot")), ("ugot::Minimize", mark("Minimise the window")), ("ugot::CloseWindow", mark("Close the window")), ("ugot::Zoom", mark("Zoom the window")), ("ugot::FullScreen", mark("Full screen")),
+    ("composer::SendNow", mark("Send")), ("composer::SendArchive", mark("Send and archive")), ("composer::Leave", mark("Save as a draft and close")), ("composer::MakeLink", mark("Link")), ("composer::Bullets", mark("List")), ("composer::Numbers", mark("Numbered list")), ("composer::QuoteLines", mark("Quote")), ("composer::NewLine", mark("Go on with the list on a new line")),
+    ("palette::Up", mark("Line above")), ("palette::Down", mark("Line below")), ("palette::Choose", mark("Do it")), ("palette::Back", mark("One step back, or close")), ("palette::Erase", mark("One step back, when nothing is typed")),
+    ("recipients::Up", mark("Name above")), ("recipients::Down", mark("Name below")), ("recipients::Take", mark("Take this name")), ("recipients::Next", mark("Take this name and go on")), ("recipients::Erase", mark("Remove the last one, when nothing is typed")), ("recipients::Shut", mark("Close the list of names")),
+    ("person::Close", mark("Close the card")), ("connect::Back", mark("One step back, or close")), ("settings::Leave", mark("Close")), ("sidebar::Cancel", mark("Leave the name as it was")), ("find::CloseFind", mark("Close")), ("find::Do", mark("Find previous")),
 ];
-const GROUPS: &[(&str, &str)] = &[("ugot", "Window"), ("composer", "While writing"), ("palette", "In the command palette"), ("person", "On a person’s card"), ("recipients", "In To, Cc and Bcc"), ("find", "In the find field"), ("settings", "In Settings"), ("sidebar", "While renaming in the sidebar"), ("connect", "While adding an account")];
+const GROUPS: &[(&str, &str)] = &[("ugot", mark("Window")), ("composer", mark("While writing")), ("palette", mark("In the command palette")), ("person", mark("On a person’s card")), ("recipients", mark("In To, Cc and Bcc")), ("find", mark("In the find field")), ("settings", mark("In Settings")), ("sidebar", mark("While renaming in the sidebar")), ("connect", mark("While adding an account"))];
 
 /// What the views have bound themselves. New ones need nothing here.
 fn bound(base: &[KeyBinding]) -> Vec<Row> {
@@ -105,7 +105,7 @@ fn bound(base: &[KeyBinding]) -> Vec<Row> {
     }
     for a in [Box::new(crate::commands::Zoom) as Box<dyn Action>, Box::new(crate::commands::FullScreen)] {
         let id = a.name().to_string();
-        out.push(Row { group: "Window".into(), label: NAMES.iter().find(|n| n.0 == id).map_or("", |n| n.1).into(), words: "".into(), usual: vec![], what: What::Bound(a.into(), vec![None]), id });
+        out.push(Row { group: mark("Window").into(), label: NAMES.iter().find(|n| n.0 == id).map_or("", |n| n.1).into(), words: "".into(), usual: vec![], what: What::Bound(a.into(), vec![None]), id });
     }
     out.sort_by_key(|r| GROUPS.iter().position(|g| r.group == g.1).unwrap_or(GROUPS.len()));
     out
@@ -120,6 +120,8 @@ fn context(b: &KeyBinding) -> String { b.predicate().map(|p| p.to_string()).unwr
 fn area(context: &str) -> &str { match context.split([' ', '>']).next().unwrap_or("") { "ComposerBody" => "Composer", a => a } }
 
 impl Row {
+    /// In the language of the app; `label` and `group` themselves are English, to be compared.
+    pub fn shown(&self) -> SharedString { ugot_core::lang::any(&self.label).into() }
     /// Something the palette offers by its id.
     pub fn entry(id: impl Into<String>, group: impl Into<SharedString>, label: impl Into<SharedString>) -> Self { Self { id: id.into(), group: group.into(), label: label.into(), words: "".into(), usual: vec![], what: What::Entry } }
     fn everywhere(&self) -> bool {
@@ -207,22 +209,22 @@ pub fn judge(row: &Row, keys: &str) -> Verdict {
     let (m, k) = split(one);
     let plain = |s: &str| m == s;
     const MACOS: &[&str] = &["cmd-tab", "cmd-shift-tab", "cmd-space", "cmd-alt-space", "ctrl-space", "cmd-ctrl-space", "cmd-`", "cmd-shift-3", "cmd-shift-4", "cmd-shift-5", "cmd-ctrl-q", "cmd-shift-q", "cmd-alt-escape", "cmd-alt-d", "ctrl-up", "ctrl-down", "ctrl-left", "ctrl-right"];
-    if MAC && keys.split(' ').any(|k| MACOS.contains(&k)) { return Verdict::No("macOS keeps this key for itself, so Ugot would never get it.") }
+    if MAC && keys.split(' ').any(|k| MACOS.contains(&k)) { return Verdict::No(t!("macOS keeps this key for itself, so Ugot would never get it.")) }
     const OTHERS: &[&str] = &["alt-tab", "alt-shift-tab", "alt-escape", "alt-space", "alt-f4", "cmd-escape", "cmd-shift-escape", "cmd-alt-delete"];
-    if !MAC && keys.split(' ').any(|k| OTHERS.contains(&k) || split(k).0.contains("ctrl-")) { return Verdict::No(concat!("Usually ", crate::words::system!(), " keeps this key for itself, so Ugot would never get it.")) }
-    if keys.split(' ').any(|k| ["cmd-c", "cmd-x", "cmd-v"].contains(&k)) { return Verdict::No("This key copies, cuts or pastes.") }
+    if !MAC && keys.split(' ').any(|k| OTHERS.contains(&k) || split(k).0.contains("ctrl-")) { return Verdict::No(t!("Usually this system keeps this key for itself, so Ugot would never get it.")) }
+    if keys.split(' ').any(|k| ["cmd-c", "cmd-x", "cmd-v"].contains(&k)) { return Verdict::No(t!("This key copies, cuts or pastes.")) }
     let usual = row.usual.iter().any(|u| u == keys);
     let text = row.in_text();
     let wide = row.spots(keys).contains(&"Ugot") || row.spots(keys).contains(&"") || text;
     if wide && !usual {
-        if ["cmd-a", "cmd-z", "cmd-shift-z"].contains(&one) { return Verdict::No("This key selects or undoes text while you write.") }
-        if ["left", "right", "up", "down", "backspace", "delete", "home", "end"].contains(&k) { return Verdict::No("This key moves through text or deletes it while you write.") }
-        if text && !f_key(k) && (plain("") || plain("shift-") || plain("alt-") || plain("alt-shift-")) && !["enter", "escape", "tab"].contains(&k) { return Verdict::No(if MAC { "You could no longer type this. Add ⌘ or ⌃." } else { "You could no longer type this. Add Ctrl." }) }
-        if plain("ctrl-") && k.len() == 1 && "abdefhknptvwy".contains(k) { return Verdict::Warn("macOS uses this key to move or delete in text fields. That would no longer work.") }
-        if row.spots(keys).contains(&"") && types(keys) { return Verdict::No(if MAC { "This works everywhere, also while you write. Add ⌘ or ⌃." } else { "This works everywhere, also while you write. Add Ctrl." }) }
+        if ["cmd-a", "cmd-z", "cmd-shift-z"].contains(&one) { return Verdict::No(t!("This key selects or undoes text while you write.")) }
+        if ["left", "right", "up", "down", "backspace", "delete", "home", "end"].contains(&k) { return Verdict::No(t!("This key moves through text or deletes it while you write.")) }
+        if text && !f_key(k) && (plain("") || plain("shift-") || plain("alt-") || plain("alt-shift-")) && !["enter", "escape", "tab"].contains(&k) { return Verdict::No(if MAC { t!("You could no longer type this. Add ⌘ or ⌃.") } else { t!("You could no longer type this. Add Ctrl.") }) }
+        if plain("ctrl-") && k.len() == 1 && "abdefhknptvwy".contains(k) { return Verdict::Warn(t!("macOS uses this key to move or delete in text fields. That would no longer work.")) }
+        if row.spots(keys).contains(&"") && types(keys) { return Verdict::No(if MAC { t!("This works everywhere, also while you write. Add ⌘ or ⌃.") } else { t!("This works everywhere, also while you write. Add Ctrl.") }) }
     }
-    if !MAC && wide && !usual && m.contains("cmd-alt-") && !f_key(k) { return Verdict::Warn("On some keyboards this key types a sign.") }
-    if text && k == "tab" && !usual { return Verdict::Warn("Tab would no longer go to the next field.") }
+    if !MAC && wide && !usual && m.contains("cmd-alt-") && !f_key(k) { return Verdict::Warn(t!("On some keyboards this key types a sign.")) }
+    if text && k == "tab" && !usual { return Verdict::Warn(t!("Tab would no longer go to the next field.")) }
     Verdict::Fine
 }
 
@@ -231,14 +233,14 @@ pub fn judge(row: &Row, keys: &str) -> Verdict {
 pub struct Set { pub name: &'static str, pub label: &'static str, pub about: &'static str, keys: &'static [(Cmd, &'static [&'static str])] }
 /// What each app documents for the same thing. The rest keeps Ugot's keys.
 pub const SETS: &[Set] = &[
-    Set { name: "", label: "Ugot", about: "The usual keys.", keys: &[] },
-    Set { name: "superhuman", label: "Superhuman", about: "As Superhuman has them.", keys: &[
+    Set { name: "", label: "Ugot", about: mark("The usual keys."), keys: &[] },
+    Set { name: "superhuman", label: "Superhuman", about: mark("As Superhuman has them."), keys: &[
         (Cmd::MoveToInbox, &["shift-e"]), (Cmd::Zero, &[]), (Cmd::Label, &["l"]), (Cmd::Categorize, &["t"]), (Cmd::Trash, &["#", "backspace", "delete", "cmd-backspace"]),
         (Cmd::GoSpam, &["g !"]), (Cmd::GoTrash, &["g #"]), (Cmd::First, &["cmd-up", "g g", "home"]), (Cmd::Last, &["cmd-down", "shift-g", "end"]),
         (Cmd::Scope(0), &["ctrl-1", "cmd-1"]), (Cmd::Scope(1), &["ctrl-2", "cmd-2"]), (Cmd::Scope(2), &["ctrl-3", "cmd-3"]), (Cmd::Scope(3), &["ctrl-4", "cmd-4"]), (Cmd::Scope(4), &["ctrl-5", "cmd-5"]),
         (Cmd::Scope(5), &["ctrl-6", "cmd-6"]), (Cmd::Scope(6), &["ctrl-7", "cmd-7"]), (Cmd::Scope(7), &["ctrl-8", "cmd-8"]), (Cmd::Scope(8), &["ctrl-9", "cmd-9"]),
     ] },
-    Set { name: "gmail", label: "Gmail", about: "As Gmail has them.", keys: &[
+    Set { name: "gmail", label: "Gmail", about: mark("As Gmail has them."), keys: &[
         (Cmd::Trash, &["#", "backspace", "delete", "cmd-backspace"]), (Cmd::Snooze, &["b"]), (Cmd::Mute, &["m"]), (Cmd::Label, &["l"]), (Cmd::Categorize, &["t"]), (Cmd::Summarize, &["shift-m"]),
         (Cmd::ToggleRead, &[]), (Cmd::MarkRead, &["shift-i"]), (Cmd::MarkUnread, &["shift-u"]), (Cmd::MoveToInbox, &[]), (Cmd::Unread, &[]), (Cmd::Back, &["u", "escape"]),
         (Cmd::MarkAll, &["* a", "cmd-a"]), (Cmd::GoSnoozed, &["g b"]), (Cmd::GoArchive, &["g a", "g e"]), (Cmd::GoTrash, &["g #"]), (Cmd::GoSpam, &["g !"]),
@@ -392,10 +394,10 @@ struct File { #[serde(alias = "courier_shortcuts")] ugot_shortcuts: u32, #[serde
 pub fn export() -> String { serde_json::to_string_pretty(&File { ugot_shortcuts: 1, saved: saved() }).unwrap_or_default() }
 /// What a file says, and how many of its keys can not be used here.
 pub fn import(text: &str) -> Result<(Saved, usize), String> {
-    let f: File = serde_json::from_str(text).map_err(|_| "This is not a file with Ugot shortcuts.".to_string())?;
+    let f: File = serde_json::from_str(text).map_err(|_| t!("This is not a file with Ugot shortcuts.").to_string())?;
     let f = File { saved: f.saved.renamed(), ..f };
-    if f.ugot_shortcuts != 1 { return Err("This file is from a newer Ugot.".into()) }
-    if !f.saved.set.is_empty() && set(&f.saved.set).name != f.saved.set || f.saved.own.len() > 2000 { return Err("This file names a set of shortcuts that is not known here.".into()) }
+    if f.ugot_shortcuts != 1 { return Err(t!("This file is from a newer Ugot.").into()) }
+    if !f.saved.set.is_empty() && set(&f.saved.set).name != f.saved.set || f.saved.own.len() > 2000 { return Err(t!("This file names a set of shortcuts that is not known here.").into()) }
     let asked: usize = f.saved.own.values().map(|k| k.len()).sum();
     let map = LIVE.with_borrow(|l| resolve(&l.rows, &f.saved, &l.layout));
     let own: BTreeMap<_, _> = f.saved.own.keys().map(|id| (id.clone(), map.get(id).cloned().unwrap_or_default())).collect();

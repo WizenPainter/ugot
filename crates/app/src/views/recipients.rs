@@ -109,7 +109,7 @@ impl Recipients {
 
     fn chip(&self, i: usize, a: &Address, cx: &mut Context<Self>) -> impl IntoElement {
         let (c, good) = (cx.theme().colors, valid_email(&a.email));
-        let (name, tip) = (who::clean(a.display()), if good { who::clean(&a.email) } else { format!("“{}” is not an email address. Double click to change it.", who::clean(&a.email)) });
+        let (name, tip) = (who::clean(a.display()), if good { who::clean(&a.email) } else { t!("“{}” is not an email address. Double click to change it.", who::clean(&a.email)) });
         let (drag, edit, this) = (Carried { who: a.clone(), from: cx.weak_entity() }, a.clone(), cx.weak_entity());
         let who_ = a.clone();
         h_flex().id((self.label, i)).h(px(24.)).max_w(px(240.)).pl(px(3.)).pr_2().gap_1().rounded_full().cursor_pointer().bg(if good { c.muted } else { c.danger.opacity(0.13) }).border_1().border_color(if good { c.border } else { c.danger })
@@ -121,9 +121,9 @@ impl Recipients {
             .context_menu(move |menu, _, _| {
                 let copy = |label: &'static str, text: String| PopupMenuItem::new(label).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())));
                 let (one, two, a, b) = (this.clone(), this.clone(), who_.clone(), who_.clone());
-                menu.item(copy("Copy address", who_.email.clone())).item(copy("Copy name and address", who::full(&who_.name, &who_.email))).separator()
-                    .item(PopupMenuItem::new("Edit").on_click(move |_, window, cx| { let _ = one.update(cx, |this, cx| this.edit(&a, window, cx)); }))
-                    .item(PopupMenuItem::new("Remove").on_click(move |_, _, cx| { let _ = two.update(cx, |this, cx| this.remove(&b.email, cx)); }))
+                menu.item(copy(t!("Copy address"), who_.email.clone())).item(copy(t!("Copy name and address"), who::full(&who_.name, &who_.email))).separator()
+                    .item(PopupMenuItem::new(t!("Edit")).on_click(move |_, window, cx| { let _ = one.update(cx, |this, cx| this.edit(&a, window, cx)); }))
+                    .item(PopupMenuItem::new(t!("Remove")).on_click(move |_, _, cx| { let _ = two.update(cx, |this, cx| this.remove(&b.email, cx)); }))
             })
     }
 }

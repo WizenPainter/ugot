@@ -9,12 +9,13 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Selectable, Sizable};
+use ugot_core::lang::{mark, tr};
 use gpui_kit::prelude::FluentBuilder;
 use crate::theme::px;
 use gpui_kit::*;
 
 actions!(connect, [Back]);
-const PASSWORDS: &str = if cfg!(target_os = "macos") { "Passwords stay in your Mac’s Keychain and go only to your mail server." } else if cfg!(windows) { "Passwords stay in Windows Credential Manager and go only to your mail server." } else { "Passwords stay in your keyring and go only to your mail server." };
+const PASSWORDS: &str = if cfg!(target_os = "macos") { mark("Passwords stay in your Mac’s Keychain and go only to your mail server.") } else if cfg!(windows) { mark("Passwords stay in Windows Credential Manager and go only to your mail server.") } else { mark("Passwords stay in your keyring and go only to your mail server.") };
 
 pub fn bind(cx: &mut App) { cx.bind_keys([KeyBinding::new("escape", Back, Some("Connect"))]) }
 
@@ -116,24 +117,24 @@ struct Preset {
 }
 const PRESETS: &[Preset] = &[
     Preset { name: "Google", incoming: ("imap.gmail.com", 993), outgoing: ("smtp.gmail.com", 465), help: "https://support.google.com/accounts/answer/185833",
-        reminder: "Google only takes an app password here, not your normal Google password. It is 16 letters long, and changing your Google password cancels it.",
-        steps: &[("Turn on 2-Step Verification, if it is off", "Open 2-Step Verification", "https://myaccount.google.com/signinoptions/two-step-verification"),
-            ("Create an app password named “Ugot”", "Create app password", "https://myaccount.google.com/apppasswords"), ("Paste the 16 letters below", "", "")] },
+        reminder: mark("Google only takes an app password here, not your normal Google password. It is 16 letters long, and changing your Google password cancels it."),
+        steps: &[(mark("Turn on 2-Step Verification, if it is off"), mark("Open 2-Step Verification"), "https://myaccount.google.com/signinoptions/two-step-verification"),
+            (mark("Create an app password named “Ugot”"), mark("Create app password"), "https://myaccount.google.com/apppasswords"), (mark("Paste the 16 letters below"), "", "")] },
     Preset { name: "iCloud", incoming: ("imap.mail.me.com", 993), outgoing: ("smtp.mail.me.com", 587), help: "https://support.apple.com/102654",
-        reminder: "iCloud only takes an app-specific password here, not your Apple Account password. Changing your Apple password cancels it.",
-        steps: &[("Turn on two-factor authentication, if it is off", "How to turn it on", "https://support.apple.com/102660"),
-            ("Under Sign-In and Security, choose App-Specific Passwords", "Create app password", "https://account.apple.com/account/manage"), ("Paste it below, with the dashes", "", "")] },
+        reminder: mark("iCloud only takes an app-specific password here, not your Apple Account password. Changing your Apple password cancels it."),
+        steps: &[(mark("Turn on two-factor authentication, if it is off"), mark("How to turn it on"), "https://support.apple.com/102660"),
+            (mark("Under Sign-In and Security, choose App-Specific Passwords"), mark("Create app password"), "https://account.apple.com/account/manage"), (mark("Paste it below, with the dashes"), "", "")] },
     Preset { name: "Yahoo", incoming: ("imap.mail.yahoo.com", 993), outgoing: ("smtp.mail.yahoo.com", 465), help: "https://help.yahoo.com/kb/SLN15241.html",
-        reminder: "Yahoo only takes an app password here, not your normal Yahoo password.",
-        steps: &[("Turn on two-step verification, if Yahoo asks for it", "Open security", "https://login.yahoo.com/account/security"),
-            ("Under External connections, create an app password", "Create app password", "https://login.yahoo.com/account/security"), ("Paste it below", "", "")] },
+        reminder: mark("Yahoo only takes an app password here, not your normal Yahoo password."),
+        steps: &[(mark("Turn on two-step verification, if Yahoo asks for it"), mark("Open security"), "https://login.yahoo.com/account/security"),
+            (mark("Under External connections, create an app password"), mark("Create app password"), "https://login.yahoo.com/account/security"), (mark("Paste it below"), "", "")] },
     Preset { name: "AOL", incoming: ("imap.aol.com", 993), outgoing: ("smtp.aol.com", 465), help: "https://help.aol.com/articles/Create-and-manage-app-password",
-        reminder: "AOL only takes an app password here, not your normal AOL password.",
-        steps: &[("Turn on two-step verification, if AOL asks for it", "Open security", "https://login.aol.com/account/security"),
-            ("Create an app password", "Create app password", "https://login.aol.com/account/security"), ("Paste it below", "", "")] },
+        reminder: mark("AOL only takes an app password here, not your normal AOL password."),
+        steps: &[(mark("Turn on two-step verification, if AOL asks for it"), mark("Open security"), "https://login.aol.com/account/security"),
+            (mark("Create an app password"), mark("Create app password"), "https://login.aol.com/account/security"), (mark("Paste it below"), "", "")] },
     Preset { name: "Fastmail", incoming: ("imap.fastmail.com", 993), outgoing: ("smtp.fastmail.com", 465), help: "https://www.fastmail.help/hc/en-us/articles/360058752854",
-        reminder: "Fastmail only takes an app password here (or an API token with JMAP), not your normal password.",
-        steps: &[("Under Connected apps & API tokens, create an app password with access to Mail", "Create app password", "https://app.fastmail.com/settings/security"), ("Paste it below", "", "")] },
+        reminder: mark("Fastmail only takes an app password here (or an API token with JMAP), not your normal password."),
+        steps: &[(mark("Under Connected apps & API tokens, create an app password with access to Mail"), mark("Create app password"), "https://app.fastmail.com/settings/security"), (mark("Paste it below"), "", "")] },
 ];
 fn preset_for(host: &str) -> Option<&'static Preset> {
     let site = |h: &str| h.rsplitn(3, '.').take(2).collect::<Vec<_>>().join(".");
@@ -178,12 +179,12 @@ impl Connect {
     pub fn new(services: Services, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field = |hint: &'static str, secret: bool, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(secret));
         let f = Fields {
-            email: field("you@example.com", false, cx), name: field("As others see it", false, cx), password: field("Password", true, cx),
+            email: field(t!("you@example.com"), false, cx), name: field(t!("As others see it"), false, cx), password: field(t!("Password"), true, cx),
             in_host: field("imap.example.com", false, cx), in_port: field("993", false, cx), out_host: field("smtp.example.com", false, cx), out_port: field("465", false, cx),
-            username: field("Usually your address", false, cx), out_username: field("User name", false, cx), out_password: field("Password", true, cx),
+            username: field(t!("Usually your address"), false, cx), out_username: field(t!("User name"), false, cx), out_password: field(t!("Password"), true, cx),
             jmap: field("https://mail.example.com/.well-known/jmap", false, cx),
-            client_id: field("00000000-0000-0000-0000-000000000000", false, cx), client_secret: field("Client secret", true, cx),
-            title: field("Its address", false, cx), group: field("None", false, cx),
+            client_id: field("00000000-0000-0000-0000-000000000000", false, cx), client_secret: field(t!("Client secret"), true, cx),
+            title: field(t!("Its address"), false, cx), group: field(t!("None"), false, cx),
         };
         let enter = |e: &InputEvent| matches!(e, InputEvent::PressEnter { .. });
         let mut subs = vec![
@@ -282,7 +283,7 @@ impl Connect {
             let (host, port) = split_host(&host.read(cx).value());
             if host.is_empty() || host.contains(char::is_whitespace) { return Err(missing) }
             let security = self.security[side as usize].clone();
-            let port = match port { Some(p) => p, None => match self.text(self.port(side), cx).as_str() { "" => default_port(side, self.protocol, &security), p => p.parse().map_err(|_| "A port is a number, such as 993")? } };
+            let port = match port { Some(p) => p, None => match self.text(self.port(side), cx).as_str() { "" => default_port(side, self.protocol, &security), p => p.parse().map_err(|_| t!("A port is a number, such as 993"))? } };
             Ok(Endpoint { trusted: self.trusted[side as usize].clone(), ..Endpoint::new(host, port, security) })
         };
         if self.protocol == Protocol::Jmap {
@@ -293,9 +294,9 @@ impl Connect {
             return Ok(ServerSettings { protocol: Protocol::Jmap, jmap_url: Some(url.clone()), ..ServerSettings::imap(e.clone(), e, username) });
         }
         let out = Some(self.text(&self.f.out_username, cx)).filter(|u| self.own_login && !u.is_empty());
-        if self.own_login && out.is_none() { return Err("Enter the user name for the outgoing server") }
+        if self.own_login && out.is_none() { return Err(t!("Enter the user name for the outgoing server")) }
         Ok(ServerSettings { protocol: self.protocol, outgoing_username: out,
-            ..ServerSettings::imap(end(Side::In, &self.f.in_host, "Enter the incoming server")?, end(Side::Out, &self.f.out_host, "Enter the outgoing server")?, username) })
+            ..ServerSettings::imap(end(Side::In, &self.f.in_host, t!("Enter the incoming server"))?, end(Side::Out, &self.f.out_host, t!("Enter the outgoing server"))?, username) })
     }
 
     // ------------------------------------------------------------- steps
@@ -307,8 +308,8 @@ impl Connect {
 
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.text(&self.f.email, cx);
-        if !ugot_core::actions::valid_email(&email) { return self.say("Enter a full address, such as you@example.com", true, cx) }
-        let Some(engine) = self.services.engine.clone() else { return self.say("The demo mailbox cannot connect to real accounts", true, cx) };
+        if !ugot_core::actions::valid_email(&email) { return self.say(t!("Enter a full address, such as you@example.com"), true, cx) }
+        let Some(engine) = self.services.engine.clone() else { return self.say(t!("The demo mailbox cannot connect to real accounts"), true, cx) };
         self.go(Page::Looking, cx);
         self.work = Some(cx.spawn_in(window, async move |this, cx| {
             let r = engine.discover(email).await;
@@ -329,7 +330,7 @@ impl Connect {
             let blank = ServerSettings::imap(Endpoint::new("", 993, Security::Tls), Endpoint::new("", 465, Security::Tls), "");
             self.fill(&best.unwrap_or(blank), window, cx);
             self.go(Page::Login, cx);
-            if self.manual { self.say("This domain does not publish its mail servers. Your mail host lists them, often under “email client setup”.", false, cx) }
+            if self.manual { self.say(t!("This domain does not publish its mail servers. Your mail host lists them, often under “email client setup”."), false, cx) }
         }
         self.found = Some(d);
     }
@@ -351,17 +352,17 @@ impl Connect {
     fn connect(&mut self, cx: &mut Context<Self>) {
         if self.busy || !matches!(self.page, Page::Login | Page::Google) { return }
         let email = self.text(&self.f.email, cx);
-        if !ugot_core::actions::valid_email(&email) { return self.say("Enter a full address, such as you@example.com", true, cx) }
+        if !ugot_core::actions::valid_email(&email) { return self.say(t!("Enter a full address, such as you@example.com"), true, cx) }
         let settings = match self.settings(cx) { Ok(s) => s, Err(e) => { self.manual = true; return self.say(e, true, cx) } };
         if is_microsoft(&settings.incoming.host) {
             self.go(Page::Microsoft, cx);
-            return self.say("Microsoft no longer accepts passwords from mail apps. Sign in on its own page instead.", false, cx)
+            return self.say(t!("Microsoft no longer accepts passwords from mail apps. Sign in on its own page instead."), false, cx)
         }
         let password = app_password(&settings.incoming.host, &self.f.password.read(cx).value());
-        if password.is_empty() { return self.say("Enter the password", true, cx) }
+        if password.is_empty() { return self.say(t!("Enter the password"), true, cx) }
         let outgoing_password = settings.outgoing_username.is_some().then(|| self.f.out_password.read(cx).value().to_string());
-        if outgoing_password.as_deref() == Some("") { return self.say("Enter the password for the outgoing server", true, cx) }
-        let Some(engine) = self.services.engine.clone() else { return self.say("The demo mailbox cannot connect to real accounts", true, cx) };
+        if outgoing_password.as_deref() == Some("") { return self.say(t!("Enter the password for the outgoing server"), true, cx) }
+        let Some(engine) = self.services.engine.clone() else { return self.say(t!("The demo mailbox cannot connect to real accounts"), true, cx) };
         (self.note, self.busy, self.check) = (None, true, Some([Half::Waiting, Half::Waiting]));
         let login = Login { email, name: self.text(&self.f.name, cx), password, outgoing_password, settings };
         self.work = Some(cx.spawn(async move |this, cx| {
@@ -422,7 +423,7 @@ impl Connect {
 
     fn sign_in(&mut self, p: Provider, cx: &mut Context<Self>) {
         if p == Provider::Google && self.services.registration(p).is_none() { return self.go(Page::Register(p), cx) }
-        let Some(engine) = self.services.engine.clone() else { return self.say("The demo mailbox cannot connect to real accounts", true, cx) };
+        let Some(engine) = self.services.engine.clone() else { return self.say(t!("The demo mailbox cannot connect to real accounts"), true, cx) };
         let hint = Some(self.text(&self.f.email, cx)).filter(|e| !e.is_empty());
         let back = if p == Provider::Google { Page::Google } else { Page::Microsoft };
         match engine.begin_oauth(p, hint) {
@@ -444,8 +445,8 @@ impl Connect {
         let Page::Register(p) = self.page else { return };
         let r = Registration { id: self.text(&self.f.client_id, cx), secret: self.text(&self.f.client_secret, cx) };
         let good = if p == Provider::Google { r.id.ends_with(".apps.googleusercontent.com") } else { r.id.len() == 36 && r.id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()) };
-        if !good { return self.say(if p == Provider::Google { "A Google client ID ends in .apps.googleusercontent.com" } else { "The application ID looks like 00000000-0000-0000-0000-000000000000" }, true, cx) }
-        if p == Provider::Google && r.secret.is_empty() { return self.say("Paste the client secret too", true, cx) }
+        if !good { return self.say(if p == Provider::Google { t!("A Google client ID ends in .apps.googleusercontent.com") } else { t!("The application ID looks like 00000000-0000-0000-0000-000000000000") }, true, cx) }
+        if p == Provider::Google && r.secret.is_empty() { return self.say(t!("Paste the client secret too"), true, cx) }
         if let Err(e) = self.services.store.set_setting(registration_key(p), &r) { return self.say(e.to_string(), true, cx) }
         self.resume = Some(p);
         cx.emit(ConnectEvent::RestartEngine);
@@ -524,14 +525,14 @@ impl Connect {
         if self.check.is_none() && preset.is_none() { return None }
         let frame = || v_flex().gap_3().p_4().rounded_lg().bg(c.muted);
         let title = |t: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(t);
-        let steps = preset.map(|p| v_flex().gap_3().children(p.steps.iter().enumerate().map(|(i, (text, button, url))| self.step(i + 1, text, (!url.is_empty()).then(|| (*button, *button, for_address(url, &email))), cx))));
+        let steps = preset.map(|p| v_flex().gap_3().children(p.steps.iter().enumerate().map(|(i, (text, button, url))| self.step(i + 1, tr(text), (!url.is_empty()).then(|| (tr(button), tr(button), for_address(url, &email))), cx))));
         Some(v_flex().gap_4().child(self.checks(cx)).map(|d| match (preset, refused) {
-            (Some(p), true) => d.child(frame().child(title("Did you use an app password?")).child(p.reminder).children(steps)
-                .child(h_flex().child(Button::new("help").small().ghost().label(format!("{} help: app passwords", p.name)).on_click(|_, _, cx| cx.open_url(p.help))))),
+            (Some(p), true) => d.child(frame().child(title(t!("Did you use an app password?"))).child(p.reminder).children(steps)
+                .child(h_flex().child(Button::new("help").small().ghost().label(t!("{} help: app passwords", p.name)).on_click(|_, _, cx| cx.open_url(p.help))))),
             (Some(_), false) => d.children(steps),
-            (None, true) => d.child(frame().child(title("Does this account use two-step verification?"))
-                .child("Then your mail host probably wants an app password instead of the normal one. You create it on the host’s website, usually under Security.")
-                .child("Some hosts also want a different user name. Press Change next to the servers to set it.")),
+            (None, true) => d.child(frame().child(title(t!("Does this account use two-step verification?")))
+                .child(t!("Then your mail host probably wants an app password instead of the normal one. You create it on the host’s website, usually under Security."))
+                .child(t!("Some hosts also want a different user name. Press Change next to the servers to set it."))),
             (None, false) => d,
         }))
     }
@@ -545,61 +546,61 @@ impl Connect {
         let first = self.services.store.accounts().unwrap_or_default().is_empty();
         let tile = |name: &'static str, cx: &mut Context<Self>| Button::new(name).outline().w(px(145.)).h(px(44.)).label(name).on_click(cx.listener(move |this, _, window, cx| this.choose(name, window, cx)));
         v_flex().gap_5()
-            .child(self.heading(if first { "All your mail in one place" } else { "Add an account" }, Some("Type your address. Ugot finds the servers itself.".into()), cx))
-            .child(v_flex().gap_3().child(Input::new(&self.f.email).large().aria_label("Email address"))
-                .child(Button::new("continue").primary().w_full().label("Continue").on_click(cx.listener(|this, _, window, cx| this.look_up(window, cx)))))
-            .child(h_flex().gap_3().child(div().flex_1().h(px(1.)).bg(c.border)).child(div().text_xs().text_color(c.muted_foreground).child("or choose")).child(div().flex_1().h(px(1.)).bg(c.border)))
-            .child(h_flex().flex_wrap().gap(px(10.)).children(["Google", "Outlook", "iCloud", "Yahoo", "Fastmail", "Other"].map(|n| tile(n, cx))))
+            .child(self.heading(if first { t!("All your mail in one place") } else { t!("Add an account") }, Some(t!("Type your address. Ugot finds the servers itself.").into()), cx))
+            .child(v_flex().gap_3().child(Input::new(&self.f.email).large().aria_label(t!("Email address")))
+                .child(Button::new("continue").primary().w_full().label(t!("Continue")).on_click(cx.listener(|this, _, window, cx| this.look_up(window, cx)))))
+            .child(h_flex().gap_3().child(div().flex_1().h(px(1.)).bg(c.border)).child(div().text_xs().text_color(c.muted_foreground).child(t!("or choose"))).child(div().flex_1().h(px(1.)).bg(c.border)))
+            .child(h_flex().flex_wrap().gap(px(10.)).children(["Google", "Outlook", "iCloud", "Yahoo", "Fastmail", t!("Other")].map(|n| tile(n, cx))))
             .child(div().text_xs().text_color(c.muted_foreground).child(PASSWORDS))
     }
 
     fn google_page(&mut self, cx: &mut Context<Self>) -> Div {
         let ready = self.services.registration(Provider::Google).is_some();
         v_flex().gap_5()
-            .child(self.heading(if matches!(self.purpose, Purpose::Add) { "Connect Google" } else { "Sign in again" }, Some("Gmail and Google Workspace. Google wants an app password here, not your normal password.".into()), cx))
-            .child(self.row("Address", &self.f.email, cx))
-            .when(ready, |d| d.child(Button::new("google").primary().w_full().label("Sign in with Google").on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Google, cx))))
-                .child(div().text_color(cx.theme().muted_foreground).child("Or with an app password:")))
+            .child(self.heading(if matches!(self.purpose, Purpose::Add) { t!("Connect Google") } else { t!("Sign in again") }, Some(t!("Gmail and Google Workspace. Google wants an app password here, not your normal password.").into()), cx))
+            .child(self.row(t!("Address"), &self.f.email, cx))
+            .when(ready, |d| d.child(Button::new("google").primary().w_full().label(t!("Sign in with Google")).on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Google, cx))))
+                .child(div().text_color(cx.theme().muted_foreground).child(t!("Or with an app password:"))))
             .children(self.guidance(cx))
-            .child(h_flex().gap_3().child(self.row("Your name", &self.f.name, cx)).child(self.secret("App password", &self.f.password, cx)))
+            .child(h_flex().gap_3().child(self.row(t!("Your name"), &self.f.name, cx)).child(self.secret(t!("App password"), &self.f.password, cx)))
             .child(self.connect_button(!ready, cx))
-            .when(!ready, |d| d.child(h_flex().child(Button::new("google-oauth").small().ghost().label("No app passwords in your account? Set up Google sign-in").on_click(cx.listener(|this, _, _, cx| this.go(Page::Register(Provider::Google), cx))))))
+            .when(!ready, |d| d.child(h_flex().child(Button::new("google-oauth").small().ghost().label(t!("No app passwords in your account? Set up Google sign-in")).on_click(cx.listener(|this, _, _, cx| this.go(Page::Register(Provider::Google), cx))))))
     }
 
     fn microsoft_page(&mut self, cx: &mut Context<Self>) -> Div {
         v_flex().gap_5()
-            .child(self.heading("Connect Outlook", Some("Outlook.com, Hotmail, Live and Microsoft 365. Microsoft asks for your password on its own page, and Ugot never sees it.".into()), cx))
-            .child(self.row("Address", &self.f.email, cx))
-            .child(Button::new("microsoft").primary().w_full().label("Sign in with Microsoft").on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Microsoft, cx))))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Your browser opens. Allow Ugot on Microsoft’s page, and you come back here."))
+            .child(self.heading(t!("Connect Outlook"), Some(t!("Outlook.com, Hotmail, Live and Microsoft 365. Microsoft asks for your password on its own page, and Ugot never sees it.").into()), cx))
+            .child(self.row(t!("Address"), &self.f.email, cx))
+            .child(Button::new("microsoft").primary().w_full().label(t!("Sign in with Microsoft")).on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Microsoft, cx))))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t!("Your browser opens. Allow Ugot on Microsoft’s page, and you come back here.")))
             .child(v_flex().gap_2().text_xs().text_color(cx.theme().muted_foreground)
-                .child(div().child("Signed in, but the mailbox stays closed? Outlook.com keeps IMAP off until you turn on “Let devices and apps use IMAP”."))
-                .child(h_flex().child(Button::new("ms-imap").small().outline().label("Open Outlook settings").on_click(|_, _, cx| cx.open_url("https://outlook.live.com/mail/0/options/mail/forwarding")))))
+                .child(div().child(t!("Signed in, but the mailbox stays closed? Outlook.com keeps IMAP off until you turn on “Let devices and apps use IMAP”.")))
+                .child(h_flex().child(Button::new("ms-imap").small().outline().label(t!("Open Outlook settings")).on_click(|_, _, cx| cx.open_url("https://outlook.live.com/mail/0/options/mail/forwarding")))))
     }
 
     fn register_page(&mut self, p: Provider, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
-        let head = self.heading(&format!("Register with {}", label(p)), Some(format!("{} lets only registered apps read mail. Do this once, for free, and it covers all your {} accounts.", label(p), if p == Provider::Google { "Google" } else { "Outlook" })), cx);
+        let head = self.heading(&t!("Register with {}", label(p)), Some(t!("{} lets only registered apps read mail. Do this once, for free, and it covers all your {} accounts.", label(p), if p == Provider::Google { "Google" } else { "Outlook" })), cx);
         let steps =
             v_flex().gap_3()
-                .child(self.step(1, "Create a project, or pick one", Some(("g-project", "Open", "https://console.cloud.google.com/projectcreate".into())), cx))
-                .child(self.step(2, "Turn on the Gmail API", Some(("g-api", "Open", "https://console.cloud.google.com/apis/library/gmail.googleapis.com".into())), cx))
-                .child(self.step(3, "Fill in the app’s name, choose “External” and then “Publish app”, or Google ends the sign-in every 7 days", Some(("g-consent", "Open", "https://console.cloud.google.com/auth/overview".into())), cx))
-                .child(self.step(4, "Create a client of type “Desktop app”", Some(("g-client", "Open", "https://console.cloud.google.com/auth/clients/create".into())), cx))
-                .child(self.step(5, "Paste its ID and secret here", None, cx));
+                .child(self.step(1, t!("Create a project, or pick one"), Some(("g-project", t!("Open"), "https://console.cloud.google.com/projectcreate".into())), cx))
+                .child(self.step(2, t!("Turn on the Gmail API"), Some(("g-api", t!("Open"), "https://console.cloud.google.com/apis/library/gmail.googleapis.com".into())), cx))
+                .child(self.step(3, t!("Fill in the app’s name, choose “External” and then “Publish app”, or Google ends the sign-in every 7 days"), Some(("g-consent", t!("Open"), "https://console.cloud.google.com/auth/overview".into())), cx))
+                .child(self.step(4, t!("Create a client of type “Desktop app”"), Some(("g-client", t!("Open"), "https://console.cloud.google.com/auth/clients/create".into())), cx))
+                .child(self.step(5, t!("Paste its ID and secret here"), None, cx));
         v_flex().gap_5().child(head).child(steps)
-            .child(self.row(if p == Provider::Google { "Client ID" } else { "Application (client) ID" }, &self.f.client_id, cx))
-            .when(p == Provider::Google, |d| d.child(self.secret("Client secret", &self.f.client_secret, cx)))
-            .child(Button::new("register").primary().w_full().label(format!("Save and sign in with {}", label(p))).on_click(cx.listener(|this, _, _, cx| this.register(cx))))
-            .when(p == Provider::Google, |d| d.child(div().text_xs().text_color(c.muted_foreground).child("Google will warn that it has not verified the app. That is expected: the app is your own. Choose Advanced, then continue.")))
+            .child(self.row(if p == Provider::Google { t!("Client ID") } else { t!("Application (client) ID") }, &self.f.client_id, cx))
+            .when(p == Provider::Google, |d| d.child(self.secret(t!("Client secret"), &self.f.client_secret, cx)))
+            .child(Button::new("register").primary().w_full().label(t!("Save and sign in with {}", label(p))).on_click(cx.listener(|this, _, _, cx| this.register(cx))))
+            .when(p == Provider::Google, |d| d.child(div().text_xs().text_color(c.muted_foreground).child(t!("Google will warn that it has not verified the app. That is expected: the app is your own. Choose Advanced, then continue."))))
     }
 
     fn login_page(&mut self, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
         let (title, text) = match &self.purpose {
-            Purpose::Add => ("Connect your account".to_string(), self.found.as_ref().and_then(|d| d.name.clone()).map(|n| format!("{n} runs the mail for this address."))),
-            Purpose::SignIn(a) => ("Sign in again".into(), Some(a.error.clone().unwrap_or_else(|| "Type the current password. Your mail stays as it is.".into()))),
-            Purpose::Servers(_) => ("Change servers".into(), Some("Your mail stays as it is. The password is needed to check the new servers.".into())),
+            Purpose::Add => (t!("Connect your account").to_string(), self.found.as_ref().and_then(|d| d.name.clone()).map(|n| t!("{n} runs the mail for this address."))),
+            Purpose::SignIn(a) => (t!("Sign in again").into(), Some(a.error.clone().unwrap_or_else(|| t!("Type the current password. Your mail stays as it is.").into()))),
+            Purpose::Servers(_) => (t!("Change servers").into(), Some(t!("Your mail stays as it is. The password is needed to check the new servers.").into())),
         };
         let options: Vec<_> = self.found.iter().flat_map(|d| &d.options).map(|f| f.settings.protocol).collect();
         let host = if self.protocol == Protocol::Jmap { self.text(&self.f.jmap, cx).trim_start_matches("https://").split('/').next().unwrap_or_default().to_string() } else { self.text(&self.f.in_host, cx) };
@@ -609,10 +610,10 @@ impl Connect {
             .child(self.heading(&title, text, cx))
             // The steps for a known provider say the same, with buttons.
             .children(self.found.as_ref().filter(|_| help.is_none() && !token).and_then(|d| d.note.clone()).map(|n| div().p_3().rounded_lg().bg(c.muted).child(n)))
-            .when(matches!(self.purpose, Purpose::Add), |d| d.child(h_flex().gap_3().child(self.row("Address", &self.f.email, cx)).child(self.row("Your name", &self.f.name, cx))))
+            .when(matches!(self.purpose, Purpose::Add), |d| d.child(h_flex().gap_3().child(self.row(t!("Address"), &self.f.email, cx)).child(self.row(t!("Your name"), &self.f.name, cx))))
             .children(self.guidance(cx))
-            .when(token, |d| d.child(self.step(1, "Under Connected apps & API tokens, create an API token for JMAP with access to email", Some(("token", "Create API token", "https://app.fastmail.com/settings/security".into())), cx)))
-            .child(self.secret(match (self.protocol, help.is_some()) { (Protocol::Jmap, _) => "Password or API token", (_, true) => "App password", _ => "Password" }, &self.f.password, cx))
+            .when(token, |d| d.child(self.step(1, t!("Under Connected apps & API tokens, create an API token for JMAP with access to email"), Some(("token", t!("Create API token"), "https://app.fastmail.com/settings/security".into())), cx)))
+            .child(self.secret(match (self.protocol, help.is_some()) { (Protocol::Jmap, _) => t!("Password or API token"), (_, true) => t!("App password"), _ => t!("Password") }, &self.f.password, cx))
             .child(if self.manual { self.servers(cx) } else { self.summary(&options, cx) })
             .child(self.connect_button(true, cx))
     }
@@ -622,23 +623,23 @@ impl Connect {
         let c = cx.theme().colors;
         let line = |what: &'static str, side: Side, host: &Entity<InputState>| h_flex().gap_3().child(div().w(px(70.)).flex_none().text_color(c.muted_foreground).child(what))
             .child(div().flex_1().min_w_0().truncate().child(self.text(host, cx)))
-            .child(div().text_xs().text_color(c.muted_foreground).child(if self.security[side as usize] == Security::None { concat!("On ", crate::words::here!()) } else { "Encrypted" }));
+            .child(div().text_xs().text_color(c.muted_foreground).child(if self.security[side as usize] == Security::None { t!("On {here}", here = crate::words::here()) } else { t!("Encrypted").into() }));
         let source = self.found.as_ref().and_then(|d| d.options.iter().find(|o| o.settings.protocol == self.protocol)).map(|f| match f.source {
-            Source::Known => "Known settings", Source::Published => "Published by the domain", Source::Dns => "From the domain’s DNS", Source::Directory => "From Thunderbird’s directory", Source::Probed => "These servers answered",
+            Source::Known => t!("Known settings"), Source::Published => t!("Published by the domain"), Source::Dns => t!("From the domain’s DNS"), Source::Directory => t!("From Thunderbird’s directory"), Source::Probed => t!("These servers answered"),
         });
         let current = self.protocol;
         v_flex().gap_3().p_4().rounded_lg().border_1().border_color(c.border)
-            .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(c.muted_foreground).child(source.unwrap_or("Servers")))
-                .child(Button::new("edit-servers").small().ghost().label("Change").on_click(cx.listener(|this, _, _, cx| { this.manual = true; cx.notify() }))))
-            .map(|d| if self.protocol == Protocol::Jmap { d.child(line("JMAP", Side::In, &self.f.jmap)) } else { d.child(line("Incoming", Side::In, &self.f.in_host)).child(line("Outgoing", Side::Out, &self.f.out_host)) })
-            .when(options.len() > 1, |d| d.child(h_flex().child(self.choice("Use", options.iter().map(|p| (*p, protocol_name(*p), *p == current)).collect(), cx, |this, p, window, cx| {
+            .child(h_flex().gap_2().child(div().flex_1().text_xs().text_color(c.muted_foreground).child(source.unwrap_or(t!("Servers"))))
+                .child(Button::new("edit-servers").small().ghost().label(t!("Change")).on_click(cx.listener(|this, _, _, cx| { this.manual = true; cx.notify() }))))
+            .map(|d| if self.protocol == Protocol::Jmap { d.child(line("JMAP", Side::In, &self.f.jmap)) } else { d.child(line(t!("Incoming"), Side::In, &self.f.in_host)).child(line(t!("Outgoing"), Side::Out, &self.f.out_host)) })
+            .when(options.len() > 1, |d| d.child(h_flex().child(self.choice(t!("Use"), options.iter().map(|p| (*p, protocol_name(*p), *p == current)).collect(), cx, |this, p, window, cx| {
                 let s = this.found.as_ref().and_then(|d| d.options.iter().find(|o| o.settings.protocol == p)).map(|o| o.settings.clone());
                 if let Some(s) = s { this.fill(&s, window, cx); this.check = None; cx.notify() }
             }))))
             .when(self.protocol == Protocol::Pop, |d| d.child(self.pop_note(cx)))
     }
     fn pop_note(&self, cx: &App) -> Div {
-        div().text_xs().text_color(cx.theme().muted_foreground).child(concat!("POP only downloads. Mail stays on the server, and what you read, archive or delete here changes only on ", crate::words::here!(), ". Choose IMAP if your host has it."))
+        div().text_xs().text_color(cx.theme().muted_foreground).child(t!("POP only downloads. Mail stays on the server, and what you read, archive or delete here changes only on {here}. Choose IMAP if your host has it.", here = crate::words::here()))
     }
 
     fn servers(&mut self, cx: &mut Context<Self>) -> Div {
@@ -648,28 +649,28 @@ impl Connect {
             let s = this.security[side as usize].clone();
             // Without encryption only on this Mac, as with a bridge.
             let mut v = vec![(0u8, "SSL/TLS", s == Security::Tls), (1, "STARTTLS", s == Security::StartTls)];
-            if is_local(&split_host(&host.read(cx).value()).0) { v.push((2, "None", s == Security::None)) }
-            this.choice(if side == Side::In { "Incoming encryption" } else { "Outgoing encryption" }, v, cx, move |this, v, window, cx| this.set_kind(side, this.protocol, [Security::Tls, Security::StartTls, Security::None][v as usize].clone(), window, cx))
+            if is_local(&split_host(&host.read(cx).value()).0) { v.push((2, t!("None"), s == Security::None)) }
+            this.choice(if side == Side::In { t!("Incoming encryption") } else { t!("Outgoing encryption") }, v, cx, move |this, v, window, cx| this.set_kind(side, this.protocol, [Security::Tls, Security::StartTls, Security::None][v as usize].clone(), window, cx))
         };
         let server = |this: &Self, title: &'static str, side: Side, labels: [&'static str; 2], host: &Entity<InputState>, cx: &mut Context<Self>| v_flex().gap_2()
             .child(h_flex().child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title)).child(encryption(this, side, host, cx)))
             .child(h_flex().gap_3().child(this.row(labels[0], host, cx)).child(this.row(labels[1], this.port(side), cx).flex_none().w(px(90.))));
         v_flex().gap_4().p_4().rounded_lg().border_1().border_color(c.border)
-            .child(h_flex().gap_3().child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Protocol")).child(self.choice("Protocol", [Protocol::Imap, Protocol::Jmap, Protocol::Pop].map(|p| (p, protocol_name(p), p == now)).into(), cx, |this, p, window, cx| {
+            .child(h_flex().gap_3().child(div().flex_1().font_weight(FontWeight::MEDIUM).child(t!("Protocol"))).child(self.choice(t!("Protocol"), [Protocol::Imap, Protocol::Jmap, Protocol::Pop].map(|p| (p, protocol_name(p), p == now)).into(), cx, |this, p, window, cx| {
                 this.set_kind(Side::In, p, this.security[0].clone(), window, cx); this.check = None;
             })))
             .when(now == Protocol::Pop, |d| d.child(self.pop_note(cx)))
-            .map(|d| if now == Protocol::Jmap { d.child(self.row("JMAP address", &self.f.jmap, cx)).child(self.row("User name", &self.f.username, cx)) } else {
+            .map(|d| if now == Protocol::Jmap { d.child(self.row(t!("JMAP address"), &self.f.jmap, cx)).child(self.row(t!("User name"), &self.f.username, cx)) } else {
                 let (i, o) = (self.f.in_host.clone(), self.f.out_host.clone());
-                d.child(server(self, "Incoming mail", Side::In, ["Incoming server", "Incoming port"], &i, cx)).child(self.row("User name", &self.f.username, cx))
-                    .child(server(self, "Outgoing mail", Side::Out, ["Outgoing server", "Outgoing port"], &o, cx))
-                    .child(gpui_kit::component::switch::Switch::new("own-login").checked(self.own_login).label("Outgoing mail has its own login").on_click(cx.listener(|this, v: &bool, _, cx| { this.own_login = *v; cx.notify() })))
-                    .when(self.own_login, |d| d.child(h_flex().gap_3().child(self.row("Outgoing user name", &self.f.out_username, cx)).child(self.secret("Outgoing password", &self.f.out_password, cx))))
+                d.child(server(self, t!("Incoming mail"), Side::In, [t!("Incoming server"), t!("Incoming port")], &i, cx)).child(self.row(t!("User name"), &self.f.username, cx))
+                    .child(server(self, t!("Outgoing mail"), Side::Out, [t!("Outgoing server"), t!("Outgoing port")], &o, cx))
+                    .child(gpui_kit::component::switch::Switch::new("own-login").checked(self.own_login).label(t!("Outgoing mail has its own login")).on_click(cx.listener(|this, v: &bool, _, cx| { this.own_login = *v; cx.notify() })))
+                    .when(self.own_login, |d| d.child(h_flex().gap_3().child(self.row(t!("Outgoing user name"), &self.f.out_username, cx)).child(self.secret(t!("Outgoing password"), &self.f.out_password, cx))))
             })
     }
 
     fn connect_button(&self, main: bool, cx: &mut Context<Self>) -> Button {
-        let label = match (self.busy, &self.purpose) { (true, _) => "Checking…", (_, Purpose::Add) => "Connect", _ => "Save and sign in" };
+        let label = match (self.busy, &self.purpose) { (true, _) => t!("Checking…"), (_, Purpose::Add) => t!("Connect"), _ => t!("Save and sign in") };
         Button::new("connect").map(|b| if main { b.primary() } else { b.outline() }).w_full().loading(self.busy).label(label).on_click(cx.listener(|this, _, _, cx| this.connect(cx)))
     }
 
@@ -677,13 +678,13 @@ impl Connect {
     fn checks(&self, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
         let Some(check) = &self.check else { return div() };
-        let names = if self.protocol == Protocol::Jmap { ["Mail server", ""] } else { ["Incoming mail", "Outgoing mail"] };
+        let names = if self.protocol == Protocol::Jmap { [t!("Mail server"), ""] } else { [t!("Incoming mail"), t!("Outgoing mail")] };
         v_flex().gap_3().children(check.iter().enumerate().filter(|(i, h)| !names[*i].is_empty()
             // One certificate for both servers is one question.
             && !(*i == 1 && matches!((&check[0], *h), (Half::Untrusted(a), Half::Untrusted(b)) if a.sha256 == b.sha256 && a.host == b.host))).map(|(i, h)| {
             let line = |icon: AnyElement, text: String| h_flex().gap_2().items_start().child(div().pt(px(2.)).child(icon)).child(div().flex_1().min_w_0().child(text));
             match h {
-                Half::Waiting => line(Spinner::new().small().into_any_element(), format!("{}: signing in…", names[i])).text_color(c.muted_foreground),
+                Half::Waiting => line(Spinner::new().small().into_any_element(), t!("{}: signing in…", names[i])).text_color(c.muted_foreground),
                 Half::Fine => line(Icon::new(IconName::Check).small().text_color(c.success).into_any_element(), format!("{}: works", names[i])),
                 Half::Bad(e) | Half::Refused(e) => line(Icon::new(IconName::CircleAlert).small().text_color(c.danger).into_any_element(), if e.starts_with(names[i]) { e.clone() } else { format!("{}: {e}", names[i]) }).text_color(c.danger),
                 Half::Untrusted(x) => self.certificate(i, x, cx),
@@ -695,49 +696,49 @@ impl Connect {
         let c = cx.theme().colors;
         let local = is_local(&x.host);
         let why = match x.problem {
-            P::SelfSigned | P::UnknownIssuer if local => if cfg!(target_os = "macos") { "No authority vouches for this certificate. That is normal for a server on your own Mac, such as Proton Mail Bridge." } else { "No authority vouches for this certificate. That is normal for a server on your own computer, such as Proton Mail Bridge." },
-            P::SelfSigned | P::UnknownIssuer => "No authority vouches for this certificate. That is common with your own server, but someone could also be intercepting the connection.",
-            P::OtherName => "The certificate belongs to another server name. If that is the company that hosts your mail, use its name. If you do not know it, stop here.",
-            P::Changed => "This is not the certificate you trusted before. Expected if it was renewed; otherwise someone may be intercepting the connection.",
-            P::Expired => "The certificate has expired. Whoever runs the server has to renew it.",
-            P::NotYetValid => if cfg!(target_os = "macos") { "The certificate is not valid yet. Check the date on your Mac." } else { "The certificate is not valid yet. Check the date on your computer." },
+            P::SelfSigned | P::UnknownIssuer if local => if cfg!(target_os = "macos") { t!("No authority vouches for this certificate. That is normal for a server on your own Mac, such as Proton Mail Bridge.") } else { t!("No authority vouches for this certificate. That is normal for a server on your own computer, such as Proton Mail Bridge.") },
+            P::SelfSigned | P::UnknownIssuer => t!("No authority vouches for this certificate. That is common with your own server, but someone could also be intercepting the connection."),
+            P::OtherName => t!("The certificate belongs to another server name. If that is the company that hosts your mail, use its name. If you do not know it, stop here."),
+            P::Changed => t!("This is not the certificate you trusted before. Expected if it was renewed; otherwise someone may be intercepting the connection."),
+            P::Expired => t!("The certificate has expired. Whoever runs the server has to renew it."),
+            P::NotYetValid => if cfg!(target_os = "macos") { t!("The certificate is not valid yet. Check the date on your Mac.") } else { t!("The certificate is not valid yet. Check the date on your computer.") },
         };
         let fact = |k: &'static str, v: String| h_flex().gap_3().items_start().text_xs().child(div().w(px(80.)).flex_none().text_color(c.muted_foreground).child(k)).child(div().flex_1().min_w_0().child(v));
         let print = x.sha256.to_uppercase().as_bytes().chunks(4).map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join(" ");
         v_flex().gap_2().p_4().rounded_lg().border_1().border_color(c.danger)
-            .child(div().font_weight(FontWeight::MEDIUM).child(format!("Do you trust {}?", x.host))).child(why)
-            .child(fact("Issued to", x.issued_to.clone())).child(fact("Issued by", x.issued_by.clone())).child(fact("SHA-256", print))
-            .child(div().text_xs().text_color(c.muted_foreground).child("Your password has not been sent."))
+            .child(div().font_weight(FontWeight::MEDIUM).child(t!("Do you trust {}?", x.host))).child(why)
+            .child(fact(t!("Issued to"), x.issued_to.clone())).child(fact(t!("Issued by"), x.issued_by.clone())).child(fact("SHA-256", print))
+            .child(div().text_xs().text_color(c.muted_foreground).child(t!("Your password has not been sent.")))
             .when(x.problem.may_be_trusted(), |d| d.child(h_flex().gap_2()
                 // Shared hosting: the server is the host's, under the customer's name. The user decides, since anyone
                 // in between could hold a valid certificate for a name of their own.
                 .when(x.problem == P::OtherName && is_name(&x.issued_to), |d| { let name = x.issued_to.clone();
-                    d.child(Button::new(("rename", side)).small().primary().label(format!("Use {name} instead")).on_click(cx.listener(move |this, _, window, cx| this.rename(name.clone(), window, cx)))) })
-                .child(Button::new(("trust", side)).small().outline().label("Trust this certificate").on_click(cx.listener(move |this, _, _, cx| this.trust(side, cx))))))
+                    d.child(Button::new(("rename", side)).small().primary().label(t!("Use {name} instead")).on_click(cx.listener(move |this, _, window, cx| this.rename(name.clone(), window, cx)))) })
+                .child(Button::new(("trust", side)).small().outline().label(t!("Trust this certificate")).on_click(cx.listener(move |this, _, _, cx| this.trust(side, cx))))))
     }
 
     fn waiting(&self, title: String, text: &str, cx: &mut Context<Self>) -> Div {
         v_flex().gap_4().child(self.heading(&title, Some(text.into()), cx)).child(Spinner::new())
-            .child(h_flex().child(Button::new("cancel").small().outline().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.back(cx)))))
+            .child(h_flex().child(Button::new("cancel").small().outline().label(t!("Cancel")).on_click(cx.listener(|this, _, _, cx| this.back(cx)))))
     }
     fn done_page(&mut self, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
-        v_flex().gap_5().child(self.heading("Connected", Some("Your mail is on its way. The newest arrives first.".into()), cx))
+        v_flex().gap_5().child(self.heading(t!("Connected"), Some(t!("Your mail is on its way. The newest arrives first.").into()), cx))
             .child(v_flex().gap_2().children(self.added.iter().map(|e| h_flex().gap_2().child(Icon::new(IconName::Check).small().text_color(c.success)).child(e.clone()))))
             .when(self.placing.is_some(), |d| {
                 let now = self.text(&self.f.group, cx).to_lowercase();
                 let groups: Vec<String> = self.services.store.groups().map(|g| g.iter().map(|x| ugot_core::groups::path(&g, Some(x.id))).collect()).unwrap_or_default();
-                d.child(h_flex().gap_3().items_start().child(self.row("Name in Ugot", &self.f.title, cx)).child(self.row("Group", &self.f.group, cx)))
+                d.child(h_flex().gap_3().items_start().child(self.row(t!("Name in Ugot"), &self.f.title, cx)).child(self.row(t!("Group"), &self.f.group, cx)))
                     .when(!groups.is_empty(), |d| d.child(h_flex().gap_2().flex_wrap().children(groups.into_iter().map(|g| {
                         let on = g.to_lowercase() == now;
-                        Button::new(SharedString::from(format!("group-{g}"))).small().map(|b| if on { b.primary() } else { b.outline() }).selected(on).label(g.clone()).accessibility_label(format!("Group: {g}"))
+                        Button::new(SharedString::from(format!("group-{g}"))).small().map(|b| if on { b.primary() } else { b.outline() }).selected(on).label(g.clone()).accessibility_label(t!("Group: {g}"))
                             // A second press takes it out again.
                             .on_click(cx.listener(move |this, _, window, cx| this.f.group.clone().update(cx, |s, cx| s.set_value(if on { String::new() } else { g.clone() }, window, cx))))
                     }))))
-                    .child(div().text_xs().text_color(c.muted_foreground).child("Accounts in the same group, such as “Work”, share one inbox in the sidebar. You can change this later in Settings."))
+                    .child(div().text_xs().text_color(c.muted_foreground).child(t!("Accounts in the same group, such as “Work”, share one inbox in the sidebar. You can change this later in Settings.")))
             })
-            .child(Button::new("open-inbox").primary().w_full().label("Open inbox").on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectEvent::Close))))
-            .child(Button::new("another").w_full().outline().label("Add another account").on_click(cx.listener(|this, _, window, cx| this.another(window, cx))))
+            .child(Button::new("open-inbox").primary().w_full().label(t!("Open inbox")).on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectEvent::Close))))
+            .child(Button::new("another").w_full().outline().label(t!("Add another account")).on_click(cx.listener(|this, _, window, cx| this.another(window, cx))))
     }
 }
 
@@ -747,19 +748,19 @@ impl Render for Connect {
         let domain = self.text(&self.f.email, cx).rsplit('@').next().unwrap_or_default().to_string();
         let body = match self.page {
             Page::Address => self.address_page(cx),
-            Page::Looking => self.waiting("Finding your mail servers".into(), &format!("Ugot asks {domain} and, if it does not say, Thunderbird’s public directory. Only the domain is sent, never your address."), cx),
+            Page::Looking => self.waiting(t!("Finding your mail servers").into(), &t!("Ugot asks {domain} and, if it does not say, Thunderbird’s public directory. Only the domain is sent, never your address."), cx),
             Page::Login => self.login_page(cx),
             Page::Google => self.google_page(cx),
             Page::Microsoft => self.microsoft_page(cx),
             Page::Register(p) => self.register_page(p, cx),
-            Page::Browser(p) => self.waiting("Continue in your browser".into(), &format!("Sign in to {} there. This page continues by itself.", label(p)), cx),
+            Page::Browser(p) => self.waiting(t!("Continue in your browser").into(), &t!("Sign in to {} there. This page continues by itself.", label(p)), cx),
             Page::Done => self.done_page(cx),
         };
         let c = cx.theme().colors;
         let nowhere = matches!(self.page, Page::Address | Page::Done) && self.services.store.accounts().unwrap_or_default().is_empty();
         v_flex().size_full().bg(c.background).key_context("Connect").track_focus(&self.focus).on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .child(h_flex().h(px(52.)).flex_none().pl(px(if cfg!(target_os = "macos") { 84. } else { 16. })).map(crate::window::strip)
-                .when(!nowhere, |d| d.child(Button::new("back").ghost().small().icon(IconName::ArrowLeft).tooltip("Back  ESC").accessibility_label("Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))))))
+                .when(!nowhere, |d| d.child(Button::new("back").ghost().small().icon(IconName::ArrowLeft).tooltip(t!("Back  ESC")).accessibility_label(t!("Back")).on_click(cx.listener(|this, _, _, cx| this.back(cx))))))
             .child(div().id("connect-body").track_scroll(&self.scroll).flex_1().min_h_0().overflow_y_scroll().child(v_flex().w_full().items_center().pt(px(56.)).pb(px(48.))
                 .child(v_flex().w(px(456.)).gap_4().child(body)
                     .children(self.note.clone().map(|(t, bad)| div().text_color(if bad { c.danger } else { c.muted_foreground }).child(t))))))

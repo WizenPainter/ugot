@@ -6,7 +6,7 @@ use ugot_core::{people::is_own_id, Account, Address, Protocol, Role};
 
 /// `None`: the copy does not say, which with mail from Ugot itself means nothing.
 pub async fn fetch(shared: &Shared, message: i64) -> Result<Option<Vec<Address>>> {
-    let gone = || Error::Invalid("This message is no longer here".into());
+    let gone = || Error::Invalid(t!("This message is no longer here").into());
     let m = shared.store.message(message)?.filter(|m| m.role == Role::Sent).ok_or_else(gone)?;
     if m.bcc.is_some() { return Ok(m.bcc) }
     let account = shared.store.account(m.account_id)?.ok_or_else(gone)?;

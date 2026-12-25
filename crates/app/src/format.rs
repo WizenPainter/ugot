@@ -47,11 +47,11 @@ pub fn later_choices(now: i64) -> Vec<(&'static str, i64)> {
         Local.from_local_datetime(&day.and_time(NaiveTime::from_hms_opt(hour, 0, 0).unwrap())).earliest().map(|d| d.timestamp_millis())
     };
     let until = |w: Weekday| match (w.num_days_from_monday() as i64 - n.weekday().num_days_from_monday() as i64).rem_euclid(7) { 0 => 7, d => d };
-    let mut v = vec![("In an hour", Some(now + 3_600_000)), ("This evening", at(0, 18)), ("Tomorrow morning", at(1, 8))];
+    let mut v = vec![(t!("In an hour"), Some(now + 3_600_000)), (t!("This evening"), at(0, 18)), (t!("Tomorrow morning"), at(1, 8))];
     // On Friday and Saturday "this weekend" is tomorrow or already here.
-    if !matches!(n.weekday(), Weekday::Fri | Weekday::Sat | Weekday::Sun) { v.push(("This weekend", at(until(Weekday::Sat), 9))); }
-    v.push(("Next week", at(until(Weekday::Mon), 8)));
-    v.push(("In a month", at(30, 8)));
+    if !matches!(n.weekday(), Weekday::Fri | Weekday::Sat | Weekday::Sun) { v.push((t!("This weekend"), at(until(Weekday::Sat), 9))); }
+    v.push((t!("Next week"), at(until(Weekday::Mon), 8)));
+    v.push((t!("In a month"), at(30, 8)));
     v.into_iter().filter_map(|(l, t)| t.filter(|t| *t > now + 60_000).map(|t| (l, t))).collect()
 }
 

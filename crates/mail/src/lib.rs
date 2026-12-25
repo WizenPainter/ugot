@@ -5,6 +5,9 @@
 
 #![allow(clippy::result_large_err)] // `Refused` holds three errors and is rare.
 
+#[macro_use]
+extern crate ugot_say;
+
 mod bcc;
 mod discover;
 pub mod health;
@@ -195,7 +198,7 @@ impl Shared {
         Ok((imap::Auth::Password(self.password(a)?), false))
     }
     fn password(&self, a: &Account) -> Result<String> {
-        tokio::task::block_in_place(|| self.secrets.get(&a.secret_key()))?.ok_or_else(|| Error::SignIn("The password for this account is missing. Sign in again.".into()))
+        tokio::task::block_in_place(|| self.secrets.get(&a.secret_key()))?.ok_or_else(|| Error::SignIn(t!("The password for this account is missing. Sign in again.").into()))
     }
     async fn imap(&self, a: &Account) -> Result<imap::Imap> {
         let (auth, stale) = self.auth(a, false).await?;
@@ -226,7 +229,7 @@ impl Shared {
                 // Microsoft lets people sign in to a mailbox where IMAP is off and only then says so.
                 Protocol::Imap => { let mut c = imap::Imap::connect(&s.incoming, &s.username, auth).await?; c.examine("INBOX").await?; let _ = c.run(imap::Cmd::new("LOGOUT")).await; Ok(()) }
                 Protocol::Pop => {
-                    let imap::Auth::Password(p) = auth else { return Err(Error::Invalid("POP needs a password".into())) };
+                    let imap::Auth::Password(p) = auth else { return Err(Error::Invalid(t!("POP needs a password").into())) };
                     let turn = self.turn(s);
                     let _inside = turn.wait().await;
                     let mut c = pop::Pop::connect(&s.incoming, &s.username, p).await?;
@@ -295,7 +298,7 @@ impl Engine {
 
     #[doc(hidden)]
     pub fn start_with(store: Store, secrets: Arc<dyn SecretStore>, config: Config, services: Services) -> Result<Engine> {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(3).thread_name("ugot-mail").enable_all().build().map_err(|e| Error::Invalid(format!("could not start: {e}")))?;
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(3).thread_name("ugot-mail").enable_all().build().map_err(|e| Error::Invalid(t!("could not start: {e}")))?;
         let handle = runtime.handle().clone();
         let _in_runtime = handle.enter();
         let tokens = oauth::Tokens::new(&config, services.clone())?;
@@ -326,7 +329,7 @@ impl Engine {
         let shared = self.inner.shared.clone();
         let mut task = self.spawn(async move {
             let mut l = Login { email: login.email.trim().to_lowercase(), ..login };
-            if !ugot_core::actions::valid_email(&l.email) { return Err(Error::Invalid("That is not an email address".into())); }
+            if !ugot_core::actions::valid_email(&l.email) { return Err(Error::Invalid(t!("That is not an email address").into())); }
             if l.settings.protocol == Protocol::Jmap {
                 match jmap::locate(&l.settings).await {
                     Ok(url) => {
@@ -402,7 +405,7 @@ impl Engine {
     pub async fn attachment(&self, message_id: i64, part: String) -> Result<Vec<u8>> {
         let shared = self.inner.shared.clone();
         self.spawn(async move {
-            let gone = || Error::Invalid("This attachment is no longer here".into());
+            let gone = || Error::Invalid(t!("This attachment is no longer here").into());
             let m = shared.store.message(message_id)?.filter(|m| m.attachments.iter().any(|a| a.part == part)).ok_or_else(gone)?;
             let account = shared.store.account(m.account_id)?.ok_or_else(gone)?;
             sync::fetch_parts(&shared, &account, message_id, &[part]).await?.pop().ok_or_else(gone)
@@ -425,7 +428,7 @@ impl Engine {
     pub async fn source(&self, message_id: i64) -> Result<Vec<u8>> {
         let shared = self.inner.shared.clone();
         self.spawn(async move {
-            let gone = || Error::Invalid("This message is no longer here".into());
+            let gone = || Error::Invalid(t!("This message is no longer here").into());
             let m = shared.store.message(message_id)?.ok_or_else(gone)?;
             let account = shared.store.account(m.account_id)?.ok_or_else(gone)?;
             sync::fetch_source(&shared, &account, message_id).await

@@ -19,7 +19,7 @@ pub enum Level { Fine, Working, /// Heals by itself.
 pub struct Known { pub health: HashMap<i64, Health>, pub network: Option<Network>, pub out: Vec<Outgoing> }
 
 pub fn ago(ms: i64, now: i64) -> String {
-    match (now - ms).max(0) / 60_000 { 0 => "just now".into(), n @ 1..=59 => format!("{n} min ago"), _ => at(ms, now) }
+    match (now - ms).max(0) / 60_000 { 0 => t!("just now").into(), n @ 1..=59 => t!("{n} min ago"), _ => at(ms, now) }
 }
 /// "14:05", "Tue 14:05", "3 Mar 14:05".
 pub fn at(ms: i64, now: i64) -> String {
@@ -29,28 +29,26 @@ pub fn at(ms: i64, now: i64) -> String {
 /// Not every second of a long wait: that would only be restless.
 pub fn next(l: &Lane, now: i64) -> String {
     match l.next_try.map(|t| (t - now + 999) / 1000) {
-        None | Some(i64::MIN..=0) => "trying now".into(),
-        Some(s @ 1..=10) => format!("trying again in {s} s"),
-        Some(s @ 11..=59) => format!("trying again in {} s", (s + 4) / 5 * 5),
-        Some(s) => format!("trying again in {} min", (s + 30) / 60),
+        None | Some(i64::MIN..=0) => t!("trying now").into(),
+        Some(s @ 1..=10) => t!("trying again in {s} s"),
+        Some(s @ 11..=59) => t!("trying again in {} s", (s + 4) / 5 * 5),
+        Some(s) => t!("trying again in {} min", (s + 30) / 60),
     }
 }
 /// "Hotmail is not answering"
 fn says(name: &str, s: State, sending: bool) -> String {
     match s {
-        State::Offline => format!("{name} cannot be reached offline"),
-        State::Silent if sending => format!("{name} cannot send"),
-        State::Silent => format!("{name} is not answering"),
-        State::Busy => format!("{name} asks to wait"),
-        State::SignIn if sending => format!("{name} does not let you send"),
-        State::SignIn => format!("{name} needs you to sign in"),
-        _ if sending => format!("{name} has a problem with sending"),
-        _ => format!("{name} has a server problem"),
+        State::Offline => t!("{name} cannot be reached offline"),
+        State::Silent if sending => t!("{name} cannot send"),
+        State::Silent => t!("{name} is not answering"),
+        State::Busy => t!("{name} asks to wait"),
+        State::SignIn if sending => t!("{name} does not let you send"),
+        State::SignIn => t!("{name} needs you to sign in"),
+        _ if sending => t!("{name} has a problem with sending"),
+        _ => t!("{name} has a server problem"),
     }
 }
 fn level(s: State) -> Level { if matches!(s, State::SignIn) { Level::Act } else { Level::Trouble } }
-
-fn plural(n: usize, one: &str) -> String { format!("{n} {one}{}", if n == 1 { "" } else { "s" }) }
 
 impl Known {
     pub fn of(&self, id: i64) -> Health { self.health.get(&id).cloned().unwrap_or_default() }
@@ -67,7 +65,7 @@ impl Known {
         let mut v = vec![];
         let offline = self.is_offline(accounts);
         let failed = self.failed();
-        if failed > 0 { v.push((Level::Act, format!("{} not sent", plural(failed, "message")))); }
+        if failed > 0 { v.push((Level::Act, n!(failed, "{n} message not sent", "{n} messages not sent"))); }
         let waiting = self.out.iter().filter(|o| o.tried && o.status != SendStatus::Failed).count();
         for sending in [false, true] {
             let mut same: Vec<(State, Vec<(&Account, Lane)>)> = vec![];
@@ -82,27 +80,27 @@ impl Known {
                 let soonest = who.iter().min_by_key(|x| x.1.next_try.unwrap_or(0)).expect("never empty");
                 let what = match &who[..] {
                     [(a, _)] => says(a.title(), s, sending),
-                    many if many.len() == accounts.len() && s == State::Silent && !sending => "No mail server answers".into(),
+                    many if many.len() == accounts.len() && s == State::Silent && !sending => t!("No mail server answers").into(),
                     many => match s {
-                        State::Silent if !sending => format!("{} accounts are not answering", many.len()),
-                        _ if sending => format!("{} accounts cannot send", many.len()),
-                        _ => format!("{} accounts have a server problem", many.len()),
+                        State::Silent if !sending => t!("{} accounts are not answering", many.len()),
+                        _ if sending => t!("{} accounts cannot send", many.len()),
+                        _ => t!("{} accounts have a server problem", many.len()),
                     },
                 };
                 v.push((level(s), if s == State::SignIn { what } else { format!("{what}, {}", next(&soonest.1, now)) }));
             }
         }
-        if waiting > 0 { v.push((Level::Trouble, format!("{} waiting to be sent", plural(waiting, "message")))); }
+        if waiting > 0 { v.push((Level::Trouble, n!(waiting, "{n} message waiting to be sent", "{n} messages waiting to be sent"))); }
         v.sort_by_key(|x| std::cmp::Reverse(x.0));
         // It explains everything else.
-        if let Some(t) = offline { v.insert(0, (Level::Trouble, format!("Offline since {}", at(t, now)))); }
+        if let Some(t) = offline { v.insert(0, (Level::Trouble, t!("Offline since {}", at(t, now)))); }
 
         let well: Vec<Health> = accounts.iter().map(|a| self.of(a.id)).filter(|h| h.receiving.trouble.is_none()).collect();
         let progress = well.iter().filter(|h| h.receiving.state == State::Fetching).map(|h| h.progress.unwrap_or_default()).reduce(|a, b| (a.0 + b.0, a.1 + b.1));
-        if let Some((done, all)) = progress { v.push((Level::Working, if all > 0 { format!("Getting mail, {done} of {all}") } else { "Getting mail…".into() })); }
-        else if well.iter().any(|h| matches!(h.receiving.state, State::Connecting | State::Unknown) && h.receiving.ok_at.is_none_or(|t| now - t > OLD / 2)) { v.push((Level::Working, "Connecting…".into())); }
+        if let Some((done, all)) = progress { v.push((Level::Working, if all > 0 { t!("Getting mail, {done} of {all}") } else { t!("Getting mail…").into() })); }
+        else if well.iter().any(|h| matches!(h.receiving.state, State::Connecting | State::Unknown) && h.receiving.ok_at.is_none_or(|t| now - t > OLD / 2)) { v.push((Level::Working, t!("Connecting…").into())); }
         else if v.is_empty() {
-            if let Some(t) = well.iter().filter_map(|h| h.receiving.ok_at).min() { v.push(if now - t > OLD { (Level::Trouble, format!("Last checked {}", at(t, now))) } else { (Level::Fine, format!("Up to date, {}", ago(t, now))) }); }
+            if let Some(t) = well.iter().filter_map(|h| h.receiving.ok_at).min() { v.push(if now - t > OLD { (Level::Trouble, t!("Last checked {}", at(t, now))) } else { (Level::Fine, t!("Up to date, {}", ago(t, now))) }); }
         }
         v
     }
@@ -111,12 +109,12 @@ impl Known {
     pub fn problem(&self, a: &Account, now: i64) -> Option<(Level, String)> {
         let h = self.of(a.id);
         let words = |l: &Lane, sending: bool| (level(l.state), match l.state {
-            State::SignIn if sending => "Cannot send. See why".to_string(),
-            State::SignIn => "Sign in again to get mail".into(),
-            State::Busy => format!("Server busy, {}", next(l, now)),
-            State::Silent if sending => format!("Cannot send, {}", next(l, now)),
-            State::Silent => format!("Not answering, {}", next(l, now)),
-            _ => format!("Server problem, {}", next(l, now)),
+            State::SignIn if sending => t!("Cannot send. See why").to_string(),
+            State::SignIn => t!("Sign in again to get mail").into(),
+            State::Busy => t!("Server busy, {}", next(l, now)),
+            State::Silent if sending => t!("Cannot send, {}", next(l, now)),
+            State::Silent => t!("Not answering, {}", next(l, now)),
+            _ => t!("Server problem, {}", next(l, now)),
         });
         let bad = |l: &Lane| l.trouble.is_some() && l.state != State::Offline;
         if bad(&h.receiving) { return Some(words(&h.receiving, false)); }
@@ -129,69 +127,69 @@ impl Known {
     pub fn banner(&self, shown: &[&Account], all: &[Account], lasts: i64, now: i64) -> Option<(Level, String, Option<i64>)> {
         if let Some(t) = self.is_offline(all) {
             let last = shown.iter().filter_map(|a| self.of(a.id).receiving.ok_at).min();
-            return (now - t >= lasts).then(|| (Level::Trouble, format!("You are offline. {}", last.map_or("No mail could be checked yet.".into(), |l| format!("Newer mail than {} may be missing.", at(l, now)))), None));
+            return (now - t >= lasts).then(|| (Level::Trouble, t!("You are offline. {}", last.map_or(t!("No mail could be checked yet.").into(), |l| t!("Newer mail than {} may be missing.", at(l, now)))), None));
         }
         let late: Vec<(&Account, Lane)> = shown.iter().map(|a| (*a, self.of(a.id).receiving)).filter(|(_, l)| match l.trouble {
             Some(t) => l.state == State::SignIn || now - t >= lasts,
             None => l.state != State::Fetching && l.ok_at.is_some_and(|t| now - t > OLD),
         }).collect();
-        if let Some((a, l)) = late.iter().find(|x| x.1.state == State::SignIn) { return Some((Level::Act, format!("{} needs you to sign in. {}", a.title(), missing(l, now)), Some(a.id))); }
+        if let Some((a, l)) = late.iter().find(|x| x.1.state == State::SignIn) { return Some((Level::Act, t!("{} needs you to sign in. {}", a.title(), missing(l, now)), Some(a.id))); }
         match &late[..] {
             [] => None,
-            [(a, l)] => Some((Level::Trouble, format!("{}. {}", if l.trouble.is_some() { says(a.title(), l.state, false) } else { format!("{} was not checked for a while", a.title()) }, missing(l, now)), None)),
-            many => Some((Level::Trouble, format!("{} accounts are not getting mail. {}", many.len(), missing(&many.iter().min_by_key(|x| x.1.ok_at).expect("not empty").1, now)), None)),
+            [(a, l)] => Some((Level::Trouble, format!("{}. {}", if l.trouble.is_some() { says(a.title(), l.state, false) } else { t!("{} was not checked for a while", a.title()) }, missing(l, now)), None)),
+            many => Some((Level::Trouble, t!("{} accounts are not getting mail. {}", many.len(), missing(&many.iter().min_by_key(|x| x.1.ok_at).expect("not empty").1, now)), None)),
         }
     }
 }
-fn missing(l: &Lane, now: i64) -> String { l.ok_at.map_or("No mail could be read yet.".into(), |t| format!("Newer mail than {} may be missing.", at(t, now))) }
+fn missing(l: &Lane, now: i64) -> String { l.ok_at.map_or(t!("No mail could be read yet.").into(), |t| t!("Newer mail than {} may be missing.", at(t, now))) }
 
 /// One direction of one account in the panel.
 pub fn lane(l: &Lane, h: &Health, sending: bool, now: i64) -> (Level, String) {
     let since = l.trouble.map(|t| format!(" since {}", at(t, now))).unwrap_or_default();
     let then = next(l, now);
     match l.state {
-        State::Unknown if sending => (Level::Fine, "Nothing sent yet, so not tried. Check now tries it".into()),
-        State::Unknown | State::Connecting => (Level::Working, "Connecting…".into()),
-        State::Fetching => (Level::Working, h.progress.map_or("Getting mail…".into(), |(d, n)| format!("Getting mail, {d} of {n}"))),
-        State::Ok => (Level::Fine, format!("{}{}", if sending { "Works, last answer " } else { "Up to date, " }, l.ok_at.map_or("not checked yet".into(), |t| ago(t, now)))),
-        State::Offline => (Level::Trouble, format!("{} is offline{since}", crate::words::HERE_BIG)),
-        State::Silent => (Level::Trouble, format!("The server does not answer{since}, {then}")),
-        State::Busy => (Level::Trouble, format!("The server asks to wait{since}, {then}")),
-        State::SignIn if sending => (Level::Act, format!("The server does not let you send{since}")),
-        State::SignIn => (Level::Act, format!("The server refuses the sign-in{since}")),
-        State::Problem => (Level::Trouble, format!("The server has a problem{since}, {then}")),
+        State::Unknown if sending => (Level::Fine, t!("Nothing sent yet, so not tried. Check now tries it").into()),
+        State::Unknown | State::Connecting => (Level::Working, t!("Connecting…").into()),
+        State::Fetching => (Level::Working, h.progress.map_or(t!("Getting mail…").into(), |(d, n)| t!("Getting mail, {d} of {n}"))),
+        State::Ok => (Level::Fine, format!("{}{}", if sending { t!("Works, last answer ") } else { t!("Up to date, ") }, l.ok_at.map_or(t!("not checked yet").into(), |t| ago(t, now)))),
+        State::Offline => (Level::Trouble, t!("{} is offline{since}", crate::words::here_big())),
+        State::Silent => (Level::Trouble, t!("The server does not answer{since}, {then}")),
+        State::Busy => (Level::Trouble, t!("The server asks to wait{since}, {then}")),
+        State::SignIn if sending => (Level::Act, t!("The server does not let you send{since}")),
+        State::SignIn => (Level::Act, t!("The server refuses the sign-in{since}")),
+        State::Problem => (Level::Trouble, t!("The server has a problem{since}, {then}")),
     }
 }
 
 pub fn incident(i: &Incident, accounts: &[Account]) -> String {
-    let Some(id) = i.account_id else { return if i.state == State::Ok { format!("{} is online again", crate::words::HERE_BIG) } else { format!("{} went offline", crate::words::HERE_BIG) } };
-    let name = accounts.iter().find(|a| a.id == id).map_or("A removed account", |a| a.title());
-    match (i.state, i.sending) { (State::Ok | State::Fetching, true) => format!("{name} can send again"), (State::Ok | State::Fetching, false) => format!("{name} gets mail again"), (s, sending) => says(name, s, sending) }
+    let Some(id) = i.account_id else { return if i.state == State::Ok { t!("{} is online again", crate::words::here_big()) } else { t!("{} went offline", crate::words::here_big()) } };
+    let name = accounts.iter().find(|a| a.id == id).map_or(t!("A removed account"), |a| a.title());
+    match (i.state, i.sending) { (State::Ok | State::Fetching, true) => t!("{name} can send again"), (State::Ok | State::Fetching, false) => t!("{name} gets mail again"), (s, sending) => says(name, s, sending) }
 }
 
 /// For whoever helps: servers, states and times. No addresses, no mail, no secrets.
 pub fn report(k: &Known, accounts: &[Account], facts: &HashMap<i64, Facts>, history: &[Incident], now: i64) -> String {
     let time = |t: i64| local(t).format("%Y-%m-%d %H:%M:%S").to_string();
     let maybe = |t: Option<i64>| t.map_or("never".into(), time);
-    let name = |id: i64| accounts.iter().position(|a| a.id == id).map_or("A removed account".to_string(), |i| format!("Account {}", i + 1));
-    let mut s = format!("Ugot {} sync status, {} {}\n", env!("CARGO_PKG_VERSION"), time(now), local(now).format("%:z"));
-    if let Some(n) = k.network { s += &format!("{}: {} since {}\n", crate::words::HERE_BIG, if n.online { "online" } else { "offline" }, time(n.since)); }
+    let name = |id: i64| accounts.iter().position(|a| a.id == id).map_or(t!("A removed account").to_string(), |i| t!("Account {}", i + 1));
+    let mut s = t!("Ugot {} sync status, {} {}\n", env!("CARGO_PKG_VERSION"), time(now), local(now).format("%:z"));
+    if let Some(n) = k.network { s += &t!("{}: {} since {}\n", crate::words::here_big(), if n.online { "online" } else { "offline" }, time(n.since)); }
     for a in accounts {
         let (h, set, f) = (k.of(a.id), &a.settings, facts.get(&a.id).copied().unwrap_or_default());
-        let out = if set.protocol == Protocol::Jmap { String::new() } else { format!(", sending {}:{}", set.outgoing.host, set.outgoing.port) };
+        let out = if set.protocol == Protocol::Jmap { String::new() } else { t!(", sending {}:{}", set.outgoing.host, set.outgoing.port) };
         s += &format!("\n{} ({}): {:?} {}:{}{out}\n", name(a.id), a.provider.as_str(), set.protocol, set.incoming.host, set.incoming.port);
-        for (what, l) in [("Receiving", &h.receiving), ("Sending", &h.sending)] {
-            s += &format!("  {what}: {}, last answer {}", l.state.as_str(), maybe(l.ok_at));
-            if let Some(t) = l.trouble { s += &format!(", trouble since {}, next try {}", time(t), maybe(l.next_try)); }
+        for (what, l) in [(t!("Receiving"), &h.receiving), (t!("Sending"), &h.sending)] {
+            s += &t!("  {what}: {}, last answer {}", l.state.as_str(), maybe(l.ok_at));
+            if let Some(t) = l.trouble { s += &t!(", trouble since {}, next try {}", time(t), maybe(l.next_try)); }
             if let Some(d) = &l.detail { s += &format!("\n    {}", scrub(d)); }
             s.push('\n');
         }
         let mine = |bad: bool| k.out.iter().filter(|o| o.account_id == a.id && (o.status == SendStatus::Failed) == bad).count();
-        s += &format!("  Last mail received {}, last sent {}. Changes waiting: {}. Outbox: {} waiting, {} failed\n", maybe(f.received), maybe(h.sent_at), f.changes, mine(false), mine(true));
+        s += &t!("  Last mail received {}, last sent {}. Changes waiting: {}. Outbox: {} waiting, {} failed\n", maybe(f.received), maybe(h.sent_at), f.changes, mine(false), mine(true));
     }
     s += "\nRecent\n";
     for i in history.iter().take(50) {
-        s += &format!("  {} {}{}: {}{}\n", time(i.at), i.account_id.map_or(crate::words::HERE_BIG.into(), name), if i.sending { ", sending" } else { "" }, if i.account_id.is_none() && i.state == State::Ok { "online" } else { i.state.as_str() }, i.detail.as_ref().map(|d| format!(" ({})", scrub(d))).unwrap_or_default());
+        s += &format!("  {} {}{}: {}{}\n", time(i.at), i.account_id.map_or(crate::words::here_big().into(), name), if i.sending { ", sending" } else { "" }, if i.account_id.is_none() && i.state == State::Ok { "online" } else { i.state.as_str() }, i.detail.as_ref().map(|d| format!(" ({})", scrub(d))).unwrap_or_default());
     }
     s
 }

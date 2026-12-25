@@ -64,7 +64,7 @@ pub fn show(window: &mut Window, cx: &mut Context<Ugot>) {
         let part = |title: &'static str, v: &[(&'static str, f32)]| v_flex().gap(px(3.)).child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(title)).children(v.iter().map(line));
         dialog.w(px(520.)).title("Timings").child(v_flex().id("timings").max_h(window.viewport_size().height - px(130.)).overflow_y_scroll().text_size(px(13.))
             .child(div().child(if n == 0 { "No key has been pressed yet.".to_string() } else { format!("The last {n} keys: half took under {half:.0} ms, 95 of 100 under {most:.0} ms.") }))
-            .child(div().text_xs().text_color(c.muted_foreground).child(concat!("From the key press until the window is drawn. Only on ", crate::words::here!(), ", and only until Ugot quits.")))
+            .child(div().text_xs().text_color(c.muted_foreground).child(t!("From the key press until the window is drawn. Only on {here}, and only until Ugot quits.", here = crate::words::here())))
             .child(part("Slowest", &slow)).child(part("Last", &last)))
     });
 }

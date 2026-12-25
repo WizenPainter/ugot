@@ -39,7 +39,7 @@ pub fn copy_file(p: &Path) -> Result<(), String> {
     let path: String = p.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mut c = if wayland { let mut c = Command::new("wl-copy"); c.args(["--type", "text/uri-list"]); c } else { let mut c = Command::new("xclip"); c.args(["-selection", "clipboard", "-t", "text/uri-list"]); c };
-    let missing = format!("To copy files, install {}", if wayland { "wl-clipboard" } else { "xclip" });
+    let missing = t!("To copy files, install {}", if wayland { "wl-clipboard" } else { "xclip" });
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| missing)?;
     if let Some(mut i) = child.stdin.take() { i.write_all(format!("file://{path}\r\n").as_bytes()).map_err(|e| e.to_string())? }
     std::thread::spawn(move || child.wait());
@@ -63,7 +63,7 @@ fn chosen() -> Option<String> {
     dirs.extend(std::env::var("XDG_CONFIG_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/etc/xdg".into()).split(':').map(PathBuf::from));
     dirs.extend(data_dirs().into_iter().map(|d| d.join("applications")));
     let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| format!("{}-mimeapps.list", d.to_lowercase())).chain(["mimeapps.list".into()]).collect();
-    dirs.iter().flat_map(|d| desktops.iter().map(move |n| d.join(n))).filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| value(&t, "[Default Applications]", MAILTO))
+    dirs.iter().flat_map(|d| desktops.iter().map(move |n| d.join(n))).filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| value(&t, t!("[Default Applications]"), MAILTO))
         .flat_map(|v| v.split(';').map(str::to_string).collect::<Vec<_>>()).find(|id| entry(id).is_some())
 }
 /// Where other programs start Ugot.
@@ -72,16 +72,16 @@ pub fn program() -> std::io::Result<std::path::PathBuf> { std::env::current_exe(
 pub fn default_mail_app() -> Option<(String, bool)> {
     let own = format!("{APP}.desktop");
     entry(&own)?;
-    let Some(now) = chosen() else { return Some(("no app".into(), false)) };
-    let name = entry(&now).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| value(&t, "[Desktop Entry]", "Name")).unwrap_or_else(|| now.trim_end_matches(".desktop").into());
+    let Some(now) = chosen() else { return Some((t!("no app").into(), false)) };
+    let name = entry(&now).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| value(&t, t!("[Desktop Entry]"), t!("Name"))).unwrap_or_else(|| now.trim_end_matches(".desktop").into());
     Some((name, now == own))
 }
 /// `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
     let r = Command::new("xdg-mime").args(["default", &format!("{APP}.desktop"), MAILTO]).stdin(Stdio::null()).output();
     done(match r {
-        Err(_) => Some("To change this, install xdg-utils".into()),
-        Ok(o) if !o.status.success() => Some(format!("The system refused: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("it gave no reason"))),
+        Err(_) => Some(t!("To change this, install xdg-utils").into()),
+        Ok(o) if !o.status.success() => Some(t!("The system refused: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or(t!("it gave no reason")))),
         Ok(_) => None,
     })
 }

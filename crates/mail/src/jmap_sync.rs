@@ -53,8 +53,8 @@ struct Seen { id: String, role: Option<Role>, seen: bool, flagged: bool, draft: 
     filed: BTreeSet<i64> }
 
 fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect() }
-fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server("the server gave an incomplete answer".into())) }
-fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(format!("the server could not do this: {e}"))) }
+fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server(t!("the server gave an incomplete answer").into())) }
+fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(t!("the server could not do this: {e}"))) }
 
 impl Worker<'_> {
     async fn pass(&mut self) -> Result<()> {
@@ -99,7 +99,7 @@ impl Worker<'_> {
                     // Not every server lets an app give a mailbox its purpose.
                     let make = async |v: Value| Ok::<_, Error>(self.jmap.one("Mailbox/set", json!({ "create": { "m": v } })).await?["created"]["m"]["id"].as_str().map(String::from));
                     let made = match make(json!({ "name": name, "role": role.as_str() })).await? { Some(id) => Some(id), None => make(json!({ "name": name })).await? };
-                    made.ok_or_else(|| Error::Server(format!("Could not create the folder {name}")))?
+                    made.ok_or_else(|| Error::Server(t!("Could not create the folder {name}")))?
                 }
             };
             self.store.add_folder(self.account.id, &id, role)?;
@@ -110,7 +110,7 @@ impl Worker<'_> {
             if let Some(m) = list.iter().find(|m| m["role"] == "junk").or_else(|| list.iter().find(named)) { self.store.add_folder(self.account.id, &text(&m["id"])?, Role::Spam)?; }
         }
         self.folders = self.store.folders(self.account.id)?;
-        if Role::NEEDED.iter().all(|r| self.folders.iter().any(|f| f.role == *r)) { Ok(()) } else { Err(Error::Server("a mail folder is missing".into())) }
+        if Role::NEEDED.iter().all(|r| self.folders.iter().any(|f| f.role == *r)) { Ok(()) } else { Err(Error::Server(t!("a mail folder is missing").into())) }
     }
 
     fn look(&self, v: &Value) -> Option<Seen> {
@@ -167,10 +167,10 @@ impl Worker<'_> {
                 let page = strings(&v["ids"]);
                 if page.is_empty() { return Ok(ids); }
                 ids.extend(page);
-                if ids.len() > 1_000_000 { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+                if ids.len() > 1_000_000 { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
             }
         }
-        Err(Error::Server("the mailbox is changing too fast to read".into()))
+        Err(Error::Server(t!("the mailbox is changing too fast to read").into()))
     }
 
     /// What changed since `state`. False when the server cannot say.
@@ -373,7 +373,7 @@ impl Worker<'_> {
 
 /// The whole message.
 pub async fn source(shared: &Shared, account: &Account, message_id: i64) -> Result<Vec<u8>> {
-    let gone = || Error::Server("The mail server no longer has this message".into());
+    let gone = || Error::Server(t!("The mail server no longer has this message").into());
     let names = shared.store.remote_of(message_id)?;
     let at = shared.store.location(message_id)?.map(|l| l.1);
     let id = names.iter().find(|n| at == Some(number(n))).or(names.first()).ok_or_else(gone)?;
@@ -403,26 +403,26 @@ pub async fn attachments(shared: &Shared, account: &Account, blobs: &[String]) -
 
 /// Who the server lets this account send as.
 pub async fn identity(jmap: &Jmap, email: &str) -> Result<String> {
-    if !jmap.can_send() { return Err(Error::SignIn("This sign-in may read mail but not send it. An API token also needs the permission to send".into())); }
+    if !jmap.can_send() { return Err(Error::SignIn(t!("This sign-in may read mail but not send it. An API token also needs the permission to send").into())); }
     let v = jmap.one("Identity/get", json!({ "ids": null })).await?;
     let list = v["list"].as_array().cloned().unwrap_or_default();
     let domain = format!("*@{}", email.rsplit('@').next().unwrap_or_default());
     let by = |want: &str| list.iter().find(|i| i["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(want))).and_then(|i| i["id"].as_str());
-    by(email).or_else(|| by(&domain)).map(Into::into).ok_or_else(|| Error::Server(format!("The mail server does not let this account send as {email}")))
+    by(email).or_else(|| by(&domain)).map(Into::into).ok_or_else(|| Error::Server(t!("The mail server does not let this account send as {email}")))
 }
 
 /// Stores the message as a draft, sends it, and lets the server move it to Sent in the same step.
 pub async fn send(shared: &Shared, account: &Account, to: &[String], raw: &[u8]) -> Result<()> {
-    if let Some(bad) = to.iter().chain([&account.email]).find(|a| !valid_email(a)) { return Err(Error::Server(format!("\"{}\" is not an email address", crate::one_line(bad, 200)))); }
+    if let Some(bad) = to.iter().chain([&account.email]).find(|a| !valid_email(a)) { return Err(Error::Server(t!("\"{}\" is not an email address", crate::one_line(bad, 200)))); }
     let jmap = shared.jmap(account).await?;
     let identity = identity(&jmap, &account.email).await?;
     let boxes = jmap.one("Mailbox/get", json!({ "ids": null, "properties": ["id", "role"] })).await?;
     let find = |role: &str| boxes["list"].as_array().into_iter().flatten().find(|m| m["role"] == role).and_then(|m| m["id"].as_str()).map(String::from);
-    let sent = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent).map(|f| f.path).or_else(|| find("sent")).ok_or_else(|| Error::Server("no Sent folder yet. Try again in a moment".into()))?;
+    let sent = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent).map(|f| f.path).or_else(|| find("sent")).ok_or_else(|| Error::Server(t!("no Sent folder yet. Try again in a moment").into()))?;
     let start = find("drafts").unwrap_or_else(|| sent.clone());
     let blob = jmap.upload(raw).await?;
     let v = jmap.one("Email/import", json!({ "emails": { "m": { "blobId": blob, "mailboxIds": { &start: true }, "keywords": { "$draft": true, "$seen": true } } } })).await?;
-    let email = v["created"]["m"]["id"].as_str().or(v["notCreated"]["m"]["existingId"].as_str()).ok_or_else(|| Error::Server("The server refused the message".into()))?.to_string();
+    let email = v["created"]["m"]["id"].as_str().or(v["notCreated"]["m"]["existingId"].as_str()).ok_or_else(|| Error::Server(t!("The server refused the message").into()))?.to_string();
 
     let mut filed = Map::from_iter([("keywords/$draft".to_string(), Value::Null), (format!("mailboxIds/{}", sent.replace('~', "~0").replace('/', "~1")), json!(true))]);
     if start != sent { filed.insert(format!("mailboxIds/{}", start.replace('~', "~0").replace('/', "~1")), Value::Null); }
@@ -436,10 +436,10 @@ pub async fn send(shared: &Shared, account: &Account, to: &[String], raw: &[u8])
             Error::Server(crate::one_line(&format!("Nothing was sent, because the server refused {}: {}", if bad.is_empty() { "the message" } else { &bad }, why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given")), 400))
         }
         // A method error other than these three means that the method did nothing.
-        Ok([Err(e)]) if !["noAnswer", "serverPartialFail", "serverFail"].contains(&e.as_str()) => Error::Server(format!("Nothing was sent: {e}")),
+        Ok([Err(e)]) if !["noAnswer", "serverPartialFail", "serverFail"].contains(&e.as_str()) => Error::Server(t!("Nothing was sent: {e}")),
         Err(e @ Error::SignIn(_)) => e,
         // From here on nobody can tell whether it went out.
-        _ => return Err(Error::Unsure("The connection broke while sending. The message may have been sent, so check Sent before trying again.".into())),
+        _ => return Err(Error::Unsure(t!("The connection broke while sending. The message may have been sent, so check Sent before trying again.").into())),
     };
     let _ = jmap.one("Email/set", json!({ "destroy": [email] })).await;
     Err(refused)

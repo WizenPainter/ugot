@@ -3,7 +3,7 @@
 //! the tests speak English.
 
 use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::Relaxed}, sync::OnceLock};
-pub use ugot_say::{n, t};
+
 
 pub struct Lang {
     /// As the system and web pages name it.
@@ -76,6 +76,10 @@ fn bare(s: &'static str) -> &'static str { s.split_once("||").map_or(s, |x| x.0)
 /// For texts from a table, which are marked there with [`mark`].
 pub fn tr(english: &'static str) -> &'static str {
     match NOW.load(Relaxed) { 0 => bare(english), i => match texts(i).get(english) { Some(Said::One(s)) => s, _ => bare(english) } }
+}
+/// The same for a text that may also be a name somebody gave, which stays as it is.
+pub fn any(english: &str) -> String {
+    match NOW.load(Relaxed) { 0 => english.split_once("||").map_or(english, |x| x.0).into(), i => match texts(i).get(english) { Some(Said::One(s)) => s.clone(), _ => english.into() } }
 }
 /// Only says that this text is shown, so that the translations have to have it.
 pub const fn mark(english: &'static str) -> &'static str { english }

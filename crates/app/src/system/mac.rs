@@ -79,11 +79,11 @@ pub fn default_mail_app() -> Option<(String, bool)> {
     let own = bundle()?;
     let now = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&*NSURL::URLWithString(ns_string!("mailto:a@example.com"))?);
     let path = |u: &NSURL| u.path().map(|p| p.to_string()).unwrap_or_default();
-    Some(now.map_or(("no app".into(), false), |u| (Path::new(&path(&u)).file_stem().unwrap_or_default().to_string_lossy().into_owned(), path(&u) == path(&own))))
+    Some(now.map_or((t!("no app").into(), false), |u| (Path::new(&path(&u)).file_stem().unwrap_or_default().to_string_lossy().into_owned(), path(&u) == path(&own))))
 }
 /// macOS asks the user itself. `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
-    let Some(own) = bundle() else { return done(Some("Only the installed app can be the default".into())) };
+    let Some(own) = bundle() else { return done(Some(t!("Only the installed app can be the default").into())) };
     let block = block2::RcBlock::new(move |e: *mut NSError| {
         // SAFETY: null or a live error for the length of the call.
         done(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()))

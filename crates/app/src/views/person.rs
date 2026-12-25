@@ -42,11 +42,11 @@ pub fn menu(a: &Address, me: &WeakEntity<Ugot>) -> impl Fn(PopupMenu, &mut Windo
         let (email, full) = (a.email.clone(), who::full(&a.name, &a.email));
         let (show, write, find) = (email.clone(), email.clone(), email.clone());
         menu.label(who::clean(a.display()))
-            .item(item(&me, "Copy address", None, move |this, _, cx| this.copy_text(email.clone(), "Address copied", cx)))
-            .item(item(&me, "Copy name and address", None, move |this, _, cx| this.copy_text(full.clone(), "Name and address copied", cx))).separator()
-            .item(item(&me, "Write to them", None, move |this, window, cx| this.write_to(&write, window, cx)))
-            .item(item(&me, "Find mail with them", None, move |this, window, cx| this.mail_with(&find, window, cx)))
-            .item(item(&me, "Show card", None, move |this, window, cx| this.show_person(&show, None, window, cx)))
+            .item(item(&me, t!("Copy address"), None, move |this, _, cx| this.copy_text(email.clone(), t!("Address copied"), cx)))
+            .item(item(&me, t!("Copy name and address"), None, move |this, _, cx| this.copy_text(full.clone(), t!("Name and address copied"), cx))).separator()
+            .item(item(&me, t!("Write to them"), None, move |this, window, cx| this.write_to(&write, window, cx)))
+            .item(item(&me, t!("Find mail with them"), None, move |this, window, cx| this.mail_with(&find, window, cx)))
+            .item(item(&me, t!("Show card"), None, move |this, window, cx| this.show_person(&show, None, window, cx)))
     }
 }
 
@@ -72,7 +72,7 @@ impl Card {
     }
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.person.shown().to_string();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Their own name").default_value(if now == self.person.email { String::new() } else { now }));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Their own name")).default_value(if now == self.person.email { String::new() } else { now }));
         input.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx) });
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| if matches!(e, InputEvent::PressEnter { .. }) { this.renamed(window, cx) });
         self.name = Some((input, sub));
@@ -84,7 +84,7 @@ impl Card {
         // Their own name again is no name of the user's.
         let alias = if typed == self.person.name { "" } else { &typed };
         let done = self.store.rename_person(&self.person.email, alias);
-        let text = if alias.is_empty() { "Shown with their own name".to_string() } else { format!("Shown as {alias}, only here") };
+        let text = if alias.is_empty() { t!("Shown with their own name").to_string() } else { t!("Shown as {alias}, only here") };
         let _ = self.ugot.update(cx, |c, cx| match done { Ok(()) => c.say(text, None, false, cx), Err(e) => c.say(e.to_string(), None, true, cx) });
         self.focus.focus(window, cx);
         self.load(cx);
@@ -112,41 +112,41 @@ impl Render for Card {
             .on_click(cx.listener(move |this, _, _, cx| { let text = text.clone(); let _ = this.ugot.update(cx, |c, cx| c.copy_text(text, done, cx)); }));
         let row = |id: ElementId| h_flex().id(id).h(px(28.)).px_2().mx(px(-8.)).gap_2().rounded_md().cursor_pointer().hover(|s| s.bg(c.accent));
         let (write, all, tab) = (p.email.clone(), p.email.clone(), p.email.clone());
-        v_flex().id("person").key_context("Person").track_focus(&self.focus).role(Role::Dialog).aria_label(format!("About {name}")).occlude()
+        v_flex().id("person").key_context("Person").track_focus(&self.focus).role(Role::Dialog).aria_label(t!("About {name}")).occlude()
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .w(px(368.)).max_h(window.viewport_size().height - px(24.)).overflow_y_scroll().p_4().gap_3().rounded_xl().shadow_xl().border_1().border_color(c.border).bg(c.popover).text_color(c.popover_foreground)
             .child(h_flex().flex_none().gap_3().child(avatar(&name, &p.email, 44.))
                 .child(v_flex().flex_1().min_w_0().child(match &self.name {
-                    Some((input, _)) => h_flex().gap_1().child(div().flex_1().min_w_0().child(Input::new(input).small().aria_label("Name")))
-                        .child(Button::new("save-name").small().primary().label("Save").on_click(cx.listener(|this, _, window, cx| this.renamed(window, cx)))).into_any_element(),
+                    Some((input, _)) => h_flex().gap_1().child(div().flex_1().min_w_0().child(Input::new(input).small().aria_label(t!("Name"))))
+                        .child(Button::new("save-name").small().primary().label(t!("Save")).on_click(cx.listener(|this, _, window, cx| this.renamed(window, cx)))).into_any_element(),
                     None => div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()).into_any_element(),
                 })
                     // Whole, over as many lines as it takes: the end of an address is what tells a forged one.
                     .when(name != email, |d| d.child(div().text_color(c.muted_foreground).child(email)))
-                    .when(!p.alias.is_empty() && !p.name.is_empty() && p.alias != p.name, |d| d.child(div().text_xs().text_color(c.muted_foreground).child(format!("Calls themselves {}", who::clean(&p.name))))))
-                .when(!self.me, |d| d.child(Button::new("vip").ghost().small().icon(if p.vip { Icon::new(gpui_kit::component::IconName::StarFill).text_color(c.primary) } else { Icon::new(IconName::Star) }).tooltip(if p.vip { "VIP. Click to take away" } else { "Make a VIP: a star beside the name, and is:vip finds their mail" })
+                    .when(!p.alias.is_empty() && !p.name.is_empty() && p.alias != p.name, |d| d.child(div().text_xs().text_color(c.muted_foreground).child(t!("Calls themselves {}", who::clean(&p.name))))))
+                .when(!self.me, |d| d.child(Button::new("vip").ghost().small().icon(if p.vip { Icon::new(gpui_kit::component::IconName::StarFill).text_color(c.primary) } else { Icon::new(IconName::Star) }).tooltip(if p.vip { t!("VIP. Click to take away") } else { t!("Make a VIP: a star beside the name, and is:vip finds their mail") })
                     .accessibility_label("VIP").on_click(cx.listener(|this, _, _, cx| { let _ = this.store.set_vip(&this.person.email, !this.person.vip); this.load(cx) })))))
             .child(h_flex().flex_none().flex_wrap().gap_2()
-                .child(Button::new("write").small().primary().icon(IconName::Pencil).label("Write").on_click(self.go(move |this, window, cx| this.write_to(&write, window, cx), cx)))
-                .child(copy("Copy address", "copy-address", p.email.clone(), "Address copied", cx))
-                .child(copy("With name", "copy-full", full, "Name and address copied", cx)))
+                .child(Button::new("write").small().primary().icon(IconName::Pencil).label(t!("Write")).on_click(self.go(move |this, window, cx| this.write_to(&write, window, cx), cx)))
+                .child(copy(t!("Copy address"), "copy-address", p.email.clone(), t!("Address copied"), cx))
+                .child(copy(t!("With name"), "copy-full", full, t!("Name and address copied"), cx)))
             .child(v_flex().flex_none().text_color(c.muted_foreground)
-                .child(if self.me { "This is one of your own addresses.".into() } else if p.wrote + p.received == 0 { format!("No mail to or from them on {}.", crate::words::HERE) } else { format!("You wrote {}, they wrote {}.", times(p.wrote), times(p.received)) })
-                .children(p.first.zip(p.last).filter(|_| !self.me).map(|(a, b)| if a == b { format!("On {}", format::long_date(a)) } else { format!("First {}, last {}", format::short_date(a, now), format::short_date(b, now)) })))
+                .child(if self.me { t!("This is one of your own addresses.").into() } else if p.wrote + p.received == 0 { t!("No mail to or from them on {}.", crate::words::here()) } else { t!("You wrote {}, they wrote {}.", times(p.wrote), times(p.received)) })
+                .children(p.first.zip(p.last).filter(|_| !self.me).map(|(a, b)| if a == b { t!("On {}", format::long_date(a)) } else { t!("First {}, last {}", format::short_date(a, now), format::short_date(b, now)) })))
             .when(!self.me, |d| d.child(self.clock.clone()))
             .when(!p.recent.is_empty(), |d| d.child(v_flex().flex_none()
-                .child(h_flex().child(heading("Recent conversations")).child(Button::new("all-mail").ghost().xsmall().label("All mail").on_click(self.go(move |this, window, cx| this.mail_with(&all, window, cx), cx))))
+                .child(h_flex().child(heading(t!("Recent conversations"))).child(Button::new("all-mail").ghost().xsmall().label(t!("All mail")).on_click(self.go(move |this, window, cx| this.mail_with(&all, window, cx), cx))))
                 .children(p.recent.iter().map(|t| { let id = t.id; row(("recent", id as usize).into())
-                    .child(div().flex_1().min_w_0().truncate().when(t.unread, |d| d.font_weight(FontWeight::SEMIBOLD)).child(if t.subject.is_empty() { "(no subject)".into() } else { t.subject.clone() }))
+                    .child(div().flex_1().min_w_0().truncate().when(t.unread, |d| d.font_weight(FontWeight::SEMIBOLD)).child(if t.subject.is_empty() { t!("(no subject)").into() } else { t.subject.clone() }))
                     .child(div().flex_none().text_xs().text_color(c.muted_foreground).child(format::short_date(t.date, now))).on_click(self.go(move |this, window, cx| this.open_from_card(id, window, cx), cx)) }))))
-            .when(!p.files.is_empty(), |d| d.child(v_flex().flex_none().child(heading("Files they sent"))
+            .when(!p.files.is_empty(), |d| d.child(v_flex().flex_none().child(heading(t!("Files they sent")))
                 .children(p.files.iter().enumerate().map(|(i, f)| { let id = f.thread_id; row(("sent-file", i).into())
                     .child(Icon::new(IconName::Paperclip).xsmall().text_color(c.muted_foreground)).child(div().flex_1().min_w_0().truncate().child(who::clean(&f.filename)))
                     .child(div().flex_none().text_xs().text_color(c.muted_foreground).child(format!("{} · {}", format::size(f.size), format::short_date(f.date, now)))).on_click(self.go(move |this, window, cx| this.open_from_card(id, window, cx), cx)) }))))
             .when(!self.me, |d| d.child(h_flex().flex_none().flex_wrap().gap_1().pt_2().border_t_1().border_color(c.border)
-                .child(Button::new("rename").ghost().small().label(if p.alias.is_empty() && p.name.is_empty() { "Give a name" } else { "Rename" }).tooltip("Only for you. They never see it.").on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))))
-                .child(Button::new("person-tab").ghost().small().icon(IconName::Tag).label(p.category.map_or("Always put in…".to_string(), |c| format!("Always in {}", c.title()))).on_click(self.go(move |this, window, cx| super::palette::sender(this, &tab, window, cx), cx)))
-                .child(Button::new("person-block").ghost().small().icon(IconName::ShieldAlert).label("Block…").on_click({
+                .child(Button::new("rename").ghost().small().label(if p.alias.is_empty() && p.name.is_empty() { t!("Give a name") } else { t!("Rename") }).tooltip(t!("Only for you. They never see it.")).on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))))
+                .child(Button::new("person-tab").ghost().small().icon(IconName::Tag).label(p.category.map_or(t!("Always put in…").to_string(), |c| t!("Always in {}", c.title()))).on_click(self.go(move |this, window, cx| super::palette::sender(this, &tab, window, cx), cx)))
+                .child(Button::new("person-block").ghost().small().icon(IconName::ShieldAlert).label(t!("Block…")).on_click({
                     let email = p.email.clone();
                     self.go(move |this, window, cx| { let step = super::daily::block(this, email.clone()); super::palette::show(this, step, window, cx) }, cx)
                 }))))
@@ -258,9 +258,9 @@ impl Ugot {
             Cmd::CopyPeople => {
                 let all = who::everyone(&t.messages, &self.accounts);
                 let text = all.iter().map(|a| who::full(&a.name, &a.email)).collect::<Vec<_>>().join(", ");
-                self.copy_text(text, if all.len() == 1 { "1 address copied".to_string() } else { format!("{} addresses copied", all.len()) }, cx)
+                self.copy_text(text, if all.len() == 1 { t!("1 address copied").to_string() } else { t!("{} addresses copied", all.len()) }, cx)
             }
-            Cmd::CopySubject => { let s = t.summary.subject.clone(); self.copy_text(s, "Subject copied", cx) }
+            Cmd::CopySubject => { let s = t.summary.subject.clone(); self.copy_text(s, t!("Subject copied"), cx) }
             _ => {}
         }
     }

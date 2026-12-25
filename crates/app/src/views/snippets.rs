@@ -75,8 +75,8 @@ pub(super) fn step(store: &Store) -> Step {
         }
     }).hint(format::shorten(&first_line(&s.body), 50)).words(s.body.chars().take(200).collect::<String>())).collect();
     let none = entries.is_empty();
-    entries.push(Entry::new("", if none { "Make your first snippet" } else { "Edit snippets" }, |this, window, cx| this.open_settings(super::settings::Tab::Snippets, window, cx)).hint("Settings"));
-    Step { title: "Snippet".into(), placeholder: "Its name, or words from it…".into(), entries, note: "While writing, type ; and the name, then Tab.".into(), ..Default::default() }
+    entries.push(Entry::new("", if none { t!("Make your first snippet") } else { t!("Edit snippets") }, |this, window, cx| this.open_settings(super::settings::Tab::Snippets, window, cx)).hint(t!("Settings")));
+    Step { title: t!("Snippet").into(), placeholder: t!("Its name, or words from it…").into(), entries, note: t!("While writing, type ; and the name, then Tab.").into(), ..Default::default() }
 }
 
 /// The list in Settings, or the form for one of them.
@@ -84,8 +84,8 @@ pub struct Editor { store: Store, back: FocusHandle, all: Vec<Snippet>, editing:
 impl Editor {
     pub fn new(store: Store, back: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field = |hint: &'static str, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let (name, subject, cc) = (field("Short, as you will type it after ;", cx), field("Only if the message has none", cx), field("Nobody", cx));
-        Self { all: snippets::all(&store), store, back, editing: None, name, subject, cc, body: cx.new(|cx| TextareaState::new(window, cx).placeholder("Hi {first_name},").auto_grow(5, 12)), error: None }
+        let (name, subject, cc) = (field(t!("Short, as you will type it after ;"), cx), field(t!("Only if the message has none"), cx), field(t!("Nobody"), cx));
+        Self { all: snippets::all(&store), store, back, editing: None, name, subject, cc, body: cx.new(|cx| TextareaState::new(window, cx).placeholder(t!("Hi {{first_name}},")).auto_grow(5, 12)), error: None }
     }
     fn edit(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let s = i.and_then(|i| self.all.get(i)).cloned().unwrap_or_default();
@@ -105,9 +105,9 @@ impl Editor {
         let Some(at) = self.editing else { return };
         let text = |f: &Entity<InputState>, cx: &App| f.read(cx).value().trim().to_string();
         let s = Snippet { name: text(&self.name, cx), subject: text(&self.subject, cx), cc: format::addresses(&text(&self.cc, cx)), body: self.body.read(cx).value().trim_end().to_string() };
-        let wrong = if s.name.is_empty() { Some("Give it a name".to_string()) } else if s.body.trim().is_empty() { Some("There is no text yet".into()) }
-            else if self.all.iter().enumerate().any(|(i, o)| Some(i) != at && o.name.eq_ignore_ascii_case(&s.name)) { Some("There is already one with that name".into()) }
-            else { s.cc.iter().find(|e| !ugot_core::actions::valid_email(e)).map(|e| format!("“{e}” is not an email address")) };
+        let wrong = if s.name.is_empty() { Some(t!("Give it a name").to_string()) } else if s.body.trim().is_empty() { Some(t!("There is no text yet").into()) }
+            else if self.all.iter().enumerate().any(|(i, o)| Some(i) != at && o.name.eq_ignore_ascii_case(&s.name)) { Some(t!("There is already one with that name").into()) }
+            else { s.cc.iter().find(|e| !ugot_core::actions::valid_email(e)).map(|e| t!("“{e}” is not an email address")) };
         if let Some(w) = wrong { self.error = Some(w.into()); return cx.notify() }
         let mut all = self.all.clone();
         match at { Some(i) if i < all.len() => all[i] = s, _ => all.push(s) }
@@ -122,26 +122,26 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
-        let hint = |t: &'static str| div().text_color(c.muted_foreground).child(t);
+        let hint = |t: String| div().text_color(c.muted_foreground).child(t);
         let field = |label: &'static str, el: AnyElement| v_flex().gap_1().child(label).child(el);
         if let Some(at) = self.editing {
             return v_flex().gap_4()
-                .child(field("Name", Input::new(&self.name).aria_label("Name").into_any_element()))
-                .child(field("Text", Textarea::new(&self.body).aria_label("Text").into_any_element()))
-                .child(hint("{first_name} and {name} are the recipient’s, {my_name} and {my_first_name} yours. {cursor} is where you go on writing. Anything else in braces, like {date}, is for you to fill in; Ugot asks before it sends a message with one left."))
-                .child(field("Subject", Input::new(&self.subject).aria_label("Subject").into_any_element()))
-                .child(field("Cc", Input::new(&self.cc).aria_label("Cc").into_any_element()))
+                .child(field(t!("Name"), Input::new(&self.name).aria_label(t!("Name")).into_any_element()))
+                .child(field(t!("Text"), Textarea::new(&self.body).aria_label(t!("Text")).into_any_element()))
+                .child(hint(t!("{{first_name}} and {{name}} are the recipient’s, {{my_name}} and {{my_first_name}} yours. {{cursor}} is where you go on writing. Anything else in braces, like {{date}}, is for you to fill in; Ugot asks before it sends a message with one left.")))
+                .child(field(t!("Subject"), Input::new(&self.subject).aria_label(t!("Subject")).into_any_element()))
+                .child(field(t!("Cc"), Input::new(&self.cc).aria_label(t!("Cc")).into_any_element()))
                 .children(self.error.clone().map(|e| div().text_color(c.danger).child(e)))
-                .child(h_flex().gap_2().child(Button::new("save-snippet").small().primary().label("Save").on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
-                    .child(Button::new("leave-snippet").small().ghost().label("Cancel").on_click(cx.listener(|this, _, window, cx| { this.leave(window, cx); })))
+                .child(h_flex().gap_2().child(Button::new("save-snippet").small().primary().label(t!("Save")).on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
+                    .child(Button::new("leave-snippet").small().ghost().label(t!("Cancel")).on_click(cx.listener(|this, _, window, cx| { this.leave(window, cx); })))
                     .child(div().flex_1())
-                    .children(at.map(|i| Button::new("delete-snippet").small().ghost().label("Delete").on_click(cx.listener(move |this, _, window, cx| { let mut all = this.all.clone(); if i < all.len() { all.remove(i); } this.keep(all, window, cx) })))));
+                    .children(at.map(|i| Button::new("delete-snippet").small().ghost().label(t!("Delete")).on_click(cx.listener(move |this, _, window, cx| { let mut all = this.all.clone(); if i < all.len() { all.remove(i); } this.keep(all, window, cx) })))));
         }
         v_flex().gap_4()
-            .child(hint(concat!("Text you write often. In a message, type ; and its name, then Tab, or use the command palette. They stay on ", crate::words::here!(), ".")))
-            .child(v_flex().children(self.all.iter().enumerate().map(|(i, s)| h_flex().id(("edit-snippet", i)).role(Role::Button).aria_label(format!("Edit {}", s.name)).py_2().gap_3().border_b_1().border_color(c.border).cursor_pointer().hover(|s| s.bg(c.muted.opacity(0.5)))
+            .child(hint(t!("Text you write often. In a message, type ; and its name, then Tab, or use the command palette. They stay on {here}.", here = crate::words::here())))
+            .child(v_flex().children(self.all.iter().enumerate().map(|(i, s)| h_flex().id(("edit-snippet", i)).role(Role::Button).aria_label(t!("Edit {}", s.name)).py_2().gap_3().border_b_1().border_color(c.border).cursor_pointer().hover(|s| s.bg(c.muted.opacity(0.5)))
                 .child(div().flex_none().w(px(150.)).truncate().child(s.name.clone())).child(div().flex_1().min_w_0().truncate().text_color(c.muted_foreground).child(first_line(&s.body)))
                 .on_click(cx.listener(move |this, _, window, cx| this.edit(Some(i), window, cx))))))
-            .child(div().child(Button::new("new-snippet").small().icon(IconName::Plus).label("New snippet").on_click(cx.listener(|this, _, window, cx| this.edit(None, window, cx)))))
+            .child(div().child(Button::new("new-snippet").small().icon(IconName::Plus).label(t!("New snippet")).on_click(cx.listener(|this, _, window, cx| this.edit(None, window, cx)))))
     }
 }

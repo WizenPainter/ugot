@@ -59,7 +59,7 @@ fn row(r: &Row) -> rusqlite::Result<UserFolder> {
         change: match change.as_str() { "create" => Some(FolderChange::Create), "rename" => Some(FolderChange::Rename), "delete" => Some(FolderChange::Delete), _ => None } })
 }
 fn get(c: &Connection, id: i64) -> Result<Option<UserFolder>> { Ok(c.query_row(&format!("SELECT {COLUMNS} FROM folders WHERE id = ? AND role = 'folder'"), [id], row).optional()?) }
-fn needed(c: &Connection, id: i64) -> Result<UserFolder> { get(c, id)?.ok_or_else(|| Error::Invalid("That folder is gone".into())) }
+fn needed(c: &Connection, id: i64) -> Result<UserFolder> { get(c, id)?.ok_or_else(|| Error::Invalid(t!("That folder is gone").into())) }
 
 /// The folders inside this one.
 fn inside(c: &Connection, f: &UserFolder) -> Result<Vec<UserFolder>> {
@@ -81,10 +81,10 @@ fn style_key(account: i64) -> String { format!("folder_style:{account}") }
 fn tidy(s: &str, style: &FolderStyle) -> Result<String> {
     let s: String = s.chars().filter(|c| !c.is_control()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
     let bad = |m: String| Err(Error::Invalid(m));
-    if s.is_empty() { return bad("Give the folder a name".into()); }
-    if s.chars().count() > LETTERS { return bad(format!("A folder name can have at most {LETTERS} letters")); }
-    if !style.delimiter.is_empty() && s.contains(&style.delimiter) { return bad(format!("Folder names on this mail server cannot contain \"{}\"", style.delimiter)); }
-    if let Some(c) = s.chars().find(|c| matches!(c, '*' | '%' | '\\' | '"')) { return bad(format!("Folder names cannot contain {c}")); }
+    if s.is_empty() { return bad(t!("Give the folder a name").into()); }
+    if s.chars().count() > LETTERS { return bad(t!("A folder name can have at most {LETTERS} letters")); }
+    if !style.delimiter.is_empty() && s.contains(&style.delimiter) { return bad(t!("Folder names on this mail server cannot contain \"{}\"", style.delimiter)); }
+    if let Some(c) = s.chars().find(|c| matches!(c, '*' | '%' | '\\' | '"')) { return bad(t!("Folder names cannot contain {c}")); }
     Ok(s)
 }
 
@@ -116,9 +116,9 @@ impl Store {
     /// `name` can have several levels, "Clients/Acme"; those that are missing are made too. One that exists is simply returned.
     pub fn create_folder(&self, account: i64, name: &str) -> Result<i64> {
         let (id, made) = self.transact(|c| {
-            let style = style(c, account)?.ok_or_else(|| Error::Invalid("This account has no folders, or its folders are not known yet".into()))?;
+            let style = style(c, account)?.ok_or_else(|| Error::Invalid(t!("This account has no folders, or its folders are not known yet").into()))?;
             let parts: Vec<String> = name.split('/').map(|p| tidy(p, &style)).collect::<Result<_>>()?;
-            if parts.len() > DEPTH { return Err(Error::Invalid("That is too many folders inside each other".into())); }
+            if parts.len() > DEPTH { return Err(Error::Invalid(t!("That is too many folders inside each other").into())); }
             let (mut path, mut readable, mut last, mut made) = (String::new(), String::new(), 0, false);
             for part in &parts {
                 if !readable.is_empty() { readable.push('/'); }
@@ -126,11 +126,11 @@ impl Store {
                 let known = all(c, account)?.into_iter().find(|f| f.name.to_lowercase() == readable.to_lowercase());
                 path = if path.is_empty() { format!("{}{}", style.prefix, encode(part)) } else { format!("{path}{}{}", style.delimiter, encode(part)) };
                 if let Some(f) = known {
-                    if f.change == Some(FolderChange::Delete) { return Err(Error::Invalid(format!("{} is still being deleted. Try again in a moment", f.name))); }
+                    if f.change == Some(FolderChange::Delete) { return Err(Error::Invalid(t!("{} is still being deleted. Try again in a moment", f.name))); }
                     (path, readable, last) = (f.path, f.name, f.id);
                     continue;
                 }
-                if c.query_row("SELECT EXISTS (SELECT 1 FROM folders WHERE account_id = ? AND path = ? COLLATE NOCASE)", params![account, path], |r| r.get(0))? { return Err(Error::Invalid(format!("{part} is a folder that Ugot shows elsewhere"))); }
+                if c.query_row("SELECT EXISTS (SELECT 1 FROM folders WHERE account_id = ? AND path = ? COLLATE NOCASE)", params![account, path], |r| r.get(0))? { return Err(Error::Invalid(t!("{part} is a folder that Ugot shows elsewhere"))); }
                 // JMAP gives folders their ids, so until then this one goes by an id of our own.
                 let stored = if style.delimiter.is_empty() { format!("new:{readable}") } else { path.clone() };
                 c.execute("INSERT INTO folders (account_id, path, role, name, change) VALUES (?, ?, 'folder', ?, 'create')", params![account, stored, readable])?;
@@ -146,11 +146,11 @@ impl Store {
         let account = self.transact(|c| {
             let f = needed(c, id)?;
             let style = style(c, f.account_id)?.unwrap_or_default();
-            if name.contains('/') { return Err(Error::Invalid("A folder name cannot contain /".into())); }
+            if name.contains('/') { return Err(Error::Invalid(t!("A folder name cannot contain /").into())); }
             let leaf = tidy(name, &style)?;
             let readable = match f.name.rsplit_once('/') { Some((p, _)) => format!("{p}/{leaf}"), None => leaf.clone() };
             if readable == f.name { return Ok(None); }
-            if all(c, f.account_id)?.iter().any(|x| x.id != id && x.name.to_lowercase() == readable.to_lowercase()) { return Err(Error::Invalid(format!("There is a folder called {readable} already"))); }
+            if all(c, f.account_id)?.iter().any(|x| x.id != id && x.name.to_lowercase() == readable.to_lowercase()) { return Err(Error::Invalid(t!("There is a folder called {readable} already"))); }
             let jmap = style.delimiter.is_empty();
             let path = if jmap { f.path.clone() } else { match f.path.rsplit_once(style.delimiter.as_str()) { Some((p, _)) => format!("{p}{}{}", style.delimiter, encode(&leaf)), None => encode(&leaf) } };
             for x in inside(c, &f)? {
@@ -176,8 +176,8 @@ impl Store {
             let labels: bool = c.query_row("SELECT labels FROM accounts WHERE id = ?", [f.account_id], |r| r.get(0))?;
             if !labels {
                 let used: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM filed WHERE folder_id = ?1) OR EXISTS (SELECT 1 FROM messages WHERE folder_id = ?1 AND dirty = 0)", [id], |r| r.get(0))?;
-                if used { return Err(Error::Invalid(format!("{} is not empty. Move its mail somewhere else first", f.leaf()))); }
-                if inside(c, &f)?.iter().any(|x| x.change != Some(FolderChange::Delete)) { return Err(Error::Invalid(format!("{} has folders in it. Delete those first", f.leaf()))); }
+                if used { return Err(Error::Invalid(t!("{} is not empty. Move its mail somewhere else first", f.leaf()))); }
+                if inside(c, &f)?.iter().any(|x| x.change != Some(FolderChange::Delete)) { return Err(Error::Invalid(t!("{} has folders in it. Delete those first", f.leaf()))); }
             }
             if f.change == Some(FolderChange::Create) { c.execute("DELETE FROM folders WHERE id = ?", [id])?; }
             else { c.execute("UPDATE folders SET change = 'delete' WHERE id = ?", [id])?; }

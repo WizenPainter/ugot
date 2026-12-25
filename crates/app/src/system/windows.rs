@@ -6,7 +6,7 @@ use windows::Win32::{Foundation::*, Storage::FileSystem::*, System::{DataExchang
 
 /// What Windows calls this app: on the taskbar, for notifications and among the default apps.
 pub const APP: &str = "co.ugotmai.app";
-const KIND: &str = "Ugot.mailto";
+const KIND: &str = ugot_core::lang::mark("Ugot.mailto");
 
 fn folder(id: *const windows::core::GUID, var: &str) -> PathBuf {
     // SAFETY: a known id; the text that comes back is ours to give back.
@@ -55,7 +55,7 @@ pub fn copy_file(p: &Path) -> Result<(), String> {
             r
         }
     };
-    put().map_err(|e| format!("The file could not be copied: {}", e.message()))
+    put().map_err(|e| t!("The file could not be copied: {}", e.message()))
 }
 
 // ------------------------------------------------------ the default mail app
@@ -90,8 +90,8 @@ fn register() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let class = format!("Software\\Classes\\{KIND}");
     let all: [(&str, &str, &str); 9] = [
-        (&class, "", "URL:Mail address"), (&class, "URL Protocol", ""), (&format!("{class}\\DefaultIcon"), "", &format!("\"{exe}\",0")), (&format!("{class}\\shell\\open\\command"), "", &format!("\"{exe}\" \"%1\"")),
-        ("Software\\Ugot\\Capabilities", "ApplicationName", "Ugot"), ("Software\\Ugot\\Capabilities", "ApplicationDescription", "Mail"), ("Software\\Ugot\\Capabilities", "ApplicationIcon", &format!("\"{exe}\",0")),
+        (&class, "", t!("URL:Mail address")), (&class, t!("URL Protocol"), ""), (&format!("{class}\\DefaultIcon"), "", &format!("\"{exe}\",0")), (&format!("{class}\\shell\\open\\command"), "", &format!("\"{exe}\" \"%1\"")),
+        ("Software\\Ugot\\Capabilities", t!("ApplicationName"), "Ugot"), ("Software\\Ugot\\Capabilities", t!("ApplicationDescription"), t!("Mail")), ("Software\\Ugot\\Capabilities", t!("ApplicationIcon"), &format!("\"{exe}\",0")),
         ("Software\\Ugot\\Capabilities\\URLAssociations", "mailto", KIND), ("Software\\RegisteredApplications", "Ugot", "Software\\Ugot\\Capabilities"),
     ];
     for (path, name, value) in all { write(path, name, value).map_err(|e| e.message())? }
@@ -109,10 +109,10 @@ pub fn default_mail_app() -> Option<(String, bool)> {
     };
     let own = match package() {
         Some(id) => ask(ASSOCSTR_APPID).is_some_and(|a| a.eq_ignore_ascii_case(&id)),
-        None => read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", "ProgId").as_deref() == Some(KIND),
+        None => read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", t!("ProgId")).as_deref() == Some(KIND),
     };
     if own { return Some(("Ugot".into(), true)) }
-    Some((ask(ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_else(|| "no app".into()), false))
+    Some((ask(ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_else(|| t!("no app").into()), false))
 }
 /// Windows lets only the user choose, in its own Settings. `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
@@ -120,7 +120,7 @@ pub fn become_default(done: impl Fn(Option<String>) + 'static) {
     let page = wide(match package() { Some(id) => format!("ms-settings:defaultapps?registeredAUMID={id}"), None => "ms-settings:defaultapps?registeredAppUser=Ugot".into() });
     // SAFETY: the texts end in zeros and live through the call.
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), None, None, SW_SHOWNORMAL) };
-    done(Some(if r.0 as isize > 32 { "Choose Ugot for MAILTO in the Settings window that opened" } else { "Open Settings › Apps › Default apps, and choose Ugot for MAILTO" }.into()))
+    done(Some(if r.0 as isize > 32 { t!("Choose Ugot for MAILTO in the Settings window that opened") } else { t!("Open Settings › Apps › Default apps, and choose Ugot for MAILTO") }.into()))
 }
 
 // ----------------------------------------------------------------- only once

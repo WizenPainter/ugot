@@ -8,6 +8,7 @@ use crate::keys;
 use crate::fuzzy;
 use crate::theme::{self, px, Looks};
 use ugot_core::{Address, Store, ThreadSummary};
+use ugot_core::lang::{any, mark, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogEntrance;
@@ -144,7 +145,7 @@ impl Palette {
     /// What matches, the best first, but never apart from the rest of its section.
     fn matching(&self, step: &Step, typed: &str) -> Vec<Entry> {
         if typed.is_empty() {
-            let first: Vec<Entry> = self.recent.iter().filter_map(|id| step.entries.iter().find(|e| e.id == *id)).take(KEPT.1).map(|e| Entry { section: "Recent".into(), ..e.clone() }).collect();
+            let first: Vec<Entry> = self.recent.iter().filter_map(|id| step.entries.iter().find(|e| e.id == *id)).take(KEPT.1).map(|e| Entry { section: t!("Recent").into(), ..e.clone() }).collect();
             return first.iter().cloned().chain(step.entries.iter().filter(|e| e.id.is_empty() || !first.iter().any(|f| f.id == e.id)).cloned()).collect();
         }
         let mut hits: Vec<(i32, usize, &Entry)> = step.entries.iter().enumerate().filter_map(|(i, e)| {
@@ -234,7 +235,7 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
         let title = self.levels.last().map(|l| l.0.title.clone()).unwrap_or_default();
-        let mut list = v_flex().id("palette-list").role(Role::ListBox).aria_label("Results").w_full().max_h((window.viewport_size().height - px(230.)).min(px(420.))).overflow_y_scroll().track_scroll(&self.scroll).px_2().pb_2();
+        let mut list = v_flex().id("palette-list").role(Role::ListBox).aria_label(t!("Results")).w_full().max_h((window.viewport_size().height - px(230.)).min(px(420.))).overflow_y_scroll().track_scroll(&self.scroll).px_2().pb_2();
         for (i, e) in self.lines.iter().enumerate() {
             if let Some(h) = self.heading(i) { list = list.child(div().flex_none().px_2().pt(px(10.)).pb(px(3.)).truncate().text_xs().text_color(c.muted_foreground).child(h)) }
             let on = i == self.at;
@@ -246,7 +247,7 @@ impl Render for Palette {
                 .on_mouse_move(cx.listener(move |this, _, _, cx| if this.at != i { this.go(i, cx) }))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx))).test_support());
         }
-        if self.lines.is_empty() { list = list.child(div().px_2().py_4().text_color(c.muted_foreground).child("Nothing matches")) }
+        if self.lines.is_empty() { list = list.child(div().px_2().py_4().text_color(c.muted_foreground).child(t!("Nothing matches"))) }
         v_flex().w_full().key_context("Palette").text_size(px(13.5))
             .on_action(cx.listener(|this, _: &Up, _, cx| { let n = this.lines.len().max(1); this.go(this.at + n - 1, cx); this.into_view() }))
             .on_action(cx.listener(|this, _: &Down, _, cx| { this.go(this.at + 1, cx); this.into_view() }))
@@ -257,11 +258,11 @@ impl Render for Palette {
             .child(h_flex().flex_none().h(px(48.)).px_3().gap_2().border_b_1().border_color(c.border)
                 .child(Icon::new(IconName::Search).small().text_color(c.muted_foreground))
                 .when(!title.is_empty(), |d| d.child(div().flex_none().px_2().py(px(2.)).rounded_md().bg(c.muted).text_xs().child(title)))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).aria_label("Command"))))
+                .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).aria_label(t!("Command")))))
             .child(list)
             .children(self.levels.last().map(|l| l.0.note.clone()).filter(|n| !n.is_empty()).map(|n| div().flex_none().px_4().py_2().border_t_1().border_color(c.border).text_xs().text_color(c.muted_foreground).child(n)))
             .child(h_flex().flex_none().h(px(30.)).px_4().gap_4().border_t_1().border_color(c.border).text_xs().text_color(c.muted_foreground)
-                .child("↑↓  choose").child("↩  do it").child(if self.levels.len() > 1 { "esc  back" } else { "esc  close" }))
+                .child(t!("↑↓  choose")).child(t!("↩  do it")).child(if self.levels.len() > 1 { t!("esc  back") } else { t!("esc  close") }))
     }
 }
 
@@ -291,31 +292,31 @@ pub fn shortcuts(window: &mut Window, cx: &mut Context<Ugot>) {
     window.open_dialog(cx, move |dialog, window, cx| {
         let c = cx.theme().colors;
         let line = |label: &str, keys: String| h_flex().gap_3().child(div().flex_1().min_w_0().truncate().child(label.to_string())).child(div().flex_none().text_xs().text_color(c.muted_foreground).child(keys));
-        let shown = |id: &str| keys::of(id).iter().take(2).map(|k| keys::pretty(k)).collect::<Vec<_>>().join("  or  ");
+        let shown = |id: &str| keys::of(id).iter().take(2).map(|k| keys::pretty(k)).collect::<Vec<_>>().join(t!("  or  "));
         let title = |t: &str| v_flex().gap(px(3.)).pb_4().child(div().pb_1().font_weight(FontWeight::SEMIBOLD).child(t.to_string()));
         let section = |(name, cmds): &(&str, &[Cmd])| {
-            let mut d = title(name);
+            let mut d = title(&any(name));
             for cmd in cmds.iter().filter(|c| **c != Cmd::Palette) {
                 let (Some(x), k) = (COMMANDS.iter().find(|x| x.cmd == *cmd), shown(&keys::id(*cmd))) else { continue };
-                if !k.is_empty() { d = d.child(line(x.label, k)) }
+                if !k.is_empty() { d = d.child(line(tr(x.label), k)) }
             }
-            let more: &[(&str, &str)] = match *name { "Write" => &[("Send", "composer::SendNow"), ("Send and archive", "composer::SendArchive")], _ => &[] };
+            let more: &[(&str, &str)] = match *name { "Write" => &[(mark("Send"), "composer::SendNow"), (mark("Send and archive"), "composer::SendArchive")], _ => &[] };
             let (one, nine) = (keys::label("line-1"), keys::label("line-9"));
-            d.children(more.iter().map(|(l, id)| line(l, shown(id)))).when(*name == "Go to" && !one.is_empty() && !nine.is_empty(), |d| d.child(line("The accounts and groups in the sidebar", format!("{one} to {nine}"))))
+            d.children(more.iter().map(|(l, id)| line(&any(l), shown(id)))).when(*name == "Go to" && !one.is_empty() && !nine.is_empty(), |d| d.child(line(t!("The accounts and groups in the sidebar"), t!("{one} to {nine}"))))
         };
         // Those that have no line above and were given a key.
-        let own: Vec<_> = keys::rows().into_iter().filter(|r| r.only_in_list() && !r.id.starts_with("line-") && !SHEET.iter().any(|s| s.1.iter().any(|c| keys::id(*c) == r.id))).map(|r| (r.label, r.id))
+        let own: Vec<_> = keys::rows().into_iter().filter(|r| r.only_in_list() && !r.id.starts_with("line-") && !SHEET.iter().any(|s| s.1.iter().any(|c| keys::id(*c) == r.id))).map(|r| (any(&r.label).into(), r.id))
             .chain(keys::saved().own.keys().filter(|id| !keys::rows().iter().any(|r| r.id == **id)).map(|id| (super::keystab::name(id, cx), id.clone()))).filter(|(_, id)| !keys::of(id).is_empty()).collect();
         let palette = shown("palette");
         let me = me.clone();
-        dialog.w(px(860.)).title("Keyboard shortcuts").child(v_flex().id("sheet").max_h(window.viewport_size().height - px(110.)).overflow_y_scroll().text_size(px(13.))
+        dialog.w(px(860.)).title(t!("Keyboard shortcuts")).child(v_flex().id("sheet").max_h(window.viewport_size().height - px(110.)).overflow_y_scroll().text_size(px(13.))
             .child(h_flex().mb_4().px_3().py_2().gap_3().rounded_md().bg(c.muted)
-                .child(div().flex_1().min_w_0().child("Command palette: do anything by typing its name")).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(palette))
-                .child(Button::new("change-keys").small().label("Change shortcuts…").on_click(move |_, window, cx| { window.close_dialog(cx); let _ = me.update(cx, |this, cx| this.open_settings(super::settings::Tab::Keys, window, cx)); })))
+                .child(div().flex_1().min_w_0().child(t!("Command palette: do anything by typing its name"))).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(palette))
+                .child(Button::new("change-keys").small().label(t!("Change shortcuts…")).on_click(move |_, window, cx| { window.close_dialog(cx); let _ = me.update(cx, |this, cx| this.open_settings(super::settings::Tab::Keys, window, cx)); })))
             .child(h_flex().items_start().gap_8()
                 .child(v_flex().flex_1().min_w_0().children(SHEET[..2].iter().chain(&SHEET[4..5]).map(section)))
                 .child(v_flex().flex_1().min_w_0().children(SHEET[2..4].iter().chain(&SHEET[5..]).map(section))
-                    .when(!own.is_empty(), |d| d.child(title("Others with a key").children(own.iter().map(|(l, id)| line(l, shown(id)))))))))
+                    .when(!own.is_empty(), |d| d.child(title(t!("Others with a key")).children(own.iter().map(|(l, id)| line(l, shown(id)))))))))
     });
 }
 

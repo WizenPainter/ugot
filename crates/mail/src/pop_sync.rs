@@ -111,12 +111,12 @@ async fn pass(shared: &Shared, account: &Account) -> Result<Option<Option<String
     }
     pop.quit().await;
     if first { store.set_folder_progress(inbox.id, 1)?; store.emit(Event::Changed); }
-    Ok(Some((left_out > 0).then(|| format!("The mail server could not deliver {left_out} message{}", if left_out == 1 { "" } else { "s" }))))
+    Ok(Some((left_out > 0).then(|| n!(left_out, "The mail server could not deliver {n} message", "The mail server could not deliver {n} messages"))))
 }
 
 /// The whole message from the server.
 pub async fn source(shared: &Shared, account: &Account, message_id: i64) -> Result<Vec<u8>> {
-    let gone = || Error::Server("The mail server no longer has this message, so its attachments cannot be downloaded".into());
+    let gone = || Error::Server(t!("The mail server no longer has this message, so its attachments cannot be downloaded").into());
     let names = shared.store.remote_of(message_id)?;
     if names.is_empty() { return Err(gone()); }
     let turn = shared.turn(&account.settings);

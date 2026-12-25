@@ -15,7 +15,7 @@ use windows::Win32::{Foundation::*, Graphics::{Direct3D::*, Direct3D11::*, Dxgi:
 
 /// WebView2 says what the pointer should look like.
 pub const ASK_POINTER: bool = false;
-const MISSING: &str = "Mail is shown as plain text, because Microsoft Edge WebView2 is missing. Install the WebView2 Runtime from microsoft.com and open Ugot again";
+const MISSING: &str = ugot_core::lang::mark("Mail is shown as plain text, because Microsoft Edge WebView2 is missing. Install the WebView2 Runtime from microsoft.com and open Ugot again");
 /// Never looked up: every request is answered here. A page from a string could have only 2 MB.
 const HOME: &str = "http://ugot.localhost/";
 const WAKE: u32 = WM_APP + 1;
@@ -33,10 +33,10 @@ impl Engine {
             let said = tell.clone();
             if let Err(e) = work(from, tell, ready) {
                 let missing = e.code() == ERROR_FILE_NOT_FOUND.to_hresult() || e.code() == ERROR_PRODUCT_UNINSTALLED.to_hresult();
-                let _ = said.unbounded_send(From::Told(Told::Gone(if missing { MISSING.into() } else { format!("Mail is shown as plain text, because the page could not be drawn ({e})") })));
+                let _ = said.unbounded_send(From::Told(Told::Gone(if missing { MISSING.into() } else { t!("Mail is shown as plain text, because the page could not be drawn ({e})") })));
             }
         }).map_err(|e| e.to_string())?;
-        let window = is_ready.recv().map_err(|_| "Mail is shown as plain text, because Windows gave no window for the page".to_string())?;
+        let window = is_ready.recv().map_err(|_| t!("Mail is shown as plain text, because Windows gave no window for the page").to_string())?;
         Ok((Self { asks, window }, told))
     }
     pub fn ask(&self, a: Ask) {
@@ -252,7 +252,7 @@ impl Page {
             sheet.web.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new({ let tell = tell.clone(); move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
                 if let Some(a) = a { a.ProcessFailedKind(&mut kind)? }
-                if [COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED].contains(&kind) { let _ = tell.unbounded_send(From::Told(Told::Gone(format!("The page stopped ({})", kind.0)))); }
+                if [COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED].contains(&kind) { let _ = tell.unbounded_send(From::Told(Told::Gone(t!("The page stopped ({})", kind.0)))); }
                 Ok(())
             }})), &mut t)?;
             let camera = Camera::new(&root, tell.clone())?;
@@ -332,7 +332,7 @@ impl Page {
                     s.SetMarginTop(edge)?; s.SetMarginBottom(edge)?; s.SetMarginLeft(edge)?; s.SetMarginRight(edge)?;
                     s.SetShouldPrintBackgrounds(true)?;
                     s.SetShouldPrintHeaderAndFooter(false)?;
-                    web.cast::<ICoreWebView2_7>()?.PrintToPdf(PCWSTR(wide(&to.to_string_lossy()).as_ptr()), &s, &PrintToPdfCompletedHandler::create(Box::new(move |e, ok| { let _ = done.unbounded_send(From::Told(Told::Paper(match e { Ok(()) if ok => None, Ok(()) => Some("the file could not be written".into()), Err(e) => Some(e.message()) }))); Ok(()) })))
+                    web.cast::<ICoreWebView2_7>()?.PrintToPdf(PCWSTR(wide(&to.to_string_lossy()).as_ptr()), &s, &PrintToPdfCompletedHandler::create(Box::new(move |e, ok| { let _ = done.unbounded_send(From::Told(Told::Paper(match e { Ok(()) if ok => None, Ok(()) => Some(t!("the file could not be written").into()), Err(e) => Some(e.message()) }))); Ok(()) })))
                 }
             })() };
             if let Err(e) = r { let _ = tell.unbounded_send(From::Told(Told::Paper(Some(e.message())))); }

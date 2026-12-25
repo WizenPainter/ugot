@@ -15,6 +15,7 @@ store = []
 
 [dependencies]
 ugot-core.workspace = true
+ugot-say.workspace = true
 ugot-mail.workspace = true
 ugot-ai.workspace = true
 ugot-mcp.workspace = true

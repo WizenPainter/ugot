@@ -8781,6 +8781,7 @@ dependencies = [
  "ugot-mail",
  "ugot-mcp",
  "ugot-page",
+ "ugot-say",
  "webview2-com",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -8847,6 +8848,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "ugot-core",
+ "ugot-say",
  "url",
  "x509-parser",
 ]

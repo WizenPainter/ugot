@@ -62,7 +62,7 @@ pub struct Ask {
 }
 impl EventEmitter<AskEvent> for Ask {}
 
-fn conversations(n: usize) -> String { format!("{n} conversation{}", if n == 1 { "" } else { "s" }) }
+use crate::words::conversations;
 
 /// What the button does, and what the card is called.
 fn words(p: &Prepared, store: &Store) -> (String, &'static str) {
@@ -71,36 +71,36 @@ fn words(p: &Prepared, store: &Store) -> (String, &'static str) {
         Prepared::Mail { change, threads } => {
             let n = conversations(threads.len());
             match change {
-                Change::Archive => (format!("Archive {n}"), "Archive"), Change::Inbox => (format!("Move {n} to the inbox"), "Move"), Change::Trash => (format!("Delete {n}"), "Delete"),
-                Change::Read => (format!("Mark {n} as read"), "Mark as read"), Change::Unread => (format!("Mark {n} as unread"), "Mark as unread"),
-                Change::Star => (format!("Star {n}"), "Star"), Change::Unstar => (format!("Remove the star from {n}"), "Remove star"),
-                Change::Snooze(at) => (format!("Snooze {n} until {}", future_date(*at, now_ms())), "Snooze"),
-                Change::Spam => (format!("Report {n} as spam"), "Report spam"), Change::NotSpam => (format!("Take {n} out of Spam"), "Not spam"),
-                Change::Mute => (format!("Mute {n}"), "Mute"), Change::Unmute => (format!("Unmute {n}"), "Unmute"),
-                Change::File(f) => (format!("Move {n} to {f}"), "Move"), Change::Label(f) => (format!("Label {n} {f}"), "Label"), Change::Unlabel(f) => (format!("Take the label {f} off {n}"), "Remove label"),
+                Change::Archive => (t!("Archive {n}"), t!("Archive")), Change::Inbox => (t!("Move {n} to the inbox"), t!("Move")), Change::Trash => (t!("Delete {n}"), t!("Delete")),
+                Change::Read => (t!("Mark {n} as read"), t!("Mark as read")), Change::Unread => (t!("Mark {n} as unread"), t!("Mark as unread")),
+                Change::Star => (t!("Star {n}"), t!("Star")), Change::Unstar => (t!("Remove the star from {n}"), t!("Remove star")),
+                Change::Snooze(at) => (t!("Snooze {n} until {}", future_date(*at, now_ms())), t!("Snooze")),
+                Change::Spam => (t!("Report {n} as spam"), t!("Report spam")), Change::NotSpam => (t!("Take {n} out of Spam"), t!("Not spam")),
+                Change::Mute => (t!("Mute {n}"), t!("Mute")), Change::Unmute => (t!("Unmute {n}"), t!("Unmute")),
+                Change::File(f) => (t!("Move {n} to {f}"), t!("Move")), Change::Label(f) => (t!("Label {n} {f}"), t!("Label")), Change::Unlabel(f) => (t!("Take the label {f} off {n}"), t!("Remove label")),
             }
         }
-        Prepared::Folder { account: a, name } => (format!("Make the folder {name} in {}", account(*a)), "Make folder"),
-        Prepared::Write(l) => (match l.kind { Kind::New => "New message", Kind::Reply => "Reply", Kind::ReplyAll => "Reply to all", Kind::Forward => "Forward" }.into(), "Open to review"),
-        Prepared::Remind { at, .. } => (format!("Remind you {} if nobody replies", future_date(*at, now_ms())), "Set reminder"),
-        Prepared::Sort { email, category: Some(c) } => (format!("Always put mail from {email} in {}", c.title()), "Always do this"),
-        Prepared::Sort { email, category: None } => (format!("Sort mail from {email} automatically"), "Do this"),
-        Prepared::Block { email, to: Some(r) } => (format!("Block {email}. New mail goes to {}", if *r == Place::Spam { "Spam" } else { "Trash" }), "Block"),
-        Prepared::Block { email, to: None } => (format!("Unblock {email}"), "Unblock"),
+        Prepared::Folder { account: a, name } => (t!("Make the folder {name} in {}", account(*a)), t!("Make folder")),
+        Prepared::Write(l) => (match l.kind { Kind::New => t!("New message"), Kind::Reply => t!("Reply"), Kind::ReplyAll => t!("Reply to all"), Kind::Forward => t!("Forward") }.into(), t!("Open to review")),
+        Prepared::Remind { at, .. } => (t!("Remind you {} if nobody replies", future_date(*at, now_ms())), t!("Set reminder")),
+        Prepared::Sort { email, category: Some(c) } => (t!("Always put mail from {email} in {}", c.title()), t!("Always do this")),
+        Prepared::Sort { email, category: None } => (t!("Sort mail from {email} automatically"), t!("Do this")),
+        Prepared::Block { email, to: Some(r) } => (t!("Block {email}. New mail goes to {}", if *r == Place::Spam { t!("Spam") } else { t!("Trash") }), t!("Block")),
+        Prepared::Block { email, to: None } => (t!("Unblock {email}"), t!("Unblock")),
         Prepared::Unsubscribe { threads } => {
             let who = store.newsletters(None, Some(threads), 1000).unwrap_or_default();
             let names: Vec<String> = who.iter().take(6).map(|n| shorten(if n.name.trim().is_empty() { &n.email } else { n.name.trim() }, 40)).collect();
-            (format!("Unsubscribe from {}{}", names.join(", "), if who.len() > names.len() { format!(" and {} more", who.len() - names.len()) } else { String::new() }), "Unsubscribe")
+            (t!("Unsubscribe from {}{}", names.join(", "), if who.len() > names.len() { t!(" and {} more", who.len() - names.len()) } else { String::new() }), t!("Unsubscribe"))
         }
         Prepared::Account { id, name, group } => {
             let a = store.account(*id).ok().flatten();
             let (old, was) = a.map(|a| (a.label.clone(), a.group.clone())).unwrap_or_default();
             let mut parts = vec![];
-            if *name != old { parts.push(if name.is_empty() { "take its name away".into() } else { format!("call it {name}") }) }
-            if *group != was { parts.push(if group.is_empty() { "take it out of its group".into() } else { format!("put it in the group {group}") }) }
-            (format!("{}: {}", account(*id), parts.join(" and ")), "Change account")
+            if *name != old { parts.push(if name.is_empty() { t!("take its name away").into() } else { t!("call it {name}") }) }
+            if *group != was { parts.push(if group.is_empty() { t!("take it out of its group").into() } else { t!("put it in the group {group}") }) }
+            (format!("{}: {}", account(*id), parts.join(" and ")), t!("Change account"))
         }
-        Prepared::Show { query } => (format!("Show “{query}” in the list"), "Show"),
+        Prepared::Show { query } => (t!("Show “{query}” in the list"), t!("Show")),
     }
 }
 /// Opens something instead of changing it, so it is not part of "Do all".
@@ -117,7 +117,7 @@ impl Card {
     }
     /// For the clipboard and for what the model hears about earlier steps.
     fn told(&self) -> String {
-        let state = match &self.state { State::Waiting => "not done", State::Done { .. } => "done by the user", State::Failed(_) => "did not work", State::Left => "the user does not want it" };
+        let state = match &self.state { State::Waiting => t!("not done"), State::Done { .. } => t!("done by the user"), State::Failed(_) => t!("did not work"), State::Left => t!("the user does not want it") };
         format!("[{} ({state})]", self.step.title)
     }
 }
@@ -133,7 +133,7 @@ impl Exchange {
 
 impl Ask {
     pub fn new(store: Store, assistant: Assistant, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask, or say what to do"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ask, or say what to do")));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| if let InputEvent::PressEnter { secondary, .. } = e { if *secondary { this.do_all(cx) } else { this.ask(window, cx) } });
         Self { store, assistant, input, chat: vec![], asked: vec![], back: 0, here: vec![], subject: None, alone: None, next: 0, copied: None, clearing: None, running: None, scroll: ScrollHandle::new(), _sub: sub }
     }
@@ -156,7 +156,7 @@ impl Ask {
         let history = self.chat.iter().filter(|x| x.error.is_none()).map(|x| Turn { question: x.question.clone(), answer: x.text() }).collect();
         let here = if self.alone.is_some() { vec![] } else { self.here.clone() };
         let mut reply = self.assistant.help(question.clone(), history, here);
-        self.chat.push(Exchange { question, answer: String::new(), doing: Some("Thinking".into()), cards: vec![], sources: vec![], error: None });
+        self.chat.push(Exchange { question, answer: String::new(), doing: Some(t!("Thinking").into()), cards: vec![], sources: vec![], error: None });
         self.scroll.scroll_to_bottom();
         self.running = Some(cx.spawn(async move |this, cx| {
             while let Some(chunk) = reply.next().await {
@@ -236,11 +236,11 @@ impl Ask {
     /// Says on itself that it worked, because a message at the bottom would cover the newest answer.
     fn copier(&self, id: (&'static str, usize), tip: &'static str, text: impl Fn(&Self) -> Option<String> + 'static, cx: &mut Context<Self>) -> Button {
         let done = self.copied == Some(id);
-        Button::new(id).ghost().xsmall().icon(if done { IconName::Check } else { IconName::Copy }).tooltip(tip).accessibility_label(if done { "Copied" } else { tip })
+        Button::new(id).ghost().xsmall().icon(if done { IconName::Check } else { IconName::Copy }).tooltip(tip).accessibility_label(if done { t!("Copied") } else { tip })
             .on_click(cx.listener(move |this, _, _, cx| if let Some(t) = text(this) { this.copy(t, id, cx) }))
     }
     fn whole(&self) -> String {
-        self.chat.iter().map(|x| format!("You: {}\n\n{}", x.question, x.error.clone().map_or_else(|| x.text(), |e| format!("({e})")))).collect::<Vec<_>>().join("\n\n---\n\n")
+        self.chat.iter().map(|x| t!("You: {}\n\n{}", x.question, x.error.clone().map_or_else(|| x.text(), |e| format!("({e})")))).collect::<Vec<_>>().join("\n\n---\n\n")
     }
     fn put(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| { let end = text.len(); s.set_value(text, window, cx); s.set_selected_range(end..end, cx); s.focus(window, cx) });
@@ -277,35 +277,35 @@ impl Ask {
                 .children(card.lines.iter().take(most).map(|l| {
                     let thread = l.id;
                     h_flex().id(("line", thread as usize)).flex_none().h(px(26.)).px_1().gap_2().rounded_md().hover(|s| s.bg(c.muted))
-                        .child(h_flex().id(("open", thread as usize)).role(gpui_kit::Role::Button).aria_label(format!("Open {}", l.subject)).flex_1().min_w_0().gap_2().cursor_pointer()
+                        .child(h_flex().id(("open", thread as usize)).role(gpui_kit::Role::Button).aria_label(t!("Open {}", l.subject)).flex_1().min_w_0().gap_2().cursor_pointer()
                             .child(div().w(px(120.)).flex_none().truncate().text_color(c.muted_foreground).child(l.who.clone()))
-                            .child(div().flex_1().min_w_0().truncate().child(if l.subject.is_empty() { "(no subject)".to_string() } else { l.subject.clone() }))
+                            .child(div().flex_1().min_w_0().truncate().child(if l.subject.is_empty() { t!("(no subject)").to_string() } else { l.subject.clone() }))
                             .child(div().flex_none().text_xs().text_color(c.muted_foreground).child(crate::format::short_date(l.date, now)))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(AskEvent::Open(thread)))))
-                        .when(waiting && changes, |d| d.child(Button::new(("without", thread as usize)).ghost().xsmall().icon(IconName::X).tooltip("Leave this one out").accessibility_label(format!("Leave out {}", l.subject)).on_click(cx.listener(move |this, _, _, cx| this.leave_out(id, thread, cx)))))
+                        .when(waiting && changes, |d| d.child(Button::new(("without", thread as usize)).ghost().xsmall().icon(IconName::X).tooltip(t!("Leave this one out")).accessibility_label(t!("Leave out {}", l.subject)).on_click(cx.listener(move |this, _, _, cx| this.leave_out(id, thread, cx)))))
                 }))))
             .when(hidden > 0 || card.all && card.lines.len() > FEW, |d| d.child(h_flex().px_2().child(Button::new(("more", id as usize)).link().xsmall()
-                .label(if !card.all { format!("Show all {}", card.lines.len()) } else if hidden > 0 { format!("Show less. {hidden} more are not listed here") } else { "Show less".into() })
+                .label(if !card.all { t!("Show all {}", card.lines.len()) } else if hidden > 0 { t!("Show less. {hidden} more are not listed here") } else { t!("Show less").into() })
                 .on_click(cx.listener(move |this, _, _, cx| { if let Some(c) = this.card(id) { c.all = !c.all } cx.notify() })))))
             .map(|d| match &card.step.what {
                 Prepared::Write(l) => d.child(v_flex().px_3().py_1().gap_1()
-                    .when(!l.to.is_empty(), |d| d.child(div().text_color(c.muted_foreground).child(format!("To {}", l.to.join(", ")))))
-                    .when(!l.cc.is_empty(), |d| d.child(div().text_color(c.muted_foreground).child(format!("Cc {}", l.cc.join(", ")))))
+                    .when(!l.to.is_empty(), |d| d.child(div().text_color(c.muted_foreground).child(t!("To {}", l.to.join(", ")))))
+                    .when(!l.cc.is_empty(), |d| d.child(div().text_color(c.muted_foreground).child(t!("Cc {}", l.cc.join(", ")))))
                     .when(!l.subject.is_empty(), |d| d.child(div().child(l.subject.clone())))
                     .child(div().id(("letter", id as usize)).line_height(relative(1.5)).child(Label::new(l.body.clone()).id("text").selectable(true)))),
-                Prepared::Unsubscribe { .. } => d.child(div().px_3().text_xs().text_color(c.muted_foreground).child("This tells the senders, so it cannot be undone.")),
+                Prepared::Unsubscribe { .. } => d.child(div().px_3().text_xs().text_color(c.muted_foreground).child(t!("This tells the senders, so it cannot be undone."))),
                 _ => d,
             })
             .child(h_flex().px_3().py_2().gap_2().map(|d| match &card.state {
                 State::Waiting | State::Failed(_) => d
                     .child(Button::new(("do", id as usize)).small().label(verb).map(|b| if danger { b.danger() } else { b.primary() }).on_click(cx.listener(move |this, _, _, cx| this.press(id, cx))))
-                    .when(waiting, |d| d.child(Button::new(("not", id as usize)).small().ghost().label("No thanks").on_click(cx.listener(move |this, _, _, cx| { if let Some(c) = this.card(id) { c.state = State::Left } cx.notify() }))))
+                    .when(waiting, |d| d.child(Button::new(("not", id as usize)).small().ghost().label(t!("No thanks")).on_click(cx.listener(move |this, _, _, cx| { if let Some(c) = this.card(id) { c.state = State::Left } cx.notify() }))))
                     .when_some(if let State::Failed(e) = &card.state { Some(e.clone()) } else { None }, |d, e| d.child(div().flex_1().min_w_0().text_color(c.danger).child(e))),
-                State::Done { undo } => d.child(Icon::new(IconName::Check).small().text_color(c.success)).child(div().flex_1().text_color(c.muted_foreground).child(if matches!(card.step.what, Prepared::Write(_)) { "Opened. It is among your drafts" } else if matches!(card.step.what, Prepared::Unsubscribe { .. }) { "Started" } else { "Done" }))
-                    .when(*undo, |d| d.child(Button::new(("undo", id as usize)).small().ghost().label("Undo").on_click(cx.listener(move |_, _, _, cx| cx.emit(AskEvent::Undo(id))))))
-                    .when(opens(&card.step.what) && !matches!(card.step.what, Prepared::Write(_)), |d| d.child(Button::new(("again", id as usize)).small().ghost().label("Show again").on_click(cx.listener(move |this, _, _, cx| this.press(id, cx))))),
-                State::Left => d.child(div().flex_1().text_color(c.muted_foreground).child("Left as it is")).child(Button::new(("still", id as usize)).small().ghost().label("Bring back").on_click(cx.listener(move |this, _, _, cx| { if let Some(c) = this.card(id).filter(|c| !c.lines.is_empty() || !matches!(c.step.what, Prepared::Mail { .. } | Prepared::Unsubscribe { .. })) { c.state = State::Waiting } cx.notify() }))),
-            }).when(matches!(card.step.what, Prepared::Write(_)), |d| d.child(div().flex_1()).child(self.copier(("copy-letter", id as usize), "Copy the text", move |this| this.chat.iter().flat_map(|x| &x.cards).find(|c| c.id == id).and_then(|c| if let Prepared::Write(l) = &c.step.what { Some(l.body.clone()) } else { None }), cx))))
+                State::Done { undo } => d.child(Icon::new(IconName::Check).small().text_color(c.success)).child(div().flex_1().text_color(c.muted_foreground).child(if matches!(card.step.what, Prepared::Write(_)) { t!("Opened. It is among your drafts") } else if matches!(card.step.what, Prepared::Unsubscribe { .. }) { t!("Started") } else { t!("Done") }))
+                    .when(*undo, |d| d.child(Button::new(("undo", id as usize)).small().ghost().label(t!("Undo")).on_click(cx.listener(move |_, _, _, cx| cx.emit(AskEvent::Undo(id))))))
+                    .when(opens(&card.step.what) && !matches!(card.step.what, Prepared::Write(_)), |d| d.child(Button::new(("again", id as usize)).small().ghost().label(t!("Show again")).on_click(cx.listener(move |this, _, _, cx| this.press(id, cx))))),
+                State::Left => d.child(div().flex_1().text_color(c.muted_foreground).child(t!("Left as it is"))).child(Button::new(("still", id as usize)).small().ghost().label(t!("Bring back")).on_click(cx.listener(move |this, _, _, cx| { if let Some(c) = this.card(id).filter(|c| !c.lines.is_empty() || !matches!(c.step.what, Prepared::Mail { .. } | Prepared::Unsubscribe { .. })) { c.state = State::Waiting } cx.notify() }))),
+            }).when(matches!(card.step.what, Prepared::Write(_)), |d| d.child(div().flex_1()).child(self.copier(("copy-letter", id as usize), t!("Copy the text"), move |this| this.chat.iter().flat_map(|x| &x.cards).find(|c| c.id == id).and_then(|c| if let Prepared::Write(l) = &c.step.what { Some(l.body.clone()) } else { None }), cx))))
     }
 }
 
@@ -315,47 +315,47 @@ impl Render for Ask {
         let provider = self.assistant.config().ok().flatten();
         let name = provider.as_ref().and_then(|p| ugot_ai::presets().iter().find(|x| x.id == p.preset)).map(|p| p.name);
         let where_to = match (name, self.assistant.is_local().unwrap_or(false)) {
-            (None, _) => "Choose a provider in Settings to start.".to_string(),
-            (Some(n), true) => format!("{n} runs on {}. Your mail does not leave it.", crate::words::HERE),
-            (Some(n), false) => format!("The mail needed to answer is sent to {n}."),
+            (None, _) => t!("Choose a provider in Settings to start.").to_string(),
+            (Some(n), true) => t!("{n} runs on {}. Your mail does not leave it.", crate::words::here()),
+            (Some(n), false) => t!("The mail needed to answer is sent to {n}."),
         };
-        let here = match (&self.alone, &self.here[..]) { (Some(_), _) | (_, []) => None, (_, [_]) => Some(format!("About: {}", shorten(self.subject.as_deref().filter(|s| !s.is_empty()).unwrap_or("the open conversation"), 60))), (_, many) => Some(format!("About: {} selected", conversations(many.len()))) };
+        let here = match (&self.alone, &self.here[..]) { (Some(_), _) | (_, []) => None, (_, [_]) => Some(t!("About: {}", shorten(self.subject.as_deref().filter(|s| !s.is_empty()).unwrap_or(t!("the open conversation")), 60))), (_, many) => Some(t!("About: {} selected", conversations(many.len()))) };
         let several = Some(self.waiting().len()).filter(|n| *n > 1);
         let last = self.chat.len().saturating_sub(1);
         v_flex().size_full()
             .child(h_flex().h(px(52.)).flex_none().px_6().gap_1().map(crate::window::strip)
-                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Ask your mail"))
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t!("Ask your mail")))
                 .when(!self.chat.is_empty(), |d| d
-                    .child(Button::new("copy-chat").ghost().small().label(if self.copied == Some(("chat", 0)) { "Copied" } else { "Copy chat" }).on_click(cx.listener(|this, _, _, cx| { let t = this.whole(); this.copy(t, ("chat", 0), cx) })))
-                    .child(Button::new("clear").ghost().small().label("New chat").on_click(cx.listener(|this, _, window, cx| { this.chat.clear(); this.stop(cx); this.focus(window, cx) }))))
-                .child(Button::new("close-ask").ghost().small().icon(IconName::X).tooltip("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::Close)))))
+                    .child(Button::new("copy-chat").ghost().small().label(if self.copied == Some(("chat", 0)) { t!("Copied") } else { t!("Copy chat") }).on_click(cx.listener(|this, _, _, cx| { let t = this.whole(); this.copy(t, ("chat", 0), cx) })))
+                    .child(Button::new("clear").ghost().small().label(t!("New chat")).on_click(cx.listener(|this, _, window, cx| { this.chat.clear(); this.stop(cx); this.focus(window, cx) }))))
+                .child(Button::new("close-ask").ghost().small().icon(IconName::X).tooltip(t!("Close")).on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::Close)))))
             .child(v_flex().id("chat").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_6().gap_5()
                 .when(self.chat.is_empty(), |d| d.child(v_flex().pt_2().gap_2().text_color(c.muted_foreground)
-                    .child("Ask something, or say what to do. You see every change before it happens.")
-                    .children(["What did Marta decide about the windows?", "Archive all newsletters older than a week", "File everything from my bank in Money", "Answer this: Thursday at 10 works for me"].iter().enumerate().map(|(i, t)| h_flex().child(Button::new(("example", i)).ghost().small().label(*t).on_click(cx.listener(move |this, _, window, cx| this.put(t.to_string(), window, cx))))))))
+                    .child(t!("Ask something, or say what to do. You see every change before it happens."))
+                    .children([t!("What did Marta decide about the windows?"), t!("Archive all newsletters older than a week"), t!("File everything from my bank in Money"), t!("Answer this: Thursday at 10 works for me")].into_iter().enumerate().map(|(i, t)| h_flex().child(Button::new(("example", i)).ghost().small().label(t).on_click(cx.listener(move |this, _, window, cx| this.put(t.to_string(), window, cx))))))))
                 .children(self.chat.iter().enumerate().map(|(i, x)| v_flex().id(("exchange", i)).flex_none().gap_2()
                     .child(h_flex().items_start().gap_1()
                         .child(div().id(("question", i)).flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(Label::new(x.question.clone()).id("text").selectable(true)))
-                        .child(self.copier(("copy-question", i), "Copy the question", move |this| Some(this.chat.get(i)?.question.clone()), cx))
-                        .child(Button::new(("edit-question", i)).ghost().xsmall().icon(IconName::Pencil).tooltip("Change it and ask again").accessibility_label("Change it and ask again").on_click(cx.listener(move |this, _, window, cx| if let Some(t) = this.chat.get(i).map(|x| x.question.clone()) { this.put(t, window, cx) }))))
-                    .when(!x.answer.trim().is_empty(), |d| d.child(div().id(("answer", i)).role(gpui_kit::Role::Group).aria_label("Answer").line_height(relative(1.55)).child(Label::new(x.answer.trim().to_string()).id("text").selectable(true))))
+                        .child(self.copier(("copy-question", i), t!("Copy the question"), move |this| Some(this.chat.get(i)?.question.clone()), cx))
+                        .child(Button::new(("edit-question", i)).ghost().xsmall().icon(IconName::Pencil).tooltip(t!("Change it and ask again")).accessibility_label(t!("Change it and ask again")).on_click(cx.listener(move |this, _, window, cx| if let Some(t) = this.chat.get(i).map(|x| x.question.clone()) { this.put(t, window, cx) }))))
+                    .when(!x.answer.trim().is_empty(), |d| d.child(div().id(("answer", i)).role(gpui_kit::Role::Group).aria_label(t!("Answer")).line_height(relative(1.55)).child(Label::new(x.answer.trim().to_string()).id("text").selectable(true))))
                     .children(x.cards.iter().map(|card| self.draw_card(card, cx)))
-                    .when_some(several.filter(|_| i == last), |d, n| d.child(h_flex().child(Button::new("do-all").small().primary().label(format!("Do all {n}")).tooltip(if cfg!(target_os = "macos") { "⌘↩" } else { "Ctrl+Enter" }).on_click(cx.listener(|this, _, _, cx| this.do_all(cx))))))
+                    .when_some(several.filter(|_| i == last), |d, n| d.child(h_flex().child(Button::new("do-all").small().primary().label(t!("Do all {n}")).tooltip(if cfg!(target_os = "macos") { "⌘↩" } else { t!("Ctrl+Enter") }).on_click(cx.listener(|this, _, _, cx| this.do_all(cx))))))
                     .children(x.doing.clone().map(|t| div().text_color(c.muted_foreground).child(format!("{t}…"))))
                     .children(x.error.clone().map(|e| div().text_color(c.danger).child(e)))
                     .when(!x.answer.trim().is_empty() && x.doing.is_none(), |d| d.child(h_flex().gap_2().flex_wrap()
-                        .child(self.copier(("copy-answer", i), "Copy the answer", move |this| Some(this.chat.get(i)?.answer.trim().to_string()), cx).label(if self.copied == Some(("copy-answer", i)) { "Copied" } else { "Copy" }))
+                        .child(self.copier(("copy-answer", i), t!("Copy the answer"), move |this| Some(this.chat.get(i)?.answer.trim().to_string()), cx).label(if self.copied == Some(("copy-answer", i)) { t!("Copied") } else { t!("Copy") }))
                         .children(x.sources.iter().map(|(id, subject)| {
                             let id = *id;
                             Button::new(("source", id as usize)).xsmall().label(shorten(subject, 44)).on_click(cx.listener(move |_, _, _, cx| cx.emit(AskEvent::Open(id))))
                         })))))))
             .child(v_flex().flex_none().px_6().py_3().gap_2().border_t_1().border_color(c.border)
                 .children(here.map(|t| h_flex().gap_1().text_xs().text_color(c.muted_foreground).child(div().min_w_0().truncate().child(t))
-                    .child(Button::new("alone").ghost().xsmall().icon(IconName::X).tooltip("Do not send it along").on_click(cx.listener(|this, _, _, cx| { this.alone = Some(this.here.clone()); cx.notify() })))))
-                .child(h_flex().gap_2().child(div().flex_1().capture_key_down(cx.listener(Self::key)).child(Input::new(&self.input).aria_label("Question")))
-                    .child(if self.running.is_some() { Button::new("stop").label("Stop").on_click(cx.listener(|this, _, _, cx| this.stop(cx))) }
-                        else { Button::new("ask").primary().label("Ask").on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))) }))
+                    .child(Button::new("alone").ghost().xsmall().icon(IconName::X).tooltip(t!("Do not send it along")).on_click(cx.listener(|this, _, _, cx| { this.alone = Some(this.here.clone()); cx.notify() })))))
+                .child(h_flex().gap_2().child(div().flex_1().capture_key_down(cx.listener(Self::key)).child(Input::new(&self.input).aria_label(t!("Question"))))
+                    .child(if self.running.is_some() { Button::new("stop").label(t!("Stop")).on_click(cx.listener(|this, _, _, cx| this.stop(cx))) }
+                        else { Button::new("ask").primary().label(t!("Ask")).on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))) }))
                 .child(h_flex().text_xs().text_color(c.muted_foreground).child(div().flex_1().child(where_to))
-                    .child(Button::new("ai-settings").link().xsmall().label("AI settings").on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::Settings))))))
+                    .child(Button::new("ai-settings").link().xsmall().label(t!("AI settings")).on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::Settings))))))
     }
 }

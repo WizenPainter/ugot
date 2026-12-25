@@ -99,7 +99,7 @@ pub struct Pending { pub url: String, provider: Provider, client: OAuthClient, l
 
 fn random() -> Result<String> {
     let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(|e| Error::Invalid(format!("no randomness: {e}")))?;
+    getrandom::fill(&mut b).map_err(|e| Error::Invalid(t!("no randomness: {e}")))?;
     Ok(BASE64_URL_SAFE_NO_PAD.encode(b))
 }
 
@@ -110,13 +110,13 @@ impl Tokens {
     }
 
     fn client(&self, p: Provider) -> Result<&OAuthClient> {
-        let (c, name) = match p { Provider::Google => (&self.google, "Google"), Provider::Microsoft => (&self.microsoft, "Microsoft"), Provider::Imap => return Err(Error::Invalid("This account signs in with a password".into())) };
-        c.as_ref().ok_or_else(|| Error::Invalid(format!("{name} sign-in is not set up in this build of Ugot")))
+        let (c, name) = match p { Provider::Google => (&self.google, "Google"), Provider::Microsoft => (&self.microsoft, "Microsoft"), Provider::Imap => return Err(Error::Invalid(t!("This account signs in with a password").into())) };
+        c.as_ref().ok_or_else(|| Error::Invalid(t!("{name} sign-in is not set up in this build of Ugot")))
     }
 
     pub fn begin(&self, provider: Provider, login_hint: Option<&str>) -> Result<Pending> {
         let client = self.client(provider)?.clone();
-        let io = |e: std::io::Error| Error::Network(format!("could not wait for the browser: {e}"));
+        let io = |e: std::io::Error| Error::Network(t!("could not wait for the browser: {e}"));
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(io)?;
         listener.set_nonblocking(true).map_err(io)?;
         // Both providers ignore the port but compare the rest. Microsoft has "http://localhost" and refuses the number; Google wants the number.
@@ -141,22 +141,22 @@ impl Tokens {
 
     pub async fn finish(&self, p: Pending) -> Result<(Provider, SignedIn)> {
         let listener = TcpListener::from_std(p.listener).map_err(|e| Error::Network(e.to_string()))?;
-        let code = timeout(PATIENCE, wait_for_code(listener, &p.state)).await.map_err(|_| Error::Invalid("The sign-in was not finished in time. Try again.".into()))??;
+        let code = timeout(PATIENCE, wait_for_code(listener, &p.state)).await.map_err(|_| Error::Invalid(t!("The sign-in was not finished in time. Try again.").into()))??;
         let scope = format!("openid email profile offline_access {MAIL_SCOPES}");
         let mut ask = vec![("grant_type", "authorization_code"), ("code", code.as_str()), ("code_verifier", &p.verifier), ("redirect_uri", &p.redirect)];
         if p.provider == Provider::Microsoft { ask.push(("scope", &scope)); }
         let t = self.request(p.provider, &p.client, &ask).await?;
         // Google lets people untick single permissions.
         if p.provider == Provider::Google && t.scope.as_deref().is_some_and(|s| !s.split(' ').any(|s| s == GMAIL_SCOPE)) {
-            return Err(Error::Invalid("Google did not give Ugot access to your mail. Try again and leave the Gmail box ticked.".into()));
+            return Err(Error::Invalid(t!("Google did not give Ugot access to your mail. Try again and leave the Gmail box ticked.").into()));
         }
-        let refresh_token = t.refresh_token.ok_or_else(|| Error::Invalid("The provider did not grant lasting access. Try again.".into()))?;
+        let refresh_token = t.refresh_token.ok_or_else(|| Error::Invalid(t!("The provider did not grant lasting access. Try again.").into()))?;
         // Received straight from the token endpoint over TLS, so the signature needs no check.
         let claims = t.id_token.as_deref().and_then(|t| t.split('.').nth(1)).and_then(|b| BASE64_URL_SAFE_NO_PAD.decode(b.trim_end_matches('=')).ok()).and_then(|b| serde_json::from_slice::<Claims>(&b).ok())
-            .filter(|c| c.aud == p.client.id).ok_or_else(|| Error::Invalid("The provider did not say who signed in".into()))?;
+            .filter(|c| c.aud == p.client.id).ok_or_else(|| Error::Invalid(t!("The provider did not say who signed in").into()))?;
         let clean = |s: Option<String>| s.map(|s| s.trim().to_lowercase()).filter(|s| valid_email(s));
         let (email, login) = (clean(claims.email), clean(claims.preferred_username));
-        let email = email.or_else(|| login.clone()).ok_or_else(|| Error::Invalid("The provider did not say which address signed in".into()))?;
+        let email = email.or_else(|| login.clone()).ok_or_else(|| Error::Invalid(t!("The provider did not say which address signed in").into()))?;
         // At Microsoft a mailbox opens under its sign-in name, which can differ from the address.
         let username = login.filter(|_| p.provider == Provider::Microsoft).unwrap_or_else(|| email.clone());
         let settings = self.services.settings(p.provider, &username, claims.tid.as_deref() == Some(PERSONAL));
@@ -165,19 +165,19 @@ impl Tokens {
 
     async fn request(&self, p: Provider, client: &OAuthClient, params: &[(&str, &str)]) -> Result<TokenAnswer> {
         let url = Url::parse(&self.services.of(p).token_url).map_err(|e| Error::Invalid(e.to_string()))?;
-        if url.scheme() != "https" && url.host_str() != Some("127.0.0.1") { return Err(Error::Invalid("sign-in must be encrypted".into())); }
+        if url.scheme() != "https" && url.host_str() != Some("127.0.0.1") { return Err(Error::Invalid(t!("sign-in must be encrypted").into())); }
         let mut form = vec![("client_id", client.id.as_str())];
         if let Some(s) = &client.secret { form.push(("client_secret", s)); }
         form.extend_from_slice(params);
-        let offline = |e: reqwest::Error| Error::Network(format!("could not reach the sign-in service: {}", e.without_url()));
+        let offline = |e: reqwest::Error| Error::Network(t!("could not reach the sign-in service: {}", e.without_url()));
         let mut res = self.http.post(url).form(&form).send().await.map_err(offline)?;
         let status = res.status();
         let mut body = vec![];
         while let Some(c) = res.chunk().await.map_err(offline)? {
             body.extend_from_slice(&c);
-            if body.len() > 1 << 20 { return Err(Error::Server("the sign-in service sent more than Ugot accepts".into())); }
+            if body.len() > 1 << 20 { return Err(Error::Server(t!("the sign-in service sent more than Ugot accepts").into())); }
         }
-        if status.is_success() { return serde_json::from_slice(&body).map_err(|_| Error::Server("the sign-in service gave an unreadable answer".into())); }
+        if status.is_success() { return serde_json::from_slice(&body).map_err(|_| Error::Server(t!("the sign-in service gave an unreadable answer").into())); }
         let e: TokenError = serde_json::from_slice(&body).unwrap_or_default();
         let text = if !e.error_description.is_empty() { one_line(&e.error_description, 300) } else if !e.error.is_empty() { one_line(&e.error, 300) } else { format!("the sign-in service answered {status}") };
         Err(if matches!(e.error.as_str(), "invalid_grant" | "interaction_required") { Error::SignIn(text) } else { Error::Server(text) })
@@ -188,7 +188,7 @@ impl Tokens {
         // One refresh at a time per account: Microsoft replaces the refresh token on each use.
         let slot = self.cache.lock().unwrap_or_else(|e| e.into_inner()).entry(account.id).or_default().clone();
         let mut slot = slot.lock().await;
-        let refresh = tokio::task::block_in_place(|| secrets.get(&account.secret_key()))?.ok_or_else(|| Error::SignIn("Sign in again to use this account".into()))?;
+        let refresh = tokio::task::block_in_place(|| secrets.get(&account.secret_key()))?.ok_or_else(|| Error::SignIn(t!("Sign in again to use this account").into()))?;
         if let Some(c) = slot.as_ref().filter(|c| !renew && c.refresh == refresh && c.until > Instant::now()) { return Ok((c.access.clone(), true)); }
         *slot = None;
         let t = self.renew(account.provider, &refresh, MAIL_SCOPES).await.inspect_err(|e| {
@@ -219,14 +219,14 @@ impl Tokens {
 
     /// Sends a finished message through Microsoft Graph, which reads all recipients from its headers and removes Bcc.
     pub async fn graph_send(&self, store: &Store, secrets: &dyn SecretStore, account: &Account, bcc: &[String], raw: &[u8]) -> Result<()> {
-        if let Some(bad) = bcc.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(format!("\"{}\" is not an email address", one_line(bad, 200)))); }
+        if let Some(bad) = bcc.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(t!("\"{}\" is not an email address", one_line(bad, 200)))); }
         let mut mail = if bcc.is_empty() { vec![] } else { format!("Bcc: {}\r\n", bcc.join(",\r\n ")).into_bytes() };
         mail.extend_from_slice(raw);
-        if mail.len() > GRAPH_MAX { return Err(Error::Server("This message is too large: Microsoft takes at most about 3 MB from this mailbox. Remove or shrink attachments. Nothing was sent.".into())); }
+        if mail.len() > GRAPH_MAX { return Err(Error::Server(t!("This message is too large: Microsoft takes at most about 3 MB from this mailbox. Remove or shrink attachments. Nothing was sent.").into())); }
         let access = {
             let slot = self.cache.lock().unwrap_or_else(|e| e.into_inner()).entry(account.id).or_default().clone();
             let mut slot = slot.lock().await;
-            let refresh = tokio::task::block_in_place(|| secrets.get(&account.secret_key()))?.ok_or_else(|| Error::SignIn("Sign in again to use this account".into()))?;
+            let refresh = tokio::task::block_in_place(|| secrets.get(&account.secret_key()))?.ok_or_else(|| Error::SignIn(t!("Sign in again to use this account").into()))?;
             let t = self.renew(Provider::Microsoft, &refresh, GRAPH_SCOPE).await?;
             if let Some(next) = t.refresh_token.filter(|n| *n != refresh) {
                 if store.account(account.id)?.is_some() { tokio::task::block_in_place(|| secrets.set(&account.secret_key(), &next))?; }
@@ -236,19 +236,19 @@ impl Tokens {
         };
         match self.graph(&access, BASE64_STANDARD.encode(&mail)).await? {
             (202, _) => Ok(()),
-            (401 | 403, said) => Err(Error::SignIn(format!("Microsoft does not let this account send ({})", one_line(&said, 300)))),
-            (429, said) => Err(Error::Busy(format!("Microsoft asks to wait before sending more ({})", one_line(&said, 300)))),
-            (s @ 400..=499, said) => Err(Error::Server(format!("Microsoft refused the message ({s}: {})", one_line(&said, 300)))),
-            (s, _) => Err(Error::Unsure(format!("Microsoft gave no clear answer ({s}). The message may have been sent, so check Sent before trying again."))),
+            (401 | 403, said) => Err(Error::SignIn(t!("Microsoft does not let this account send ({})", one_line(&said, 300)))),
+            (429, said) => Err(Error::Busy(t!("Microsoft asks to wait before sending more ({})", one_line(&said, 300)))),
+            (s @ 400..=499, said) => Err(Error::Server(t!("Microsoft refused the message ({s}: {})", one_line(&said, 300)))),
+            (s, _) => Err(Error::Unsure(t!("Microsoft gave no clear answer ({s}). The message may have been sent, so check Sent before trying again."))),
         }
     }
 
     async fn graph(&self, access: &str, body: String) -> Result<(u16, String)> {
         let url = Url::parse(&self.services.graph_send).map_err(|e| Error::Invalid(e.to_string()))?;
-        if url.scheme() != "https" && url.host_str() != Some("127.0.0.1") { return Err(Error::Invalid("sending must be encrypted".into())); }
+        if url.scheme() != "https" && url.host_str() != Some("127.0.0.1") { return Err(Error::Invalid(t!("sending must be encrypted").into())); }
         let sent = self.http.post(url).bearer_auth(access).header("content-type", "text/plain").timeout(Duration::from_secs(120)).body(body).send().await;
-        let mut res = sent.map_err(|e| if e.is_connect() { Error::Network(format!("could not reach Microsoft: {}", e.without_url())) }
-            else { Error::Unsure("The connection to Microsoft broke while sending. The message may have been sent, so check Sent before trying again.".into()) })?;
+        let mut res = sent.map_err(|e| if e.is_connect() { Error::Network(t!("could not reach Microsoft: {}", e.without_url())) }
+            else { Error::Unsure(t!("The connection to Microsoft broke while sending. The message may have been sent, so check Sent before trying again.").into()) })?;
         let mut said = vec![];
         // The status already decides; the words only explain it.
         while let Ok(Some(c)) = res.chunk().await { said.extend_from_slice(&c); if said.len() > 1 << 16 { break; } }

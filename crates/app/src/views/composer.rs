@@ -48,7 +48,7 @@ pub fn bind(cx: &mut App) { cx.bind_keys(KEYS.iter().map(|k| k.3(k.1, k.2))) }
 
 fn send_tip() -> String {
     let (now, archive) = (crate::keys::label("composer::SendNow"), crate::keys::label("composer::SendArchive"));
-    [now, if archive.is_empty() { archive } else { format!("{archive} also archives the conversation") }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ")
+    [now, if archive.is_empty() { archive } else { t!("{archive} also archives the conversation") }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ")
 }
 
 pub enum ComposerEvent { Queued { id: i64, send_at: i64, later: bool,
@@ -93,11 +93,11 @@ impl EventEmitter<ComposerEvent> for Composer {}
 impl Composer {
     pub fn new(draft: Draft, store: Store, accounts: Vec<Account>, assistant: Option<Assistant>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut line = |value: String, hint: &'static str, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value));
-        let subject = line(draft.subject.clone(), "Subject", cx);
-        let wish = line(String::new(), if draft.mode == ReplyMode::Reply { "Tell AI what to reply, or how to change your text" } else { "Tell AI what to write, or how to change your text" }, cx);
-        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write your message").default_value(draft.body.clone()));
+        let subject = line(draft.subject.clone(), t!("Subject"), cx);
+        let wish = line(String::new(), if draft.mode == ReplyMode::Reply { t!("Tell AI what to reply, or how to change your text") } else { t!("Tell AI what to write, or how to change your text") }, cx);
+        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder(t!("Write your message")).default_value(draft.body.clone()));
         let mut subs = vec![];
-        let [to, cc, bcc] = [("To", &draft.to), ("Cc", &draft.cc), ("Bcc", &draft.bcc)].map(|(label, v)| cx.new(|cx| Recipients::new(label, v, store.clone(), window, cx)));
+        let [to, cc, bcc] = [(t!("To"), &draft.to), (t!("Cc"), &draft.cc), (t!("Bcc"), &draft.bcc)].map(|(label, v)| cx.new(|cx| Recipients::new(label, v, store.clone(), window, cx)));
         for f in [&to, &cc, &bcc] { subs.push(cx.subscribe(f, |this, _, _: &super::recipients::Changed, cx| { this.look_up_clocks(cx); this.changed(cx) })) }
         subs.push(cx.subscribe(&subject, |this, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { this.changed(cx) }));
         subs.push(cx.subscribe(&body, |this, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { this.dress(cx); this.offer_snippets(cx); this.changed(cx) }));
@@ -161,15 +161,15 @@ impl Composer {
     }
 
     fn doubts(&self) -> Option<String> {
-        if let Some(p) = crate::snippets::unfilled(&self.draft.body).or_else(|| crate::snippets::unfilled(&self.draft.subject)) { return Some(format!("{{{p}}} is not filled in yet.")) }
+        if let Some(p) = crate::snippets::unfilled(&self.draft.body).or_else(|| crate::snippets::unfilled(&self.draft.subject)) { return Some(t!("{{{p}}} is not filled in yet.")) }
         self.other_doubts().map(Into::into)
     }
     fn other_doubts(&self) -> Option<&'static str> {
         let files = !self.draft.attachments.is_empty() || self.draft.mode == ReplyMode::Forward && self.source.as_ref().is_some_and(|m| !m.attachments.is_empty());
         match (self.draft.subject.trim().is_empty(), !files && marks::promises_file(&self.draft.body)) {
-            (true, true) => Some("There is no subject, and the text mentions an attachment but there is none."),
-            (true, _) => Some("There is no subject."),
-            (_, true) => Some("The text mentions an attachment, but there is none."),
+            (true, true) => Some(t!("There is no subject, and the text mentions an attachment but there is none.")),
+            (true, _) => Some(t!("There is no subject.")),
+            (_, true) => Some(t!("The text mentions an attachment, but there is none.")),
             _ => None,
         }
     }
@@ -196,26 +196,26 @@ impl Composer {
         let row = || h_flex().flex_none().gap_1().text_xs().text_color(c.muted_foreground);
         // Sent from another account nothing of it is there to add.
         if m.account_id != self.draft.account_id {
-            let from = self.accounts.iter().find(|a| a.id == m.account_id).map_or("the account it is in", |a| a.title());
-            return Some(row().py_1().child(if forward { format!("Can only be forwarded from {from}.") } else { format!("The original is not added, because it is in {from}.") }));
+            let from = self.accounts.iter().find(|a| a.id == m.account_id).map_or(t!("the account it is in"), |a| a.title());
+            return Some(row().py_1().child(if forward { t!("Can only be forwarded from {from}.") } else { t!("The original is not added, because it is in {from}.") }));
         }
         if !forward && self.quote.is_none() && self.draft.quote.as_deref() == Some("") {
-            return Some(row().child("The original is left out.").child(Button::new("quote-back").ghost().xsmall().label("Put back").on_click(cx.listener(|this, _, window, cx| this.set_quote(None, window, cx)))));
+            return Some(row().child(t!("The original is left out.")).child(Button::new("quote-back").ghost().xsmall().label(t!("Put back")).on_click(cx.listener(|this, _, window, cx| this.set_quote(None, window, cx)))));
         }
         let changed = self.quote.is_some() || self.draft.quote.is_some();
         let head = ugot_mail::quote_head(m, self.draft.mode);
-        let first = if forward { format!("Forwarded message from {}", crate::who::clean(m.from.display())) } else { crate::who::clean(&head) };
+        let first = if forward { t!("Forwarded message from {}", crate::who::clean(m.from.display())) } else { crate::who::clean(&head) };
         let text = self.draft.quote.clone().unwrap_or_else(|| m.text.trim().to_string());
         // Open, it gives way in a low window, as the text above it does.
         Some(v_flex().map(|d| if self.quote_open { d.flex_initial().min_h(px(76.)) } else { d.flex_none() })
-            .child(row().child(h_flex().id("quote").flex_1().min_w_0().gap_1().cursor_pointer().role(gpui_kit::Role::Button).aria_label("Original message")
+            .child(row().child(h_flex().id("quote").flex_1().min_w_0().gap_1().cursor_pointer().role(gpui_kit::Role::Button).aria_label(t!("Original message"))
                     .child(Icon::new(if self.quote_open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall()).child(div().min_w_0().truncate().child(first))
                     .on_click(cx.listener(|this, _, _, cx| { this.quote_open = !this.quote_open; cx.notify() })))
-                .when(self.quote.is_none(), |d| d.child(Button::new("quote-edit").ghost().xsmall().label("Edit").tooltip("As plain text: its formatting and pictures are lost").on_click(cx.listener(|this, _, window, cx| this.edit_quote(window, cx)))))
-                .when(changed, |d| d.child(Button::new("quote-reset").ghost().xsmall().label("As it came").on_click(cx.listener(|this, _, window, cx| this.set_quote(None, window, cx)))))
-                .when(!forward, |d| d.child(Button::new("quote-remove").ghost().xsmall().label("Remove").tooltip("Send without the original").on_click(cx.listener(|this, _, window, cx| this.set_quote(Some(String::new()), window, cx))))))
+                .when(self.quote.is_none(), |d| d.child(Button::new("quote-edit").ghost().xsmall().label(t!("Edit")).tooltip(t!("As plain text: its formatting and pictures are lost")).on_click(cx.listener(|this, _, window, cx| this.edit_quote(window, cx)))))
+                .when(changed, |d| d.child(Button::new("quote-reset").ghost().xsmall().label(t!("As it came")).on_click(cx.listener(|this, _, window, cx| this.set_quote(None, window, cx)))))
+                .when(!forward, |d| d.child(Button::new("quote-remove").ghost().xsmall().label(t!("Remove")).tooltip(t!("Send without the original")).on_click(cx.listener(|this, _, window, cx| this.set_quote(Some(String::new()), window, cx))))))
             .when(self.quote_open, |d| d.child(div().id("quote-text").mt_1().pl_3().border_l_2().border_color(c.border).min_h_0().max_h(px(150.)).text_color(c.muted_foreground).map(|d| match &self.quote {
-                Some((q, _)) => d.h(px(150.)).child(Textarea::new(q).appearance(false).h(relative(1.)).aria_label("Original message text")),
+                Some((q, _)) => d.h(px(150.)).child(Textarea::new(q).appearance(false).h(relative(1.)).aria_label(t!("Original message text"))),
                 None => d.overflow_y_scroll().when(forward, |d| d.child(head).child(div().h_2())).child(text),
             }))))
     }
@@ -244,7 +244,7 @@ impl Composer {
 
     fn send(&mut self, at: Option<i64>, archive: bool, cx: &mut Context<Self>) {
         // Half a sentence from a model is not something to send by accident.
-        if self.writing.is_some() { self.error = Some("Wait until the text is finished, or stop it".into()); return cx.notify() }
+        if self.writing.is_some() { self.error = Some(t!("Wait until the text is finished, or stop it").into()); return cx.notify() }
         self.autosave = None;
         self.read(cx);
         // Asked once: sending again means it.
@@ -252,7 +252,7 @@ impl Composer {
         let send_at = at.unwrap_or_else(|| now_ms() + super::later::undo_seconds(&self.store) as i64 * 1000);
         // "In 3 days" counts from when it leaves.
         if let (Some(at), Some(typed)) = (at, &self.remind) { if let Some(w) = when::find(typed, at, None, when::EARLY).first() { self.draft.remind_at = Some(w.at) } }
-        if self.draft.remind_at.is_some_and(|r| r <= send_at) { self.error = Some("The reminder is before the message is sent. Choose a later one, or take it off".into()); return cx.notify() }
+        if self.draft.remind_at.is_some_and(|r| r <= send_at) { self.error = Some(t!("The reminder is before the message is sent. Choose a later one, or take it off").into()); return cx.notify() }
         match if at.is_some() { self.store.schedule(&self.draft, send_at) } else { self.store.enqueue(&self.draft, send_at) } {
             Ok(id) => {
                 let archive = self.draft.source_id.filter(|_| archive).and_then(|m| self.store.message(m).ok().flatten()).map(|m| m.thread_id);
@@ -282,9 +282,9 @@ impl Composer {
     fn reminder_line(&self, now: i64, cx: &mut Context<Self>) -> Option<Div> {
         let at = self.draft.remind_at?;
         let c = cx.theme().colors;
-        let text = match &self.remind { Some(t) if t.starts_with("in ") => format!("You will be reminded {t} if nobody replies"), _ => format!("You will be reminded {} if nobody replies", format::future_date(at, now)) };
+        let text = match &self.remind { Some(t) if t.starts_with("in ") => t!("You will be reminded {t} if nobody replies"), _ => t!("You will be reminded {} if nobody replies", format::future_date(at, now)) };
         Some(h_flex().mx_6().mb_2().gap_2().text_xs().text_color(c.muted_foreground).child(Icon::new(IconName::Bell).xsmall()).child(text)
-            .child(Button::new("no-reminder").ghost().xsmall().icon(IconName::X).tooltip("No reminder").on_click(cx.listener(|this, _, _, cx| this.remind_at(None, "", cx)))))
+            .child(Button::new("no-reminder").ghost().xsmall().icon(IconName::X).tooltip(t!("No reminder")).on_click(cx.listener(|this, _, _, cx| this.remind_at(None, "", cx)))))
     }
     /// Puts a snippet where the cursor is, or in place of what called for it.
     pub fn insert_snippet(&mut self, s: &crate::snippets::Snippet, instead: Option<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,8 +310,8 @@ impl Composer {
         let thread = self.draft.source_id.filter(|_| self.draft.mode == ReplyMode::Reply).and_then(|id| self.store.message(id).ok().flatten()).map(|m| m.thread_id);
         let mut reply = match thread {
             Some(t) if text.trim().is_empty() => ai.draft_reply(t, wish),
-            _ if wish.is_empty() => { self.error = Some("Say what to write or change".into()); return cx.notify() }
-            _ if text.trim().is_empty() => ai.rewrite(String::new(), format!("There is no text yet. Write the body of an email: {wish}")),
+            _ if wish.is_empty() => { self.error = Some(t!("Say what to write or change").into()); return cx.notify() }
+            _ if text.trim().is_empty() => ai.rewrite(String::new(), t!("There is no text yet. Write the body of an email: {wish}")),
             _ => ai.rewrite(text.to_string(), wish),
         };
         (self.before, self.error) = (Some(text), None);
@@ -360,8 +360,8 @@ impl Composer {
                 for p in paths {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
                     let meta = std::fs::metadata(&p).map_err(|e| format!("{name}: {e}"))?;
-                    if meta.is_dir() { return Err(format!("{name} is a folder. Compress it first.")) }
-                    if meta.len() > left { return Err(format!("{name} is too big. Most mail servers refuse messages over 25 MB.")) }
+                    if meta.is_dir() { return Err(t!("{name} is a folder. Compress it first.")) }
+                    if meta.len() > left { return Err(t!("{name} is too big. Most mail servers refuse messages over 25 MB.")) }
                     let data = std::fs::read(&p).map_err(|e| format!("{name}: {e}"))?;
                     left = left.saturating_sub(data.len() as u64);
                     files.push(OutgoingFile { mime: mime(&name).into(), filename: name, data });
@@ -396,8 +396,8 @@ fn mime(name: &str) -> &'static str {
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
-        let title = match self.draft.mode { ReplyMode::New => "New message", ReplyMode::Reply => "Reply", ReplyMode::Forward => "Forward" };
-        let from = self.accounts.iter().find(|a| a.id == self.draft.account_id).map_or("Choose an account".to_string(), caption);
+        let title = match self.draft.mode { ReplyMode::New => t!("New message"), ReplyMode::Reply => t!("Reply"), ReplyMode::Forward => t!("Forward") };
+        let from = self.accounts.iter().find(|a| a.id == self.draft.account_id).map_or(t!("Choose an account").to_string(), caption);
         let line = |label: &'static str, el: AnyElement| h_flex().flex_none().min_h(px(38.)).gap_2().border_b_1().border_color(c.border)
             .child(div().w(px(52.)).flex_none().text_color(c.muted_foreground).child(label)).child(div().flex_1().min_w_0().child(el));
         let (senders, accounts, now) = (cx.weak_entity(), self.accounts.clone(), now_ms());
@@ -420,29 +420,29 @@ impl Render for Composer {
             .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| this.attach(p.paths().to_vec(), cx)))
             .child(h_flex().h(px(52.)).flex_none().px_6().map(crate::window::strip)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(Button::new("close").ghost().small().icon(IconName::X).tooltip(crate::keys::tip("Save and close", "composer::Leave")).on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
+                .child(Button::new("close").ghost().small().icon(IconName::X).tooltip(crate::keys::tip(t!("Save and close"), "composer::Leave")).on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
             .when(self.draft.author != Author::You, |d| d.child(div().mx_6().mb_2().px_3().py_2().rounded_md().bg(c.primary.opacity(0.13))
-                .child("Written by AI. Check the recipients and the text before you send it.")))
+                .child(t!("Written by AI. Check the recipients and the text before you send it."))))
             .child(v_flex().px_6().flex_1().min_h_0()
-                .child(line("From", Button::new("from").ghost().small().label(from).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+                .child(line(t!("From"), Button::new("from").ghost().small().label(from).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
                     for a in &accounts {
                         let (this, id) = (senders.clone(), a.id);
                         menu = menu.item(PopupMenuItem::new(caption(a)).on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| { this.draft.account_id = id; this.changed(cx) }); }));
                     }
                     menu
                 }).into_any_element()))
-                .child(line("To", self.to.clone().into_any_element()).when(!self.copies, |d| d.child(Button::new("copies").ghost().xsmall().label("Cc Bcc").tab_stop(false)
+                .child(line(t!("To"), self.to.clone().into_any_element()).when(!self.copies, |d| d.child(Button::new("copies").ghost().xsmall().label(t!("Cc Bcc")).tab_stop(false)
                     .on_click(cx.listener(|this, _, _, cx| { this.copies = true; cx.notify() })))))
                 .children(clocks)
-                .when(self.copies, |d| d.child(line("Cc", self.cc.clone().into_any_element())).child(line("Bcc", self.bcc.clone().into_any_element())))
-                .child(line("Subject", Input::new(&self.subject).appearance(false).aria_label("Subject").into_any_element()))
-                .child(div().key_context("ComposerBody").flex_1().min_h(px(60.)).pt_2().child(Textarea::new(&self.body).appearance(false).h(relative(1.)).aria_label("Message")))
+                .when(self.copies, |d| d.child(line(t!("Cc"), self.cc.clone().into_any_element())).child(line(t!("Bcc"), self.bcc.clone().into_any_element())))
+                .child(line(t!("Subject"), Input::new(&self.subject).appearance(false).aria_label(t!("Subject")).into_any_element()))
+                .child(div().key_context("ComposerBody").flex_1().min_h(px(60.)).pt_2().child(Textarea::new(&self.body).appearance(false).h(relative(1.)).aria_label(t!("Message"))))
                 .children(self.accounts.iter().find(|a| a.id == self.draft.account_id).map(|a| a.signature.trim().to_string()).filter(|s| !s.is_empty()).map(|s| div().id("signature").flex_none().max_h(px(56.)).overflow_y_scroll().py_1().text_color(c.muted_foreground)
-                    .tooltip(|window, cx| Tooltip::new("Your signature, added when it is sent. Change it in Settings, Accounts.").build(window, cx)).child(s)))
+                    .tooltip(|window, cx| Tooltip::new(t!("Your signature, added when it is sent. Change it in Settings, Accounts.")).build(window, cx)).child(s)))
                 .children(original).child(div().flex_none().h_2()))
             .when(!self.draft.attachments.is_empty(), |d| d.child(h_flex().px_6().pb_2().gap_2().flex_wrap().children(self.draft.attachments.iter().enumerate().map(|(i, a)| {
                 h_flex().px_2().gap_1().rounded_md().bg(c.muted).child(a.filename.clone()).child(div().text_xs().text_color(c.muted_foreground).child(format::size(a.data.len() as u64)))
-                    .child(Button::new(("unattach", i)).ghost().xsmall().icon(IconName::X).tooltip("Remove").on_click(cx.listener(move |this, _, _, cx| {
+                    .child(Button::new(("unattach", i)).ghost().xsmall().icon(IconName::X).tooltip(t!("Remove")).on_click(cx.listener(move |this, _, _, cx| {
                         if i < this.draft.attachments.len() { this.draft.attachments.remove(i); this.changed(cx) }
                     })))
             }))))
@@ -450,28 +450,28 @@ impl Render for Composer {
             .children(reminder)
             .children(self.doubt.clone().map(|(why, at, archive)| h_flex().flex_wrap().mx_6().mb_2().px_3().py_2().gap_2().rounded_md().bg(c.warning.opacity(0.15)).border_1().border_color(c.warning.opacity(0.5))
                 .child(div().flex_1().min_w(px(160.)).child(why))
-                .child(h_flex().flex_none().gap_1().child(Button::new("send-anyway").small().label("Send anyway").on_click(cx.listener(move |this, _, _, cx| this.send(at, archive, cx))))
-                .child(Button::new("not-yet").small().ghost().label("Not yet").on_click(cx.listener(|this, _, _, cx| { this.doubt = None; cx.notify() }))))))
+                .child(h_flex().flex_none().gap_1().child(Button::new("send-anyway").small().label(t!("Send anyway")).on_click(cx.listener(move |this, _, _, cx| this.send(at, archive, cx))))
+                .child(Button::new("not-yet").small().ghost().label(t!("Not yet")).on_click(cx.listener(|this, _, _, cx| { this.doubt = None; cx.notify() }))))))
             .children(self.error.clone().map(|e| div().mx_6().mb_2().text_color(c.danger).child(e)))
             .when(self.assistant.is_some(), |d| d.child(h_flex().px_6().pb_2().gap_2()
-                .child(div().flex_1().child(Input::new(&self.wish).small().prefix(Icon::new(IconName::Sparkles).small()).aria_label("Instruction for AI")))
-                .child(if self.writing.is_some() { Button::new("stop-ai").small().label("Stop").on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))) }
-                    else { Button::new("write-ai").small().label("Write").on_click(cx.listener(|this, _, window, cx| this.write(window, cx))) })
-                .when(self.writing.is_none() && self.before.is_some(), |d| d.child(Button::new("undo-ai").small().ghost().label("Undo").on_click(cx.listener(|this, _, window, cx| this.restore(window, cx)))))))
+                .child(div().flex_1().child(Input::new(&self.wish).small().prefix(Icon::new(IconName::Sparkles).small()).aria_label(t!("Instruction for AI"))))
+                .child(if self.writing.is_some() { Button::new("stop-ai").small().label(t!("Stop")).on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))) }
+                    else { Button::new("write-ai").small().label(t!("Write")).on_click(cx.listener(|this, _, window, cx| this.write(window, cx))) })
+                .when(self.writing.is_none() && self.before.is_some(), |d| d.child(Button::new("undo-ai").small().ghost().label(t!("Undo")).on_click(cx.listener(|this, _, window, cx| this.restore(window, cx)))))))
             .child(h_flex().flex_none().px(px(18.)).pt_1().gap_1().border_t_1().border_color(c.border)
-                .child(mark("bold", IconName::Bold, "Bold", "composer::Bold", |t, s, _| Some(marks::wrap(t, s, "**"))))
-                .child(mark("italic", IconName::Italic, "Italic", "composer::Italic", |t, s, _| Some(marks::wrap(t, s, "_"))))
-                .child(mark("link", IconName::Link, "Link", "composer::MakeLink", |t, s, c| Some(marks::link(t, s, c.as_deref()))))
-                .child(mark("bullets", IconName::List, "List", "composer::Bullets", |t, s, _| Some(marks::lines(t, s, Line::Bullet))))
-                .child(mark("numbers", IconName::ListOrdered, "Numbered list", "composer::Numbers", |t, s, _| Some(marks::lines(t, s, Line::Number(1)))))
-                .child(mark("quote-lines", IconName::TextQuote, "Quote", "composer::QuoteLines", |t, s, _| Some(marks::lines(t, s, Line::Quote)))))
+                .child(mark("bold", IconName::Bold, t!("Bold"), "composer::Bold", |t, s, _| Some(marks::wrap(t, s, "**"))))
+                .child(mark("italic", IconName::Italic, t!("Italic"), "composer::Italic", |t, s, _| Some(marks::wrap(t, s, "_"))))
+                .child(mark("link", IconName::Link, t!("Link"), "composer::MakeLink", |t, s, c| Some(marks::link(t, s, c.as_deref()))))
+                .child(mark("bullets", IconName::List, t!("List"), "composer::Bullets", |t, s, _| Some(marks::lines(t, s, Line::Bullet))))
+                .child(mark("numbers", IconName::ListOrdered, t!("Numbered list"), "composer::Numbers", |t, s, _| Some(marks::lines(t, s, Line::Number(1)))))
+                .child(mark("quote-lines", IconName::TextQuote, t!("Quote"), "composer::QuoteLines", |t, s, _| Some(marks::lines(t, s, Line::Quote)))))
             .child(h_flex().flex_none().px_6().pt_1().pb_3().gap_2()
-                .child(Button::new("send").primary().small().icon(IconName::Send).label("Send").tooltip(send_tip()).disabled(self.accounts.is_empty())
+                .child(Button::new("send").primary().small().icon(IconName::Send).label(t!("Send")).tooltip(send_tip()).disabled(self.accounts.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.send(None, false, cx))))
-                .child(Button::new("later").small().icon(IconName::Clock).label("Send later").tooltip(key_label(Cmd::SendLater)).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::SendLater)))))
-                .child(Button::new("remind").ghost().small().icon(IconName::Bell).tooltip(format!("Remind me if nobody replies  {}", key_label(Cmd::Remind))).accessibility_label("Remind me if nobody replies").on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::Remind)))))
-                .child(Button::new("attach").ghost().small().icon(IconName::Paperclip).tooltip("Attach files").on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))))
+                .child(Button::new("later").small().icon(IconName::Clock).label(t!("Send later")).tooltip(key_label(Cmd::SendLater)).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::SendLater)))))
+                .child(Button::new("remind").ghost().small().icon(IconName::Bell).tooltip(t!("Remind me if nobody replies  {}", key_label(Cmd::Remind))).accessibility_label(t!("Remind me if nobody replies")).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::Remind)))))
+                .child(Button::new("attach").ghost().small().icon(IconName::Paperclip).tooltip(t!("Attach files")).on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))))
                 .child(div().flex_1())
-                .child(Button::new("discard").ghost().small().icon(IconName::Trash).tooltip("Discard").on_click(cx.listener(|this, _, _, cx| this.discard(cx)))))
+                .child(Button::new("discard").ghost().small().icon(IconName::Trash).tooltip(t!("Discard")).on_click(cx.listener(|this, _, _, cx| this.discard(cx)))))
     }
 }

@@ -68,7 +68,7 @@ impl Ugot {
         if !self.has_folders(account) { return None }
         let open = self.folders.shown.0.contains(&account);
         let what = if self.has_labels(account) { "labels" } else { "folders" };
-        Some(self.chevron(("folders", account as usize).into(), open, format!("{} {what}", if open { "Hide" } else { "Show" }), cx, move |this| &mut this.folders.shown.0, account))
+        Some(self.chevron(("folders", account as usize).into(), open, format!("{} {what}", if open { t!("Hide") } else { t!("Show") }), cx, move |this| &mut this.folders.shown.0, account))
     }
     fn chevron(&self, id: ElementId, open: bool, label: String, cx: &mut Context<Self>, set: fn(&mut Self) -> &mut BTreeSet<i64>, key: i64) -> Stateful<Div> {
         let c = cx.theme().colors;
@@ -103,15 +103,15 @@ impl Ugot {
                 .when(on, |d| d.bg(c.sidebar_accent).text_color(c.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM)).hover(|s| s.bg(c.sidebar_accent))
                 .child(Icon::new(if labels { IconName::Tag } else { IconName::Folder }).xsmall().text_color(c.muted_foreground))
                 .child(div().flex_1().min_w_0().truncate().child(title))
-                .when(parent, |d| d.child(self.chevron(("inside", id as usize).into(), !closed, format!("{} what is in {}", if closed { "Show" } else { "Hide" }, f.leaf()), cx, |this| &mut this.folders.shown.1, id)))
+                .when(parent, |d| d.child(self.chevron(("inside", id as usize).into(), !closed, t!("{} what is in {}", if closed { t!("Show") } else { t!("Hide") }, f.leaf()), cx, |this| &mut this.folders.shown.1, id)))
                 .when(n > 0, |d| d.child(div().flex_none().text_xs().text_color(c.muted_foreground).child(n.to_string())))
                 .drag_over::<Carried>(move |s, _, _, _| s.bg(c.primary).text_color(c.primary_foreground))
                 .on_drop(cx.listener(move |this, d: &Carried, window, cx| { let ids = this.clicked(d.id); this.file_into(id, &ids, window, cx) }))
                 .on_click(cx.listener(move |this, _, window, cx| this.go(Place::Folder(id), Scope::Account(account), window, cx)))
                 .context_menu(folder_menu(f, labels, &me)));
         }
-        let new = h_flex().id(("new-folder", account as usize)).role(Role::Button).aria_label(format!("New {}", word(labels))).h(px(26.)).pl(px(indent + 12.)).pr_2().gap(px(5.)).rounded_md().cursor_pointer().text_color(c.muted_foreground).hover(|s| s.bg(c.sidebar_accent))
-            .child(Icon::new(IconName::Plus).xsmall()).child(format!("New {}", word(labels)))
+        let new = h_flex().id(("new-folder", account as usize)).role(Role::Button).aria_label(t!("New {}", word(labels))).h(px(26.)).pl(px(indent + 12.)).pr_2().gap(px(5.)).rounded_md().cursor_pointer().text_color(c.muted_foreground).hover(|s| s.bg(c.sidebar_accent))
+            .child(Icon::new(IconName::Plus).xsmall()).child(t!("New {}", word(labels)))
             .on_click(cx.listener(move |this, _, window, cx| this.ask_name(account, Naming::New(String::new()), window, cx)));
         Some(v_flex().gap(px(1.)).pb_1().children(rows).child(new))
     }
@@ -122,9 +122,9 @@ impl Ugot {
     pub(super) fn file_into(&mut self, folder: i64, ids: &[i64], window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.folders.get(folder).cloned() else { return };
         if self.place == Place::Folder(folder) || ids.is_empty() { return }
-        if self.seen_as() == ugot_core::View::Spam { return self.say("Move it to the inbox first", None, false, cx) }
+        if self.seen_as() == ugot_core::View::Spam { return self.say(t!("Move it to the inbox first"), None, false, cx) }
         let from = self.folder().filter(|x| self.query.is_empty() && x.account_id == f.account_id && self.has_labels(f.account_id)).map(|x| x.id);
-        self.file(ids, &std::iter::once(Act::Move(folder)).chain(from.map(Act::Unlabel)).collect::<Vec<_>>(), &format!("Moved to {}", f.leaf()), window, cx)
+        self.file(ids, &std::iter::once(Act::Move(folder)).chain(from.map(Act::Unlabel)).collect::<Vec<_>>(), &t!("Moved to {}", f.leaf()), window, cx)
     }
     /// Several steps that are one to the user, also when they are undone.
     pub(super) fn file(&mut self, ids: &[i64], steps: &[Act], done: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -147,7 +147,7 @@ impl Ugot {
     }
     pub(super) fn label(&mut self, folder: i64, on: bool, ids: &[i64], window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.folders.get(folder).map(|f| f.leaf().to_string()) else { return };
-        if on { self.file(ids, &[Act::Label(folder)], &format!("Labelled {name}"), window, cx) } else { self.file(ids, &[Act::Unlabel(folder)], &format!("Label {name} removed"), window, cx) }
+        if on { self.file(ids, &[Act::Label(folder)], &t!("Labelled {name}"), window, cx) } else { self.file(ids, &[Act::Unlabel(folder)], &t!("Label {name} removed"), window, cx) }
     }
     /// The one account these conversations are in.
     fn account_of(&self, ids: &[i64]) -> Option<i64> {
@@ -171,30 +171,30 @@ impl Ugot {
     /// The same as a list in the palette, or why there is none.
     pub(super) fn folder_step(&self, what: For, ids: &[i64]) -> std::result::Result<Step, &'static str> {
         let account = if what == For::Go { None } else {
-            let a = self.account_of(ids).ok_or("These conversations are in different accounts. Choose from one account at a time")?;
-            if !self.has_folders(a) { return Err("This account is read over POP, which has no folders") }
-            if what == For::Label && !self.has_labels(a) { return Err("This account has folders instead of labels. Press V to move mail into one") }
+            let a = self.account_of(ids).ok_or(t!("These conversations are in different accounts. Choose from one account at a time"))?;
+            if !self.has_folders(a) { return Err(t!("This account is read over POP, which has no folders")) }
+            if what == For::Label && !self.has_labels(a) { return Err(t!("This account has folders instead of labels. Press V to move mail into one")) }
             Some(a)
         };
         let labels = account.is_some_and(|a| self.has_labels(a));
         let (many, on) = (self.accounts.len() > 1, self.common_folders(ids));
         let entries = self.folders.list.iter().filter(|f| account.is_none_or(|a| a == f.account_id)).map(|f| {
             let (id, of, has) = (f.id, ids.to_vec(), what == For::Label && on.contains(&f.id));
-            let hint = if has { "On it, remove".into() } else if account.is_none() && many { self.accounts.iter().find(|a| a.id == f.account_id).map(|a| a.title().to_string()).unwrap_or_default() } else { String::new() };
+            let hint = if has { t!("On it, remove").into() } else if account.is_none() && many { self.accounts.iter().find(|a| a.id == f.account_id).map(|a| a.title().to_string()).unwrap_or_default() } else { String::new() };
             Entry::new("", f.name.clone(), move |this, window, cx| this.chosen(what, id, !has, &of, window, cx)).words(hint.clone()).hint(hint).id(if what == For::Go { format!("folder {id}") } else { String::new() })
         }).collect();
         let (taken, of) = (self.folders.list.iter().filter(|f| Some(f.account_id) == account).map(|f| f.name.to_lowercase()).collect::<Vec<_>>(), ids.to_vec());
         Ok(Step {
-            title: match (what, labels) { (For::Go, _) => "Go to", (For::Label, _) => "Label", _ => "Move to" }.into(),
-            placeholder: match (what, labels) { (For::Go, _) => "A folder or label…", (For::Label, _) => "Add or remove a label, or type a new one…", (_, true) => "Label and archive, or type a new label…", _ => "A folder, or type a new one…" }.into(),
+            title: match (what, labels) { (For::Go, _) => t!("Go to"), (For::Label, _) => t!("Label"), _ => t!("Move to") }.into(),
+            placeholder: match (what, labels) { (For::Go, _) => t!("A folder or label…"), (For::Label, _) => t!("Add or remove a label, or type a new one…"), (_, true) => t!("Label and archive, or type a new label…"), _ => t!("A folder, or type a new one…") }.into(),
             entries,
             typed: account.map(|a| -> Rc<dyn Fn(&str) -> Vec<Entry>> { Rc::new(move |typed| {
                 let (name, of) = (typed.trim().to_string(), of.clone());
                 if name.is_empty() || taken.contains(&name.to_lowercase()) { return vec![] }
-                vec![Entry::new("", format!("Create “{name}”"), move |this, window, cx| match this.store.create_folder(a, &name) {
+                vec![Entry::new("", t!("Create “{name}”"), move |this, window, cx| match this.store.create_folder(a, &name) {
                     Ok(id) => { let _ = this.folders.load(&this.store); this.chosen(what, id, true, &of, window, cx) }
                     Err(e) => this.say(e.to_string(), None, true, cx),
-                }).hint(format!("New {}", word(labels)))]
+                }).hint(t!("New {}", word(labels)))]
             }) }),
             ..Default::default()
         })
@@ -214,18 +214,18 @@ impl Ugot {
         let here = if let Scope::Account(id) = self.scope { Some(id) } else { self.rows.get(self.at).map(|t| t.account_id) };
         match here.filter(|a| self.has_folders(*a)).or_else(|| self.accounts.iter().map(|a| a.id).find(|a| self.has_folders(*a))) {
             Some(a) => self.ask_name(a, Naming::New(String::new()), window, cx),
-            None => self.say("None of your accounts has folders", None, true, cx),
+            None => self.say(t!("None of your accounts has folders"), None, true, cx),
         }
     }
     fn ask_name(&mut self, account: i64, what: Naming, window: &mut Window, cx: &mut Context<Self>) {
         let labels = self.has_labels(account);
         let whose = self.accounts.iter().find(|a| a.id == account).map(|a| a.title().to_string()).unwrap_or_default();
         let (title, now, ok): (String, String, &str) = match &what {
-            Naming::New(inside) if inside.is_empty() => (format!("New {} in {whose}", word(labels)), String::new(), "Create"),
-            Naming::New(inside) => (format!("New {} in {inside}", word(labels)), String::new(), "Create"),
-            Naming::Rename(f) => (format!("Rename {}", f.leaf()), f.leaf().to_string(), "Rename"),
+            Naming::New(inside) if inside.is_empty() => (t!("New {} in {whose}", word(labels)), String::new(), t!("Create")),
+            Naming::New(inside) => (t!("New {} in {inside}", word(labels)), String::new(), t!("Create")),
+            Naming::Rename(f) => (t!("Rename {}", f.leaf()), f.leaf().to_string(), t!("Rename")),
         };
-        let input = cx.new(|cx| { let mut s = InputState::new(window, cx).placeholder("Name"); s.set_value(now, window, cx); s });
+        let input = cx.new(|cx| { let mut s = InputState::new(window, cx).placeholder(t!("Name")); s.set_value(now, window, cx); s });
         let me = cx.weak_entity();
         let run = std::rc::Rc::new(move |name: String, window: &mut Window, cx: &mut App| {
             window.close_dialog(cx);
@@ -246,9 +246,9 @@ impl Ugot {
             let _keep = &sub;
             if first.replace(false) { input.update(cx, |s, cx| s.focus(window, cx)) }
             let (run, field) = (run.clone(), input.clone());
-            dialog.w(px(400.)).title(title.clone()).child(v_flex().gap_3().child(Input::new(&input).aria_label("Name"))
+            dialog.w(px(400.)).title(title.clone()).child(v_flex().gap_3().child(Input::new(&input).aria_label(t!("Name")))
                 .child(h_flex().justify_end().gap_2()
-                    .child(Button::new("cancel-name").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("cancel-name").label(t!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("ok-name").primary().label(ok).on_click(move |_, window, cx| { let name = field.read(cx).value().to_string(); run(name, window, cx) }))))
         });
     }
@@ -256,8 +256,8 @@ impl Ugot {
         let (me, labels) = (cx.weak_entity(), self.has_labels(f.account_id));
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (me, id) = (me.clone(), f.id);
-            dialog.title(format!("Delete {}?", f.leaf())).description(if labels { "Its mail stays, only the label goes." } else { "Only an empty folder can be deleted. No mail is lost." })
-                .button_props(DialogButtonProps::default().ok_text("Delete").ok_variant(ButtonVariant::Danger).show_cancel(true))
+            dialog.title(t!("Delete {}?", f.leaf())).description(if labels { t!("Its mail stays, only the label goes.") } else { t!("Only an empty folder can be deleted. No mail is lost.") })
+                .button_props(DialogButtonProps::default().ok_text(t!("Delete")).ok_variant(ButtonVariant::Danger).show_cancel(true))
                 .on_ok(move |_, window, cx| { let _ = me.update(cx, |this, cx| {
                     if let Err(e) = this.store.delete_folder(id) { this.say(e.to_string(), None, true, cx) }
                     this.reload(cx);
@@ -283,17 +283,17 @@ fn folder_menu(f: &UserFolder, labels: bool, me: &Me) -> impl Fn(PopupMenu, &mut
     move |menu, _, _| {
         let (id, account) = (f.id, f.account_id);
         let named = |label: &'static str, f: UserFolder, run: fn(&mut Ugot, UserFolder, &mut Window, &mut Context<Ugot>)| item(&me, label, None, move |this, window, cx| run(this, f.clone(), window, cx));
-        menu.item(item(&me, "Open", None, move |this, window, cx| this.go(Place::Folder(id), Scope::Account(account), window, cx)))
-            .item(item(&me, "Mark all as read", None, move |this, window, cx| {
+        menu.item(item(&me, t!("Open"), None, move |this, window, cx| this.go(Place::Folder(id), Scope::Account(account), window, cx)))
+            .item(item(&me, t!("Mark all as read"), None, move |this, window, cx| {
                 let q = ThreadQuery { folder: Some(id), limit: 100_000, ..ThreadQuery::new(ugot_core::View::Archive) };
                 match this.store.threads(&q) {
-                    Ok(p) => { let ids: Vec<i64> = p.threads.iter().filter(|t| t.unread).map(|t| t.id).collect(); if ids.is_empty() { this.say("Everything here is read already", None, false, cx) } else { this.act_on(&ids, Act::MarkRead, "Marked as read", window, cx) } }
+                    Ok(p) => { let ids: Vec<i64> = p.threads.iter().filter(|t| t.unread).map(|t| t.id).collect(); if ids.is_empty() { this.say(t!("Everything here is read already"), None, false, cx) } else { this.act_on(&ids, Act::MarkRead, t!("Marked as read"), window, cx) } }
                     Err(e) => this.say(e.to_string(), None, true, cx),
                 }
             })).separator()
-            .item(named(if labels { "New label inside…" } else { "New folder inside…" }, f.clone(), |this, f, window, cx| this.ask_name(f.account_id, Naming::New(f.name), window, cx)))
-            .item(named("Rename…", f.clone(), |this, f, window, cx| this.ask_name(f.account_id, Naming::Rename(f), window, cx)))
-            .item(named("Delete…", f.clone(), |this, f, window, cx| this.ask_delete(f, window, cx)).danger())
+            .item(named(if labels { t!("New label inside…") } else { t!("New folder inside…") }, f.clone(), |this, f, window, cx| this.ask_name(f.account_id, Naming::New(f.name), window, cx)))
+            .item(named(t!("Rename…"), f.clone(), |this, f, window, cx| this.ask_name(f.account_id, Naming::Rename(f), window, cx)))
+            .item(named(t!("Delete…"), f.clone(), |this, f, window, cx| this.ask_delete(f, window, cx)).danger())
     }
 }
 
@@ -310,14 +310,14 @@ impl Filing {
         Some(Self { ids: ids.to_vec(), labels: this.has_labels(account), all: this.folders.of(account).take(MOST).map(|f| (f.id, f.name.clone(), on.contains(&f.id))).collect(), here: this.folder().map(|f| f.id) })
     }
     pub(super) fn submenus(self, menu: PopupMenu, me: &Me, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-        let picker = |what: For, key: Cmd| { let (me, ids) = (me.clone(), self.ids.clone()); move |menu: PopupMenu| { let ids = ids.clone(); menu.separator().item(item(&me, "Other or new…", Some(key), move |this, window, cx| this.choose_for(what, ids.clone(), window, cx))) } };
+        let picker = |what: For, key: Cmd| { let (me, ids) = (me.clone(), self.ids.clone()); move |menu: PopupMenu| { let ids = ids.clone(); menu.separator().item(item(&me, t!("Other or new…"), Some(key), move |this, window, cx| this.choose_for(what, ids.clone(), window, cx))) } };
         let (to_move, to_label) = (picker(For::Move, Cmd::MoveTo), picker(For::Label, Cmd::Label));
         let Self { ids, labels, all, here } = self;
-        let menu = menu.submenu("Move to", window, cx, { let (me, ids, all) = (me.clone(), ids.clone(), all.clone()); move |menu, _, _| {
+        let menu = menu.submenu(t!("Move to"), window, cx, { let (me, ids, all) = (me.clone(), ids.clone(), all.clone()); move |menu, _, _| {
             to_move(all.iter().filter(|f| Some(f.0) != here).fold(menu, |menu, (id, name, _)| { let (id, ids) = (*id, ids.clone()); menu.item(item(&me, name.clone(), None, move |this, window, cx| this.file_into(id, &ids, window, cx))) }))
         }});
         if !labels { return menu }
-        menu.submenu("Label", window, cx, { let me = me.clone(); move |menu, _, _| {
+        menu.submenu(t!("Label"), window, cx, { let me = me.clone(); move |menu, _, _| {
             to_label(all.iter().fold(menu, |menu, (id, name, on)| { let (id, on, ids) = (*id, *on, ids.clone()); menu.item(item(&me, name.clone(), None, move |this, window, cx| this.label(id, !on, &ids, window, cx)).checked(on)) }))
         }})
     }

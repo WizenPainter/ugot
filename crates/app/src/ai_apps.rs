@@ -97,7 +97,7 @@ fn run(app: AiApp, script: &str, exe: &Path, env: &[(&str, &Path)]) -> Result<()
     };
     let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() { return Ok(()) }
-    if status.code() == Some(127) { return Err(format!("{} was not found on {}. For another app, use “Copy setup”.", app.name(), crate::words::HERE)) }
+    if status.code() == Some(127) { return Err(t!("{} was not found on {}. For another app, use “Copy setup”.", app.name(), crate::words::here())) }
     let said = said.rsplit_once(MARK).map_or(&*said, |p| p.1).trim();
     // The first lines name the problem; what follows is usually a stack trace.
     let said: String = said.lines().filter(|l| !l.trim_start().starts_with("at ")).take(3).collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(300).collect();
@@ -121,7 +121,7 @@ fn merged(old: &str, exe: &Path) -> Result<Option<String>, String> {
 }
 
 fn desktop(exe: &Path, dir: &Path) -> Result<(), String> {
-    if !dir.is_dir() { return Err(format!("The Claude app was not found on {}.", crate::words::HERE)) }
+    if !dir.is_dir() { return Err(t!("The Claude app was not found on {}.", crate::words::here())) }
     let file = dir.join("claude_desktop_config.json");
     // Written where a link leads, not over the link.
     let file: PathBuf = file.canonicalize().unwrap_or(file);

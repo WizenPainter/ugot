@@ -240,9 +240,9 @@ impl Store {
     pub fn enqueue(&self, d: &Draft, send_at: i64) -> Result<i64> { self.queue(d, send_at, None) }
     pub(crate) fn queue(&self, d: &Draft, send_at: i64, planned: Option<i64>) -> Result<i64> {
         let all: Vec<&String> = d.to.iter().chain(&d.cc).chain(&d.bcc).collect();
-        if all.is_empty() { return Err(Error::Invalid("Add at least one recipient".into())); }
-        if let Some(bad) = all.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(format!("\"{bad}\" is not an email address"))); }
-        let email = self.account(d.account_id)?.ok_or_else(|| Error::Invalid("Choose an account to send from".into()))?.email;
+        if all.is_empty() { return Err(Error::Invalid(t!("Add at least one recipient").into())); }
+        if let Some(bad) = all.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(t!("\"{bad}\" is not an email address"))); }
+        let email = self.account(d.account_id)?.ok_or_else(|| Error::Invalid(t!("Choose an account to send from").into()))?.email;
         let mut rnd = [0u8; 16];
         getrandom::fill(&mut rnd).map_err(|e| Error::Invalid(e.to_string()))?;
         let message_id = format!("<{}@{}>", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>(), email.rsplit('@').next().unwrap_or("ugot"));
@@ -299,9 +299,9 @@ fn outbox_rows(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Ve
 /// The folder to file into, and whether it is a label. All conversations have to be of its account.
 fn target(c: &Connection, folder: i64, threads: &[i64]) -> Result<(i64, bool)> {
     let (account, name, labels): (i64, String, bool) = c.query_row("SELECT f.account_id, f.name, a.labels FROM folders f JOIN accounts a ON a.id = f.account_id WHERE f.id = ? AND f.role = 'folder' AND f.change != 'delete'", [folder], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?.ok_or_else(|| Error::Invalid("That folder is gone".into()))?;
+        .optional()?.ok_or_else(|| Error::Invalid(t!("That folder is gone").into()))?;
     for t in threads {
-        if c.query_row("SELECT account_id FROM threads WHERE id = ?", [t], |r| r.get::<_, i64>(0)).optional()?.is_some_and(|a| a != account) { return Err(Error::Invalid(format!("{name} is in another account. Mail can only move within its own account"))); }
+        if c.query_row("SELECT account_id FROM threads WHERE id = ?", [t], |r| r.get::<_, i64>(0)).optional()?.is_some_and(|a| a != account) { return Err(Error::Invalid(t!("{name} is in another account. Mail can only move within its own account"))); }
     }
     Ok((folder, labels))
 }

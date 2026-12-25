@@ -100,7 +100,7 @@ impl Ugot {
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn title(&mut self, window: &mut Window) {
         let n = self.daily.badge.unwrap_or(0);
-        if self.daily.titled != Some(n) { self.daily.titled = Some(n); window.set_window_title(&if n == 0 { "Ugot".into() } else { format!("Ugot ({n})") }) }
+        if self.daily.titled != Some(n) { self.daily.titled = Some(n); window.set_window_title(&if n == 0 { "Ugot".into() } else { t!("Ugot ({n})") }) }
     }
     /// Called before something leaves the list, for [`Ugot::move_on`].
     pub(crate) fn order(&self) -> (Vec<i64>, usize) { (self.rows.iter().map(|t| t.id).collect(), self.at) }
@@ -139,14 +139,14 @@ impl Ugot {
         match (seen, cmd) {
             _ if !list => return false,
             (View::Trash, Cmd::Trash) => self.erase(View::Trash, Some(ids), window, cx),
-            (View::Trash, Cmd::MoveToInbox) => self.act(Act::Restore, "Restored", window, cx),
+            (View::Trash, Cmd::MoveToInbox) => self.act(Act::Restore, t!("Restored"), window, cx),
             (View::Spam, Cmd::Trash) => self.trash_spam(&ids, window, cx),
-            (View::Spam, Cmd::MoveToInbox) => self.act(Act::NotSpam, "Not spam, moved to inbox", window, cx),
-            (View::Trash, Cmd::Archive | Cmd::Snooze) | (View::Spam, Cmd::Archive | Cmd::Snooze | Cmd::MoveTo | Cmd::Label | Cmd::Mute) => self.say("Move it to the inbox first", None, false, cx),
-            (View::Spam, Cmd::Reply | Cmd::ReplyAll | Cmd::Forward) => self.say("An answer tells the sender that you are there. If you trust this message, choose Not spam first", None, false, cx),
-            (View::Spam, Cmd::ShowImages) => self.say("Images stay hidden in Spam", None, false, cx),
-            (View::Spam, Cmd::Unsubscribe) => self.say("Links are off in Spam", None, false, cx),
-            (View::Trash, Cmd::Unsubscribe) => self.say("Move it to the inbox first", None, false, cx),
+            (View::Spam, Cmd::MoveToInbox) => self.act(Act::NotSpam, t!("Not spam, moved to inbox"), window, cx),
+            (View::Trash, Cmd::Archive | Cmd::Snooze) | (View::Spam, Cmd::Archive | Cmd::Snooze | Cmd::MoveTo | Cmd::Label | Cmd::Mute) => self.say(t!("Move it to the inbox first"), None, false, cx),
+            (View::Spam, Cmd::Reply | Cmd::ReplyAll | Cmd::Forward) => self.say(t!("An answer tells the sender that you are there. If you trust this message, choose Not spam first"), None, false, cx),
+            (View::Spam, Cmd::ShowImages) => self.say(t!("Images stay hidden in Spam"), None, false, cx),
+            (View::Spam, Cmd::Unsubscribe) => self.say(t!("Links are off in Spam"), None, false, cx),
+            (View::Trash, Cmd::Unsubscribe) => self.say(t!("Move it to the inbox first"), None, false, cx),
             _ => return false,
         }
         true
@@ -154,14 +154,14 @@ impl Ugot {
     /// The rest of the commands.
     pub(crate) fn run_daily(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
         match cmd {
-            Cmd::Spam => if self.seen_as() == View::Spam { self.act(Act::NotSpam, "Not spam, moved to inbox", window, cx) } else { self.act(Act::Spam, "Reported as spam", window, cx) },
+            Cmd::Spam => if self.seen_as() == View::Spam { self.act(Act::NotSpam, t!("Not spam, moved to inbox"), window, cx) } else { self.act(Act::Spam, t!("Reported as spam"), window, cx) },
             Cmd::Mute => { let ids = self.targets(); self.mute(&ids, window, cx) }
             Cmd::Block => if let Some(t) = self.rows.get(self.at) { let s = block(self, t.from_email.clone()); super::palette::show(self, s, window, cx) },
             Cmd::DeleteMessage => if let Some(s) = self.messages_step() { super::palette::show(self, s, window, cx) },
             Cmd::ReadAll => if let Place::Mail(v) = self.place { self.read_all(v, &self.scope.clone(), window, cx) } else if let Some(q) = self.thread_query(0) {
                 match self.store.thread_ids(&ThreadQuery { unread: Some(vec![]), ..q }) {
-                    Ok(ids) if ids.is_empty() => self.say("Everything here is read already", None, false, cx),
-                    Ok(ids) => self.act_on(&ids, Act::MarkRead, "Marked as read", window, cx),
+                    Ok(ids) if ids.is_empty() => self.say(t!("Everything here is read already"), None, false, cx),
+                    Ok(ids) => self.act_on(&ids, Act::MarkRead, t!("Marked as read"), window, cx),
                     Err(e) => self.say(e.to_string(), None, true, cx),
                 }
             },
@@ -190,15 +190,15 @@ impl Ugot {
     pub(crate) fn on_message(&mut self, cmd: Cmd, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.open.as_ref().and_then(|t| t.messages.iter().find(|m| m.id == id).cloned()) else { return };
         match cmd {
-            Cmd::DeleteMessage if self.seen_as() == View::Trash => self.erase_messages(vec![id], "Delete this message forever?".into(), window, cx),
+            Cmd::DeleteMessage if self.seen_as() == View::Trash => self.erase_messages(vec![id], t!("Delete this message forever?").into(), window, cx),
             Cmd::DeleteMessage => {
                 let was = self.order();
                 match self.store.trash_messages(&[id]) {
-                    Ok(u) => { self.say("Message deleted", Some(Undoable::Mail(u, vec![m.thread_id])), false, cx); self.reload(cx); self.move_on(was); self.show(false, window, cx) }
+                    Ok(u) => { self.say(t!("Message deleted"), Some(Undoable::Mail(u, vec![m.thread_id])), false, cx); self.reload(cx); self.move_on(was); self.show(false, window, cx) }
                     Err(e) => self.say(e.to_string(), None, true, cx),
                 }
             }
-            Cmd::CopyText => if m.text.trim().is_empty() { self.say("This message has no text", None, true, cx) } else { cx.write_to_clipboard(ClipboardItem::new_string(m.text.trim().to_string())); self.say("Text copied", None, false, cx) }
+            Cmd::CopyText => if m.text.trim().is_empty() { self.say(t!("This message has no text"), None, true, cx) } else { cx.write_to_clipboard(ClipboardItem::new_string(m.text.trim().to_string())); self.say(t!("Text copied"), None, false, cx) }
             Cmd::Source => self.show_source(m, window, cx),
             Cmd::SaveMail => self.save_source(m, window, cx),
             _ => self.run(cmd, window, cx),
@@ -208,21 +208,21 @@ impl Ugot {
         let t = self.open.as_ref()?;
         let now = now_ms();
         let entries = t.messages.iter().rev().map(|m| { let id = m.id; Entry::new("", format!("{} · {}", m.from.display(), format::shorten(&m.snippet, 70)), move |this, window, cx| this.on_message(Cmd::DeleteMessage, id, window, cx)).hint(format::short_date(m.date, now)).id(format!("message {id}")) }).collect();
-        Some(Step { title: "Delete".into(), placeholder: "Which message…".into(), entries, ..Default::default() })
+        Some(Step { title: t!("Delete").into(), placeholder: t!("Which message…").into(), entries, ..Default::default() })
     }
 
     pub(super) fn mute(&mut self, ids: &[i64], window: &mut Window, cx: &mut Context<Self>) {
         let all = ids.iter().all(|id| self.rows.iter().any(|t| t.id == *id && t.muted));
-        if all { return self.act_on(ids, Act::Unmute, "No longer muted", window, cx) }
+        if all { return self.act_on(ids, Act::Unmute, t!("No longer muted"), window, cx) }
         // What is muted is done with, so it leaves the inbox too.
         let steps: &[Act] = if self.place == Place::Mail(View::Inbox) && self.query.is_empty() { &[Act::Mute, Act::Archive] } else { &[Act::Mute] };
-        self.file(ids, steps, "Muted. New replies skip the inbox", window, cx)
+        self.file(ids, steps, t!("Muted. New replies skip the inbox"), window, cx)
     }
     pub(super) fn trash_spam(&mut self, ids: &[i64], window: &mut Window, cx: &mut Context<Self>) {
         let was = self.order();
         // Only what is spam: the rest of the conversation may be real mail.
         match self.store.discarded(View::Spam, None, Some(ids)).and_then(|(m, _)| self.store.trash_messages(&m)) {
-            Ok(u) => { self.marked.clear(); self.say(if ids.len() == 1 { "Deleted".to_string() } else { format!("Deleted · {} conversations", ids.len()) }, Some(Undoable::Mail(u, ids.to_vec())), false, cx) }
+            Ok(u) => { self.marked.clear(); self.say(if ids.len() == 1 { t!("Deleted").to_string() } else { t!("Deleted · {} conversations", ids.len()) }, Some(Undoable::Mail(u, ids.to_vec())), false, cx) }
             Err(e) => self.say(e.to_string(), None, true, cx),
         }
         self.reload(cx);
@@ -232,23 +232,23 @@ impl Ugot {
 
     /// Asks, then deletes for good: all of Trash or Spam that is shown here, or only these conversations.
     pub(super) fn erase(&mut self, view: View, threads: Option<Vec<i64>>, window: &mut Window, cx: &mut Context<Self>) {
-        let name = if view == View::Spam { "Spam" } else { "Trash" };
+        let name = if view == View::Spam { t!("Spam") } else { t!("Trash") };
         let accounts = self.ids(&self.scope);
         let (ids, _) = match self.store.discarded(view, accounts.as_deref().filter(|_| threads.is_none()), threads.as_deref()) { Ok(x) => x, Err(e) => return self.say(e.to_string(), None, true, cx) };
-        if ids.is_empty() { return self.say(format!("{name} is empty"), None, false, cx) }
-        let title = match (&threads, ids.len()) { (Some(_), 1) => "Delete this message forever?".into(), (Some(_), n) => format!("Delete {n} messages forever?"), (None, 1) => format!("Delete the message in {name} forever?"), (None, n) => format!("Delete the {n} messages in {name} forever?") };
+        if ids.is_empty() { return self.say(t!("{name} is empty"), None, false, cx) }
+        let title = match (&threads, ids.len()) { (Some(_), 1) => t!("Delete this message forever?").into(), (Some(_), n) => t!("Delete {n} messages forever?"), (None, 1) => t!("Delete the message in {name} forever?"), (None, n) => t!("Delete the {n} messages in {name} forever?") };
         self.erase_messages(ids, title, window, cx)
     }
     /// Exactly what was counted, even if more arrives while the question is open.
     fn erase_messages(&mut self, ids: Vec<i64>, title: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm(title, "They are deleted on the mail server too. This cannot be undone.".replace("They are", if ids.len() == 1 { "It is" } else { "They are" }), "Delete forever", move |this, window, cx| {
+        self.confirm(title, t!("They are deleted on the mail server too. This cannot be undone.").replace("They are", if ids.len() == 1 { t!("It is") } else { t!("They are") }), t!("Delete forever"), move |this, window, cx| {
             let was = this.order();
             match this.store.purge(&ids) {
                 Ok(n) => {
                     // Older steps may be about mail that is gone now.
                     this.undo.retain(|u| !matches!(u.1, Undoable::Mail(..)));
                     this.marked.clear();
-                    this.say(format!("{n} {} deleted forever", if n == 1 { "message" } else { "messages" }), None, false, cx)
+                    this.say(t!("{n} {} deleted forever", if n == 1 { "message" } else { "messages" }), None, false, cx)
                 }
                 Err(e) => this.say(e.to_string(), None, true, cx),
             }
@@ -268,20 +268,20 @@ impl Ugot {
 
     /// Over Trash and Spam, how to be rid of it all.
     pub(super) fn empty_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let (view, text, cmd) = match self.place { Place::Mail(View::Trash) => (View::Trash, "Deleted mail is kept for a while", Cmd::EmptyTrash), Place::Mail(View::Spam) => (View::Spam, "Spam of the last 30 days", Cmd::EmptySpam), _ => return None };
+        let (view, text, cmd) = match self.place { Place::Mail(View::Trash) => (View::Trash, t!("Deleted mail is kept for a while"), Cmd::EmptyTrash), Place::Mail(View::Spam) => (View::Spam, t!("Spam of the last 30 days"), Cmd::EmptySpam), _ => return None };
         if self.rows.is_empty() || !self.query.is_empty() || !self.marked.is_empty() { return None }
         let c = cx.theme().colors;
         Some(h_flex().h(px(36.)).flex_none().px_3().gap_2().border_b_1().border_color(c.border).text_xs().text_color(c.muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(Button::new("empty").ghost().xsmall().label(if view == View::Spam { "Empty Spam" } else { "Empty Trash" }).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)))))
+            .child(Button::new("empty").ghost().xsmall().label(if view == View::Spam { t!("Empty Spam") } else { t!("Empty Trash") }).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)))))
     }
     pub(super) fn spam_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.in_spam() { return None }
         let c = cx.theme().colors;
         Some(h_flex().mx_6().mb_2().px_3().py_1().gap_2().rounded_md().bg(c.danger.opacity(0.12))
             .child(Icon::new(IconName::ShieldAlert).small().text_color(c.danger))
-            .child(div().flex_1().min_w_0().child("This is in Spam. Images, links and files are off."))
-            .child(Button::new("not-spam").ghost().small().label("Not spam").tooltip(key_label(Cmd::Spam)).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Spam, window, cx)))))
+            .child(div().flex_1().min_w_0().child(t!("This is in Spam. Images, links and files are off.")))
+            .child(Button::new("not-spam").ghost().small().label(t!("Not spam")).tooltip(key_label(Cmd::Spam)).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Spam, window, cx)))))
     }
 
     // ------------------------------------------------------ finding on the page
@@ -291,7 +291,7 @@ impl Ugot {
     fn start_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.readable() { return self.run(Cmd::Search, window, cx) }
         if self.daily.find.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this conversation"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Find in this conversation")));
             let sub = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, _, cx| match e {
                 InputEvent::Change => { let words = input.read(cx).value(); if let Some(p) = &this.page { p.find(&words, 0) } }
                 InputEvent::PressEnter { shift, .. } => { let (words, step) = (input.read(cx).value(), if *shift { -1 } else { 1 }); if let Some(p) = &this.page { p.find(&words, step) } }
@@ -319,10 +319,10 @@ impl Ugot {
         let empty = f.input.read(cx).value().trim().is_empty();
         let go = |id: &'static str, icon: IconName, tip: &'static str, cmd: Cmd, cx: &mut Context<Self>| Button::new(id).ghost().small().icon(icon).tooltip(crate::keys::tip(tip, &crate::keys::id(cmd))).accessibility_label(tip).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
         Some(h_flex().key_context("Find").on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx))).h(px(44.)).flex_none().px_4().gap_1().border_b_1().border_color(c.border).bg(c.muted.opacity(0.5))
-            .child(div().flex_1().min_w_0().child(Input::new(&f.input).small().aria_label("Find in this conversation")))
-            .child(div().flex_none().px_2().text_xs().text_color(if f.of == 0 && !empty { c.danger } else { c.muted_foreground }).child(if empty { String::new() } else if f.of == 0 { "Not found".into() } else { format!("{} of {}", f.at, f.of) }))
-            .child(go("find-previous", IconName::ChevronUp, "Find previous", Cmd::FindPrevious, cx)).child(go("find-next", IconName::ChevronDown, "Find next", Cmd::FindNext, cx))
-            .child(Button::new("find-close").ghost().small().icon(IconName::X).tooltip(crate::keys::tip("Close", "find::CloseFind")).accessibility_label("Close find").on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))))
+            .child(div().flex_1().min_w_0().child(Input::new(&f.input).small().aria_label(t!("Find in this conversation"))))
+            .child(div().flex_none().px_2().text_xs().text_color(if f.of == 0 && !empty { c.danger } else { c.muted_foreground }).child(if empty { String::new() } else if f.of == 0 { t!("Not found").into() } else { format!("{} of {}", f.at, f.of) }))
+            .child(go("find-previous", IconName::ChevronUp, t!("Find previous"), Cmd::FindPrevious, cx)).child(go("find-next", IconName::ChevronDown, t!("Find next"), Cmd::FindNext, cx))
+            .child(Button::new("find-close").ghost().small().icon(IconName::X).tooltip(crate::keys::tip(t!("Close"), "find::CloseFind")).accessibility_label(t!("Close find")).on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))))
     }
 
     // ---------------------------------------------------- paper and originals
@@ -330,12 +330,12 @@ impl Ugot {
     #[cfg(target_os = "macos")]
     fn on_paper(&mut self, page: &str, to: Option<std::path::PathBuf>, _: &mut Context<Self>) { self.daily.paper = system::Paper::new(page, to) }
     #[cfg(not(target_os = "macos"))]
-    fn on_paper(&mut self, page: &str, to: Option<std::path::PathBuf>, cx: &mut Context<Self>) { match &self.page { Some(p) => p.paper(page, to), None => self.say("This needs the program that shows formatted mail, which is missing", None, true, cx) } }
+    fn on_paper(&mut self, page: &str, to: Option<std::path::PathBuf>, cx: &mut Context<Self>) { match &self.page { Some(p) => p.paper(page, to), None => self.say(t!("This needs the program that shows formatted mail, which is missing"), None, true, cx) } }
     fn print(&mut self, pdf: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = &self.open else { return };
         let page = crate::print::page(&t.summary.subject, &t.messages, self.images_shown(t.summary.id));
         if !pdf { return self.on_paper(&page, None, cx) }
-        let name = format!("{}.pdf", if t.summary.subject.trim().is_empty() { "Message" } else { &t.summary.subject });
+        let name = format!("{}.pdf", if t.summary.subject.trim().is_empty() { t!("Message") } else { &t.summary.subject });
         let chosen = self.ask_path(&name, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = chosen.await else { return };
@@ -344,20 +344,20 @@ impl Ugot {
             let _ = this.update(cx, |this, cx| this.on_paper(&page, Some(path.clone()), cx));
             for _ in 0..80 {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) { let _ = this.update(cx, |this, cx| this.saved("Saved the PDF".into(), path, cx)); return }
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) { let _ = this.update(cx, |this, cx| this.saved(t!("Saved the PDF").into(), path, cx)); return }
             }
-            let _ = this.update(cx, |this, cx| this.say("The PDF could not be written", None, true, cx));
+            let _ = this.update(cx, |this, cx| this.say(t!("The PDF could not be written"), None, true, cx));
         }).detach();
     }
 
     fn source(&mut self, m: &Message, cx: &mut Context<Self>) -> Option<impl Future<Output = ugot_mail::Result<Vec<u8>>> + 'static> {
-        let Some(engine) = self.services.engine.clone() else { self.say("The demo mailbox has no originals", None, true, cx); return None };
+        let Some(engine) = self.services.engine.clone() else { self.say(t!("The demo mailbox has no originals"), None, true, cx); return None };
         let id = m.id;
         Some(async move { engine.source(id).await })
     }
     fn show_source(&mut self, m: Message, window: &mut Window, cx: &mut Context<Self>) {
         let Some(work) = self.source(&m, cx) else { return };
-        self.say("Fetching the original", None, false, cx);
+        self.say(t!("Fetching the original"), None, false, cx);
         cx.spawn_in(window, async move |this, cx| {
             let r = work.await;
             let _ = this.update_in(cx, |this, window, cx| match r {
@@ -375,21 +375,21 @@ impl Ugot {
         window.open_dialog(cx, move |dialog, window, cx| {
             let c = cx.theme().colors;
             let (lines, me, m, text) = (lines.clone(), me.clone(), m.clone(), whole.clone());
-            dialog.w(px(820.)).title("Original message").child(v_flex().gap_3()
+            dialog.w(px(820.)).title(t!("Original message")).child(v_flex().gap_3()
                 .child(div().h((window.viewport_size().height - px(240.)).max(px(160.))).rounded_md().bg(c.muted).p_2().font_family(crate::words::MONO).text_size(px(11.5)).line_height(px(17.))
                     .child(uniform_list("source", lines.len(), move |range, _, _| range.map(|i| div().h(px(17.)).whitespace_nowrap().child(lines[i].clone())).collect::<Vec<_>>()).track_scroll(&scroll).size_full()))
                 .child(h_flex().justify_end().gap_2()
-                    .child(Button::new("copy-source").label("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))))
-                    .child(Button::new("save-source").label("Save as .eml…").on_click(move |_, window, cx| { let m = m.clone(); let _ = me.update(cx, |this, cx| this.save_source(m, window, cx)); }))))
+                    .child(Button::new("copy-source").label(t!("Copy")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))))
+                    .child(Button::new("save-source").label(t!("Save as .eml…")).on_click(move |_, window, cx| { let m = m.clone(); let _ = me.update(cx, |this, cx| this.save_source(m, window, cx)); }))))
         });
     }
     fn save_source(&mut self, m: Message, window: &mut Window, cx: &mut Context<Self>) {
         let Some(work) = self.source(&m, cx) else { return };
-        let chosen = self.ask_path(&format!("{}.eml", if m.subject.trim().is_empty() { "Message" } else { &m.subject }), cx);
+        let chosen = self.ask_path(&format!("{}.eml", if m.subject.trim().is_empty() { t!("Message") } else { &m.subject }), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = chosen.await else { return };
             let r = match work.await { Ok(raw) => { let p = path.clone(); cx.background_executor().spawn(async move { crate::files::write(&p, &raw, true) }).await } Err(e) => Err(e.to_string()) };
-            let _ = this.update(cx, |this, cx| match r { Ok(()) => this.saved("Saved the original".into(), path, cx), Err(e) => this.say(e, None, true, cx) });
+            let _ = this.update(cx, |this, cx| match r { Ok(()) => this.saved(t!("Saved the original").into(), path, cx), Err(e) => this.say(e, None, true, cx) });
         }).detach();
     }
     pub(super) fn saved(&mut self, text: String, path: PathBuf, cx: &mut Context<Self>) {
@@ -421,10 +421,10 @@ impl Ugot {
                 if self.alert_clicked(&tag, window, cx) { cx.activate(true); return window.activate_window() }
                 let Some(id) = tag.strip_prefix("thread:").and_then(|t| t.parse::<i64>().ok()) else { return };
                 match action.as_deref() {
-                    Some("archive") => self.act_on(&[id], Act::Archive, "Archived", window, cx),
+                    Some("archive") => self.act_on(&[id], Act::Archive, t!("Archived"), window, cx),
                     Some("follow-up") => { cx.activate(true); window.activate_window(); (self.settings, self.asking, self.status.open) = (None, false, false); self.show_mail(id, window, cx); self.follow_up(window, cx) }
                     Some("done") => self.reminder_done(id, window, cx),
-                    Some("read") => self.act_on(&[id], Act::MarkRead, "Marked as read", window, cx),
+                    Some("read") => self.act_on(&[id], Act::MarkRead, t!("Marked as read"), window, cx),
                     _ => { cx.activate(true); window.activate_window(); (self.settings, self.asking, self.status.open) = (None, false, false); self.show_mail(id, window, cx) }
                 }
             }
@@ -442,7 +442,7 @@ fn source_lines(whole: &str, cut: bool) -> Vec<SharedString> {
         let l: Vec<char> = l.chars().map(|c| if c == '\t' { ' ' } else if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { '\u{fffd}' } else { c }).collect();
         if l.is_empty() { vec![SharedString::from(" ")] } else { l.chunks(110).map(|c| c.iter().collect::<String>().into()).collect() }
     }).collect();
-    if cut { v.push("… The rest is not shown. Save it as .eml to have all of it.".into()) }
+    if cut { v.push(t!("… The rest is not shown. Save it as .eml to have all of it.").into()) }
     v
 }
 
@@ -453,15 +453,15 @@ pub(super) fn block(this: &Ugot, email: String) -> Step {
         Entry::new("", label, move |this, _, cx| {
             let r = match to { Some(r) => this.store.block(&email, r), None => this.store.unblock(&email) };
             match r {
-                Ok(()) => this.say(match to { Some(ugot_core::Role::Spam) => format!("{email} is blocked. New mail goes to Spam"), Some(_) => format!("{email} is blocked. New mail goes to Trash"), None => format!("{email} is no longer blocked") }, None, false, cx),
+                Ok(()) => this.say(match to { Some(ugot_core::Role::Spam) => t!("{email} is blocked. New mail goes to Spam"), Some(_) => t!("{email} is blocked. New mail goes to Trash"), None => t!("{email} is no longer blocked") }, None, false, cx),
                 Err(e) => this.say(e.to_string(), None, true, cx),
             }
         }).hint(hint).id(label)
     };
     let goes = now.map(|b| b.goes_to);
-    let mut entries = vec![line("Send new mail to Trash", if goes == Some(ugot_core::Role::Trash) { "now" } else { "" }, Some(ugot_core::Role::Trash)), line("Send new mail to Spam", if goes == Some(ugot_core::Role::Spam) { "now" } else { "" }, Some(ugot_core::Role::Spam))];
-    if goes.is_some() { entries.insert(0, line("Unblock", "", None)) }
-    Step { title: "Block sender".into(), placeholder: email.into(), entries, ..Default::default() }
+    let mut entries = vec![line(t!("Send new mail to Trash"), if goes == Some(ugot_core::Role::Trash) { "now" } else { "" }, Some(ugot_core::Role::Trash)), line(t!("Send new mail to Spam"), if goes == Some(ugot_core::Role::Spam) { "now" } else { "" }, Some(ugot_core::Role::Spam))];
+    if goes.is_some() { entries.insert(0, line(t!("Unblock"), "", None)) }
+    Step { title: t!("Block sender").into(), placeholder: email.into(), entries, ..Default::default() }
 }
 
 #[cfg(test)]

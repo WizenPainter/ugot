@@ -16,7 +16,7 @@ const NEWEST: &str = "https://api.github.com/repos/WizenPainter/ugot/releases/la
 const FILES: &str = "https://github.com/WizenPainter/ugot/releases/download";
 #[cfg(target_os = "macos")]
 /// What codesign must find: Apple's root, this app and the developer who signs it.
-const OURS: &str = "=anchor apple generic and identifier \"co.ugotmai.app\" and certificate leaf[subject.OU] = \"Z69U4AQSH3\"";
+const OURS: &str = ugot_core::lang::mark("=anchor apple generic and identifier \"co.ugotmai.app\" and certificate leaf[subject.OU] = \"Z69U4AQSH3\"");
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Version([u32; 3]);
@@ -41,21 +41,21 @@ pub enum Update { Ready(Version), #[cfg_attr(not(target_os = "macos"), allow(dea
 #[cfg(target_os = "macos")]
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
     let o = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
-    if o.status.success() { Ok(o.stdout) } else { log::warn!("{program}: {}", String::from_utf8_lossy(&o.stderr).trim()); Err(format!("{program} said no")) }
+    if o.status.success() { Ok(o.stdout) } else { log::warn!("{program}: {}", String::from_utf8_lossy(&o.stderr).trim()); Err(t!("{program} said no")) }
 }
 #[cfg(target_os = "macos")]
 macro_rules! run { ($p:expr, $($a:expr),+) => { run($p, &[$(AsRef::<std::ffi::OsStr>::as_ref($a)),+]) } }
 
 fn newest() -> Result<Version, String> {
     #[cfg(feature = "driver")]
-    if let Ok(v) = std::env::var("UGOT_TEST_UPDATE") { return Version::read(&v).ok_or_else(|| "The newest version could not be read".into()) }
+    if let Ok(v) = std::env::var("UGOT_TEST_UPDATE") { return Version::read(&v).ok_or_else(|| t!("The newest version could not be read").into()) }
     #[cfg(not(target_os = "macos"))]
-    let answer = ask().map_err(|e| { log::warn!("updates: {e}"); "Could not ask GitHub for the newest version. Are you online?" })?;
+    let answer = ask().map_err(|e| { log::warn!("updates: {e}"); t!("Could not ask GitHub for the newest version. Are you online?") })?;
     #[cfg(target_os = "macos")]
     let answer = run!("/usr/bin/curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "15", "--max-filesize", "2000000", "-A", "Ugot", "-H", "Accept: application/vnd.github+json", NEWEST)
-        .map_err(|_| "Could not ask GitHub for the newest version. Are you online?")?;
+        .map_err(|_| t!("Could not ask GitHub for the newest version. Are you online?"))?;
     let v: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
-    v["tag_name"].as_str().and_then(Version::read).ok_or_else(|| "The newest version could not be read".into())
+    v["tag_name"].as_str().and_then(Version::read).ok_or_else(|| t!("The newest version could not be read").into())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -82,9 +82,9 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> { exe.ancestors().find(|a| a.extensi
 #[cfg(target_os = "macos")]
 /// Where the new one goes, if it can go there.
 fn place() -> Result<PathBuf, String> {
-    let app = bundle().ok_or("Only the installed app can update itself")?;
+    let app = bundle().ok_or(t!("Only the installed app can update itself"))?;
     // Opened from the disk image, or moved out of sight by macOS because it came straight from the browser.
-    if app.starts_with("/Volumes") || app.components().any(|c| c.as_os_str() == "AppTranslocation") { return Err("Drag Ugot to your Applications folder first, then open it from there and update".into()) }
+    if app.starts_with("/Volumes") || app.components().any(|c| c.as_os_str() == "AppTranslocation") { return Err(t!("Drag Ugot to your Applications folder first, then open it from there and update").into()) }
     Ok(app)
 }
 
@@ -116,19 +116,19 @@ fn fetch(v: Version) -> Result<Fetched, String> {
     let f = Fetched { dir };
     let dmg = f.dir.join("Ugot.dmg");
     run!("/usr/bin/curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "500000000", "-A", "Ugot", "-o", &dmg, &format!("{FILES}/v{v}/Ugot.dmg"))
-        .map_err(|_| "The update could not be downloaded. Try again later")?;
+        .map_err(|_| t!("The update could not be downloaded. Try again later"))?;
     std::fs::create_dir(f.disk()).map_err(|e| e.to_string())?;
-    run!("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", &f.disk(), &dmg).map_err(|_| "The update could not be opened")?;
+    run!("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", &f.disk(), &dmg).map_err(|_| t!("The update could not be opened"))?;
     genuine(&f.app(), v)?;
     Ok(f)
 }
 
 #[cfg(target_os = "macos")]
 fn genuine(app: &Path, v: Version) -> Result<(), String> {
-    run!("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", OURS, app).map_err(|_| "The update is not signed by us, so it was not installed")?;
-    run!("/usr/sbin/spctl", "-a", "-t", "exec", app).map_err(|_| "Apple has not checked this update, so it was not installed")?;
-    let says = run!("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", &app.join("Contents/Info.plist")).ok().and_then(|o| Version::read(&String::from_utf8_lossy(&o)));
-    if says != Some(v) || v <= Version::own() { return Err("The update is not the version it should be, so it was not installed".into()) }
+    run!("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", OURS, app).map_err(|_| t!("The update is not signed by us, so it was not installed"))?;
+    run!("/usr/sbin/spctl", "-a", "-t", "exec", app).map_err(|_| t!("Apple has not checked this update, so it was not installed"))?;
+    let says = run!("/usr/libexec/PlistBuddy", "-c", t!("Print :CFBundleShortVersionString"), &app.join("Contents/Info.plist")).ok().and_then(|o| Version::read(&String::from_utf8_lossy(&o)));
+    if says != Some(v) || v <= Version::own() { return Err(t!("The update is not the version it should be, so it was not installed").into()) }
     Ok(())
 }
 
@@ -191,8 +191,8 @@ impl Ugot {
         cx.spawn(async move |this, cx| {
             let r = cx.background_spawn(async { newest() }).await;
             let _ = this.update(cx, |this, cx| match r {
-                Ok(v) if v > Version::own() => { this.update = Some(Update::Ready(v)); this.say(format!("Ugot {v} is out. {}", if cfg!(target_os = "macos") { "Update at the bottom of the sidebar" } else { "Get it at the bottom of the sidebar" }), None, false, cx) }
-                Ok(_) => { this.update = None; this.say(format!("You have the newest version, {}", Version::own()), None, false, cx) }
+                Ok(v) if v > Version::own() => { this.update = Some(Update::Ready(v)); this.say(t!("Ugot {v} is out. {}", if cfg!(target_os = "macos") { t!("Update at the bottom of the sidebar") } else { t!("Get it at the bottom of the sidebar") }), None, false, cx) }
+                Ok(_) => { this.update = None; this.say(t!("You have the newest version, {}", Version::own()), None, false, cx) }
                 Err(e) => this.say(e, None, true, cx),
             });
         }).detach();
@@ -227,13 +227,13 @@ impl Ugot {
     }
 
     pub fn update_line(&self, rail: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (text, busy) = match self.update? { Update::Ready(v) => (format!("{} {v}", if cfg!(target_os = "macos") { "Update to" } else { "Get Ugot" }), false), Update::Working(v) => (format!("Getting {v}…"), true) };
+        let (text, busy) = match self.update? { Update::Ready(v) => (format!("{} {v}", if cfg!(target_os = "macos") { t!("Update to") } else { t!("Get Ugot") }), false), Update::Working(v) => (t!("Getting {v}…"), true) };
         let c = cx.theme().colors;
         let icon = Icon::new(if busy { IconName::Clock } else { IconName::Download }).small().text_color(c.primary);
         Some(h_flex().id("update").role(Role::Button).aria_label(text.clone()).min_h(px(32.)).flex_none().px_2().gap_2().rounded_md().text_sm().font_weight(FontWeight::MEDIUM)
             .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(c.sidebar_accent)))
             .map(|d| if rail { d.justify_center().px_0().child(icon) } else { d.child(icon).child(text) })
-            .tooltip(move |window, cx| Tooltip::new(if busy { "Ugot restarts by itself when it is ready" } else if cfg!(target_os = "macos") { "Downloads it, then restarts Ugot" } else { "Opens the page to download it from" }).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(if busy { t!("Ugot restarts by itself when it is ready") } else if cfg!(target_os = "macos") { t!("Downloads it, then restarts Ugot") } else { t!("Opens the page to download it from") }).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
             .test_support())
     }

@@ -27,7 +27,7 @@ impl Ugot {
         Ok(match what {
             Prepared::Mail { change, threads } => return self.change_mail(change, threads, window, cx),
             Prepared::Folder { account, name } => {
-                if folder_called(&self.store.user_folders().map_err(why)?, *account, name).is_some() { return Err("That folder is there already".into()) }
+                if folder_called(&self.store.user_folders().map_err(why)?, *account, name).is_some() { return Err(t!("That folder is there already").into()) }
                 Some(Undoable::Folder(self.store.create_folder(*account, name).map_err(why)?))
             }
             Prepared::Write(l) => {
@@ -50,12 +50,12 @@ impl Ugot {
             }
             Prepared::Unsubscribe { threads } => {
                 let all = self.store.newsletters(None, Some(threads), 1000).map_err(why)?;
-                if all.is_empty() { return Err("None of these senders gives a way to unsubscribe".into()) }
+                if all.is_empty() { return Err(t!("None of these senders gives a way to unsubscribe").into()) }
                 self.leave(all, window, cx);
                 None
             }
             Prepared::Account { id, name, group } => {
-                let a = self.store.account(*id).map_err(why)?.ok_or("That account is gone")?;
+                let a = self.store.account(*id).map_err(why)?.ok_or(t!("That account is gone"))?;
                 let before = self.store.arrangement().map_err(why)?;
                 self.store.set_account_place(*id, name, group).map_err(why)?;
                 Some(Undoable::Account(before, *id, a.label, a.group))
@@ -85,7 +85,7 @@ impl Ugot {
                 // The card says so itself, and a message would cover the next one.
                 if self.undo_it(text, u, window, cx) { self.toast = None }
             }
-            None => self.say("That is too long ago to undo", None, true, cx),
+            None => self.say(t!("That is too long ago to undo"), None, true, cx),
         }
     }
     fn reload_folders(&mut self, cx: &mut Context<Self>) { let r = self.folders.load(&self.store); self.check(r, cx); }
@@ -108,7 +108,7 @@ impl Ugot {
                 Change::Snooze(at) => Act::Snooze(*at), Change::Spam => Act::Spam, Change::NotSpam => Act::NotSpam, Change::Mute => Act::Mute, _ => Act::Unmute,
             }, threads.to_vec())],
         };
-        if steps.is_empty() || threads.is_empty() { return Err("These conversations are gone".into()) }
+        if steps.is_empty() || threads.is_empty() { return Err(t!("These conversations are gone").into()) }
         let was = self.order();
         let (mut undo, mut failed): (Option<actions::Undo>, _) = (None, None);
         for (act, ids) in steps {
@@ -131,9 +131,9 @@ impl Ugot {
         let mut d = match l.thread {
             None => Draft { account_id: l.account.unwrap_or_else(|| self.account_here()), subject: l.subject.clone(), ..Default::default() },
             Some(id) => {
-                let t = self.store.thread(id).map_err(why)?.ok_or("That conversation is gone")?;
-                let m = t.messages.iter().rev().find(|m| m.role != Role::Trash).or(t.messages.last()).ok_or("That conversation is empty")?;
-                self.answer_to(match l.kind { Kind::ReplyAll => Cmd::ReplyAll, Kind::Forward => Cmd::Forward, _ => Cmd::Reply }, m).ok_or("That message cannot be answered")?
+                let t = self.store.thread(id).map_err(why)?.ok_or(t!("That conversation is gone"))?;
+                let m = t.messages.iter().rev().find(|m| m.role != Role::Trash).or(t.messages.last()).ok_or(t!("That conversation is empty"))?;
+                self.answer_to(match l.kind { Kind::ReplyAll => Cmd::ReplyAll, Kind::Forward => Cmd::Forward, _ => Cmd::Reply }, m).ok_or(t!("That message cannot be answered"))?
             }
         };
         if !l.to.is_empty() { d.to = l.to.clone() }

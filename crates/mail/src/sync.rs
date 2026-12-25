@@ -136,7 +136,7 @@ impl Worker<'_> {
 
     async fn pass(&mut self, imap: &mut Imap) -> Result<()> {
         let folders = self.folders(imap).await?;
-        let of = |r| folders.iter().find(|f| f.role == r).cloned().ok_or_else(|| Error::Server("a mail folder is missing".into()));
+        let of = |r| folders.iter().find(|f| f.role == r).cloned().ok_or_else(|| Error::Server(t!("a mail folder is missing").into()));
         // Archive last: on Gmail it is All Mail, which repeats the other two.
         let order = [of(Role::Inbox)?, of(Role::Sent)?, of(Role::Archive)?];
         if order.iter().any(|f| f.last_uid.is_none()) { self.store.set_account_status(self.account.id, AccountStatus::Syncing, None)?; }
@@ -385,7 +385,7 @@ impl Worker<'_> {
             self.show();
             if self.wake.local.load(SeqCst) {
                 self.push(imap, folders).await?;
-                if imap.select(&folder.path).await?.validity != selected.validity { return Err(Error::Server("a folder changed while it was read".into())); }
+                if imap.select(&folder.path).await?.validity != selected.validity { return Err(Error::Server(t!("a folder changed while it was read").into())); }
             }
         }
         if last != Some(newest) { self.store.set_folder_progress(folder.id, newest)?; }
@@ -454,7 +454,7 @@ impl Worker<'_> {
         let Some(low) = mine.iter().map(|m| m.uid).min() else { return Ok(()) };
         let (items, skipped) = imap.fetch(&format!("{low}:*"), if self.own.labels { "(UID FLAGS X-GM-LABELS)" } else { "(UID FLAGS)" }).await?;
         // An answer with holes must not look like deleted mail.
-        if skipped > 0 || items.is_empty() && exists > 0 { return Err(Error::Server("the folder could not be read completely".into())); }
+        if skipped > 0 || items.is_empty() && exists > 0 { return Err(Error::Server(t!("the folder could not be read completely").into())); }
         let flags: HashMap<u32, (bool, bool)> = items.iter().filter(|i| i.get("FLAGS").is_some()).map(|i| (i.uid(), (i.flag("\\Seen"), i.flag("\\Flagged")))).collect();
         let (mut gone, mut here) = (vec![], vec![]);
         for m in mine {
@@ -490,7 +490,7 @@ impl Worker<'_> {
     }
 }
 
-pub fn not_accepted(why: &str, n: usize) -> String { format!("The mail server did not accept a change to {n} message{}: {why}", if n == 1 { "" } else { "s" }) }
+pub fn not_accepted(why: &str, n: usize) -> String { n!(n, "The mail server did not accept a change to {n} message: {why}", "The mail server did not accept a change to {n} messages: {why}") }
 
 /// `None` when the server offers no way that is safe. A plain EXPUNGE is not:
 /// it also erases what other apps have only marked as deleted.
@@ -579,7 +579,7 @@ pub async fn fetch_source(shared: &Shared, account: &Account, message_id: i64) -
         Protocol::Jmap => return jmap_sync::source(shared, account, message_id).await,
         Protocol::Imap => {}
     }
-    let moving = || Error::Server("The message is being moved. Try again in a moment.".into());
+    let moving = || Error::Server(t!("The message is being moved. Try again in a moment.").into());
     let id = shared.store.message(message_id)?.ok_or_else(moving)?.message_id;
     let (path, uid) = shared.store.location(message_id)?.ok_or_else(moving)?;
     let mut imap = shared.imap(account).await?;
@@ -590,11 +590,11 @@ pub async fn fetch_source(shared: &Shared, account: &Account, message_id: i64) -
     loop {
         let got = imap.fetch(&uid.to_string(), &format!("(UID BODY.PEEK[]<{}.{CHUNK}>)", out.len())).await?.0.iter_mut().find(|i| i.uid() == uid).and_then(Item::body).unwrap_or_default();
         out.extend_from_slice(&got);
-        if out.len() > MAX { return Err(Error::Server("This message is too large".into())); }
+        if out.len() > MAX { return Err(Error::Server(t!("This message is too large").into())); }
         if got.len() < CHUNK { break; }
     }
     let _ = imap.run(Cmd::new("LOGOUT")).await;
-    if out.is_empty() { return Err(Error::Server("The mail server did not deliver this message".into())); }
+    if out.is_empty() { return Err(Error::Server(t!("The mail server did not deliver this message").into())); }
     Ok(out)
 }
 
@@ -607,9 +607,9 @@ pub async fn fetch_parts(shared: &Shared, account: &Account, message_id: i64, pa
     if account.settings.protocol == Protocol::Jmap && kept.is_none() { return jmap_sync::attachments(shared, account, parts).await; }
     if account.settings.protocol == Protocol::Pop || kept.is_some() {
         let raw = match kept { Some(raw) => raw, None => pop_sync::source(shared, account, message_id).await? };
-        return parts.iter().map(|p| mime::part_of(&raw, p).ok_or_else(|| Error::Server("This attachment could not be read".into()))).collect();
+        return parts.iter().map(|p| mime::part_of(&raw, p).ok_or_else(|| Error::Server(t!("This attachment could not be read").into()))).collect();
     }
-    let moving = || Error::Server("The message is being moved. Try again in a moment.".into());
+    let moving = || Error::Server(t!("The message is being moved. Try again in a moment.").into());
     let id = shared.store.message(message_id)?.ok_or_else(moving)?.message_id;
     let (path, uid) = shared.store.location(message_id)?.ok_or_else(moving)?;
     let mut imap = shared.imap(account).await?;
@@ -618,17 +618,17 @@ pub async fn fetch_parts(shared: &Shared, account: &Account, message_id: i64, pa
     let item = items.iter().find(|i| i.uid() == uid && envelope_id(i).map_or(mime::is_made_up(&id), |e| e == id)).ok_or_else(moving)?;
     let mut out = vec![];
     for part in parts {
-        let (encoding, size) = item.get("BODYSTRUCTURE").and_then(|s| mime::encoding_of(s, part)).ok_or_else(|| Error::Server("The mail server no longer has this attachment".into()))?;
+        let (encoding, size) = item.get("BODYSTRUCTURE").and_then(|s| mime::encoding_of(s, part)).ok_or_else(|| Error::Server(t!("The mail server no longer has this attachment").into()))?;
         let mut body = vec![];
         loop {
             let query = format!("(UID BODY.PEEK[{part}]<{}.{CHUNK}>)", body.len());
             let got = imap.fetch(&uid.to_string(), &query).await?.0.iter_mut().find(|i| i.uid() == uid).and_then(Item::body).unwrap_or_default();
             body.extend_from_slice(&got);
-            if body.len() > MAX { return Err(Error::Server("This attachment is too large".into())); }
+            if body.len() > MAX { return Err(Error::Server(t!("This attachment is too large").into())); }
             // Neither a short answer nor the announced size can be trusted alone.
             if got.is_empty() || got.len() < CHUNK && body.len() as u64 >= size { break; }
         }
-        if body.is_empty() && size > 0 { return Err(Error::Server("The mail server did not deliver this attachment".into())); }
+        if body.is_empty() && size > 0 { return Err(Error::Server(t!("The mail server did not deliver this attachment").into())); }
         out.push(mime::decode(&encoding, body));
     }
     let _ = imap.run(Cmd::new("LOGOUT")).await;

@@ -130,7 +130,7 @@ impl MailPage {
     /// The size of everything on the page, 1 being normal.
     pub fn zoom(&self, z: f32) { if self.line.zoom.replace(z) != z { self.line.ask(Ask::Zoom(z as f64)) } }
     pub fn load(&self, html: &str) {
-        let html = html.replace("-apple-system,", "system-ui,");
+        let html = html.replace("-apple-system,", t!("system-ui,"));
         self.line.loaded.set(false);
         // Answers about the page before are of no use any more.
         self.line.waiting.borrow_mut().clear();
@@ -138,7 +138,7 @@ impl MailPage {
         *self.line.html.borrow_mut() = html;
     }
     /// Shows the print dialog, or without it writes a PDF to `to`.
-    pub fn paper(&self, html: &str, to: Option<PathBuf>) { self.line.ask(Ask::Paper { html: html.replace("-apple-system,", "system-ui,"), to }) }
+    pub fn paper(&self, html: &str, to: Option<PathBuf>) { self.line.ask(Ask::Paper { html: html.replace("-apple-system,", t!("system-ui,")), to }) }
 }
 
 impl Page {
@@ -244,14 +244,14 @@ impl Page {
                 let put = |label: &'static str, text: String| PopupMenuItem::new(label).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())));
                 if web {
                     let (clicks, url) = (clicks.clone(), link.clone());
-                    menu = menu.item(PopupMenuItem::new("Open link").on_click(move |_, _, _| { let _ = clicks.unbounded_send(FromPage::Link(Clicked { url: url.clone(), ours: false })); })).item(put("Copy link", link.clone()));
+                    menu = menu.item(PopupMenuItem::new(t!("Open link")).on_click(move |_, _, _| { let _ = clicks.unbounded_send(FromPage::Link(Clicked { url: url.clone(), ours: false })); })).item(put(t!("Copy link"), link.clone()));
                 }
-                if !chosen.is_empty() { menu = menu.item(put("Copy", chosen.clone())) }
+                if !chosen.is_empty() { menu = menu.item(put(t!("Copy"), chosen.clone())) }
                 if web || !chosen.is_empty() { menu = menu.separator() }
                 for cmd in MENU {
                     let Some(c) = cmd.and_then(|cmd| COMMANDS.iter().find(|c| c.cmd == cmd)) else { menu = menu.separator(); continue };
                     let (cmd, clicks) = (c.cmd, clicks.clone());
-                    menu = menu.item(PopupMenuItem::new(if cmd == Cmd::DeleteMessage { "Delete only this message" } else { c.label }).action(Box::new(Do(cmd))).on_click(move |_, _, _| { let _ = clicks.unbounded_send(FromPage::Menu(cmd, id)); }));
+                    menu = menu.item(PopupMenuItem::new(if cmd == Cmd::DeleteMessage { t!("Delete only this message") } else { c.label }).action(Box::new(Do(cmd))).on_click(move |_, _, _| { let _ = clicks.unbounded_send(FromPage::Menu(cmd, id)); }));
                 }
                 menu
             });
@@ -327,7 +327,7 @@ impl Render for Page {
                 });
             }
         }).size_full();
-        div().id("page").role(Role::Document).aria_label("Message").size_full().relative().overflow_hidden().key_context("Page").track_focus(&self.focus).on_action(cx.listener(Self::copy))
+        div().id("page").role(Role::Document).aria_label(t!("Message")).size_full().relative().overflow_hidden().key_context("Page").track_focus(&self.focus).on_action(cx.listener(Self::copy))
             .child(paint)
             // Where a link really leads, before it is clicked.
             .when_some(self.over.clone().filter(|u| !u.starts_with("ugot-")), |d, url| d.child(div().absolute().bottom_0().left_0().max_w(relative(0.8)).px_2().py(px(2.)).rounded_tr_md().border_1().border_color(c.border).bg(c.popover).text_color(c.popover_foreground).text_xs().truncate().child(crate::format::shorten(&url, 200))))

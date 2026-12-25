@@ -19,9 +19,9 @@ impl Pop {
     /// Everything up to the sign-in, encrypted as `ep` asks.
     pub async fn reach(ep: &Endpoint) -> Result<Self> {
         let mut c = Self { conn: Conn::open(ep).await?, caps: HashSet::new() };
-        c.answer().await.map_err(|e| if let Error::Server(m) = e { Error::Busy(format!("the server is not taking connections: {m}")) } else { e })?;
+        c.answer().await.map_err(|e| if let Error::Server(m) = e { Error::Busy(t!("the server is not taking connections: {m}")) } else { e })?;
         if ep.security == Security::StartTls {
-            if c.ask("STLS").await.is_err() { return Err(Error::Server("the server does not offer an encrypted connection".into())); }
+            if c.ask("STLS").await.is_err() { return Err(Error::Server(t!("the server does not offer an encrypted connection").into())); }
             c.conn = c.conn.upgrade().await?;
         }
         c.capabilities().await?;
@@ -45,9 +45,9 @@ impl Pop {
         let line = line.trim_end();
         if let Some(t) = line.strip_prefix("+OK") { return Ok(one_line(t, 300)); }
         match line.strip_prefix("-ERR") {
-            Some(t) if t.trim().is_empty() => Err(Error::Server("refused by the server".into())),
+            Some(t) if t.trim().is_empty() => Err(Error::Server(t!("refused by the server").into())),
             Some(t) => Err(Error::Server(one_line(t, 300))),
-            None => Err(Error::Server("this does not look like a POP server".into())),
+            None => Err(Error::Server(t!("this does not look like a POP server").into())),
         }
     }
     async fn ask(&mut self, line: &str) -> Result<String> {
@@ -56,7 +56,7 @@ impl Pop {
     }
 
     async fn login(&mut self, user: &str, password: &str) -> Result<()> {
-        if [user, password].iter().any(|s| s.contains(['\r', '\n', '\0'])) { return Err(Error::SignIn("The user name or password contains a character that cannot be sent".into())); }
+        if [user, password].iter().any(|s| s.contains(['\r', '\n', '\0'])) { return Err(Error::SignIn(t!("The user name or password contains a character that cannot be sent").into())); }
         // PLAIN also carries letters outside ASCII, which USER and PASS may not.
         let plain = self.caps.iter().any(|c| c.strip_prefix("SASL ").is_some_and(|m| m.split(' ').any(|m| m == "PLAIN")));
         let r = if plain {
@@ -70,7 +70,7 @@ impl Pop {
         r.map(drop).map_err(|e| match e {
             // RFC 2449 and 3206: the mailbox is in use or something is down, so it is not about the password.
             Error::Server(m) if ["[IN-USE]", "[LOGIN-DELAY]", "[SYS/"].iter().any(|c| m.to_ascii_uppercase().contains(c)) => Error::Busy(m),
-            Error::Server(m) => Error::SignIn(format!("The mail server refused this sign-in ({m})")),
+            Error::Server(m) => Error::SignIn(t!("The mail server refused this sign-in ({m})")),
             e => e,
         })
     }
@@ -78,7 +78,7 @@ impl Pop {
     /// A multi-line answer.
     async fn lines(&mut self, max: usize) -> Result<Vec<String>> {
         let (raw, whole) = self.body(max).await?;
-        if !whole { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+        if !whole { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
         Ok(raw.split(|b| *b == b'\n').map(|l| String::from_utf8_lossy(l).trim_end().to_string()).filter(|l| !l.is_empty()).collect())
     }
     /// Up to the line with only a dot. Beyond `max` the rest is read and dropped.
@@ -90,7 +90,7 @@ impl Pop {
             let fits = self.conn.line(&mut line, 1 << 20).await?;
             if fits && matches!(line.as_slice(), b".\r\n" | b".\n") { return Ok((out, whole)); }
             all += line.len();
-            if all > crate::net::HARD_LIMIT { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+            if all > crate::net::HARD_LIMIT { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
             let text = line.strip_prefix(b".").unwrap_or(&line);
             if whole && fits && out.len() + text.len() <= max { out.extend_from_slice(text); } else { whole = false; }
         }
@@ -98,7 +98,7 @@ impl Pop {
 
     /// Every message there is: its number in this session and its lasting name.
     pub async fn list(&mut self) -> Result<Vec<(u32, String)>> {
-        self.ask("UIDL").await.map_err(|e| if let Error::Server(_) = e { Error::Server("This POP server does not tell messages apart (UIDL), so Ugot cannot use it".into()) } else { e })?;
+        self.ask("UIDL").await.map_err(|e| if let Error::Server(_) = e { Error::Server(t!("This POP server does not tell messages apart (UIDL), so Ugot cannot use it").into()) } else { e })?;
         let lines = self.lines(MAX_LIST).await?;
         Ok(lines.iter().filter_map(|l| { let (n, id) = l.split_once(' ')?; Some((n.parse().ok()?, id.trim().to_string())) }).filter(|(_, id)| !id.is_empty() && id.len() <= 512).collect())
     }

@@ -118,7 +118,7 @@ impl Finds {
 }
 
 pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Result<Discovery> {
-    let not_one = || Error::Invalid("That is not an email address".into());
+    let not_one = || Error::Invalid(t!("That is not an email address").into());
     let email = email.trim().to_lowercase();
     if !ugot_core::actions::valid_email(&email) { return Err(not_one()); }
     let domain = email.rsplit('@').next().unwrap_or_default();

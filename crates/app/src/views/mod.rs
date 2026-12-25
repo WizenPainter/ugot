@@ -80,11 +80,11 @@ impl Ugot {
                 .map(|d| if t.bad { d.bg(c.danger).text_color(c.danger_foreground) } else { d.bg(c.foreground).text_color(c.background) })
                 .child(div().min_w_0().child(t.text.clone()))
                 .when_some(t.show.clone(), |d, p| d.child(div().id("toast-show").px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer().whitespace_nowrap()
-                    .hover(|s| s.opacity(0.7)).child(crate::words::REVEAL).on_click(move |_, _, cx| cx.reveal_path(&p))))
+                    .hover(|s| s.opacity(0.7)).child(crate::words::reveal()).on_click(move |_, _, cx| cx.reveal_path(&p))))
                 .children(t.offers.iter().enumerate().map(|(i, (label, run))| { let run = run.clone(); div().id(("offer", i)).role(Role::Button).aria_label(label.clone()).flex_none().px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer().whitespace_nowrap()
                     .hover(|s| s.opacity(0.7)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| { this.toast = None; run(this, window, cx); cx.notify() })) }))
                 .when(t.undo, |d| d.child(div().id("toast-undo").px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer()
-                    .hover(|s| s.opacity(0.7)).child("Undo").on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx)))))
+                    .hover(|s| s.opacity(0.7)).child(t!("Undo")).on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx)))))
         )).with_priority(1))
     }
 }

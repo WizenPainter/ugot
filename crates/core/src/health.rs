@@ -177,7 +177,7 @@ impl Store {
     /// The user wants a message that failed or waits to go out now. Like `enqueue`, only their own click may lead here.
     pub fn send_again(&self, id: i64) -> Result<()> {
         let n = self.write().execute("UPDATE outbox SET status = 'queued', send_at = ?, planned = NULL WHERE id = ? AND status != 'sending'", params![now_ms(), id])?;
-        if n == 0 { return Err(Error::Invalid("This message is already on its way".into())); }
+        if n == 0 { return Err(Error::Invalid(t!("This message is already on its way").into())); }
         self.emit(Event::Outbox);
         self.emit(Event::Changed);
         Ok(())

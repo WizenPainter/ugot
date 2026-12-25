@@ -47,46 +47,46 @@ pub(super) fn conversation(id: i64, me: &Me) -> impl Fn(PopupMenu, &mut Window, 
         let (trash, spam) = (seen == View::Trash, seen == View::Spam);
         let mut menu = if ids.len() > 1 { menu.label(format!("{} conversations", ids.len())) } else {
             let answer = |label: &'static str, cmd: Cmd| item(&me, label, Some(cmd), move |this, window, cx| if this.go_to(id, window, cx) { this.run(cmd, window, cx) });
-            let menu = menu.item(answer("Open", Cmd::Open)).separator();
-            if spam { menu } else { menu.item(answer("Reply", Cmd::Reply)).item(answer("Reply all", Cmd::ReplyAll)).item(answer("Forward", Cmd::Forward)).separator() }
+            let menu = menu.item(answer(t!("Open"), Cmd::Open)).separator();
+            if spam { menu } else { menu.item(answer(t!("Reply"), Cmd::Reply)).item(answer(t!("Reply all"), Cmd::ReplyAll)).item(answer(t!("Forward"), Cmd::Forward)).separator() }
         };
-        if !trash && !spam && (found || place != Place::Mail(View::Archive)) { menu = menu.item(act("Archive", Cmd::Archive, Act::Archive, "Archived")) }
+        if !trash && !spam && (found || place != Place::Mail(View::Archive)) { menu = menu.item(act(t!("Archive"), Cmd::Archive, Act::Archive, t!("Archived"))) }
         if trash || spam {
             let (again, ids) = (ids.clone(), ids.clone());
-            menu = menu.item(if spam { act("Not spam", Cmd::Spam, Act::NotSpam, "Not spam, moved to inbox") } else { act("Move to inbox", Cmd::MoveToInbox, Act::Restore, "Restored") })
-                .item(if spam { item(&me, "Delete", Some(Cmd::Trash), move |this, window, cx| this.trash_spam(&again, window, cx)) } else { item(&me, "Delete forever…", Some(Cmd::Trash), move |this, window, cx| this.erase(View::Trash, Some(ids.clone()), window, cx)) });
-        } else { menu = menu.item(act("Delete", Cmd::Trash, Act::Trash, "Deleted")) }
+            menu = menu.item(if spam { act(t!("Not spam"), Cmd::Spam, Act::NotSpam, t!("Not spam, moved to inbox")) } else { act(t!("Move to inbox"), Cmd::MoveToInbox, Act::Restore, t!("Restored")) })
+                .item(if spam { item(&me, t!("Delete"), Some(Cmd::Trash), move |this, window, cx| this.trash_spam(&again, window, cx)) } else { item(&me, t!("Delete forever…"), Some(Cmd::Trash), move |this, window, cx| this.erase(View::Trash, Some(ids.clone()), window, cx)) });
+        } else { menu = menu.item(act(t!("Delete"), Cmd::Trash, Act::Trash, t!("Deleted"))) }
         if trash || spam {}
-        else if place == Place::Mail(View::Snoozed) && !found { menu = menu.item(act("Move to inbox", Cmd::MoveToInbox, Act::Unsnooze, "Moved to inbox")) }
-        else if found || place != Place::Mail(View::Inbox) { menu = menu.item(act("Move to inbox", Cmd::MoveToInbox, Act::MoveToInbox, "Moved to inbox")) }
+        else if place == Place::Mail(View::Snoozed) && !found { menu = menu.item(act(t!("Move to inbox"), Cmd::MoveToInbox, Act::Unsnooze, t!("Moved to inbox"))) }
+        else if found || place != Place::Mail(View::Inbox) { menu = menu.item(act(t!("Move to inbox"), Cmd::MoveToInbox, Act::MoveToInbox, t!("Moved to inbox"))) }
         if !trash && !spam {
-        menu = menu.submenu("Snooze", window, cx, { let (me, ids) = (me.clone(), ids.clone()); move |menu, _, _| {
+        menu = menu.submenu(t!("Snooze"), window, cx, { let (me, ids) = (me.clone(), ids.clone()); move |menu, _, _| {
             let now = now_ms();
             format::later_choices(now).into_iter().fold(menu, |menu, (label, until)| { let ids = ids.clone(); menu.item(item(&me, format!("{label}, {}", format::future_date(until, now)), None, move |this, window, cx|
-                this.act_on(&ids, Act::Snooze(until), &format!("Snoozed until {}", format::future_date(until, now_ms())), window, cx))) })
+                this.act_on(&ids, Act::Snooze(until), &t!("Snoozed until {}", format::future_date(until, now_ms())), window, cx))) })
         }});
         if let Some(f) = filing { menu = f.submenus(menu, &me, window, cx) }
-        menu = menu.separator().item(act("Report spam", Cmd::Spam, Act::Spam, "Reported as spam"))
-            .item(item(&me, if muted { "Unmute" } else { "Mute" }, Some(Cmd::Mute), { let ids = ids.clone(); move |this, window, cx| this.mute(&ids, window, cx) }));
+        menu = menu.separator().item(act(t!("Report spam"), Cmd::Spam, Act::Spam, t!("Reported as spam")))
+            .item(item(&me, if muted { t!("Unmute") } else { t!("Mute") }, Some(Cmd::Mute), { let ids = ids.clone(); move |this, window, cx| this.mute(&ids, window, cx) }));
         }
         menu = menu.separator();
-        menu = menu.item(if unread { act("Mark as read", Cmd::ToggleRead, Act::MarkRead, "Marked as read") } else { act("Mark as unread", Cmd::ToggleRead, Act::MarkUnread, "Marked as unread") })
-            .item(if starred { act("Remove star", Cmd::ToggleStar, Act::Unstar, "Star removed") } else { act("Star", Cmd::ToggleStar, Act::Star, "Starred") })
-            .item(item(&me, if marked { "Deselect" } else { "Select" }, Some(Cmd::Mark), move |this, _, cx| { this.marked.toggle(id); cx.notify() }));
+        menu = menu.item(if unread { act(t!("Mark as read"), Cmd::ToggleRead, Act::MarkRead, t!("Marked as read")) } else { act(t!("Mark as unread"), Cmd::ToggleRead, Act::MarkUnread, t!("Marked as unread")) })
+            .item(if starred { act(t!("Remove star"), Cmd::ToggleStar, Act::Unstar, t!("Star removed")) } else { act(t!("Star"), Cmd::ToggleStar, Act::Star, t!("Starred")) })
+            .item(item(&me, if marked { t!("Deselect") } else { t!("Select") }, Some(Cmd::Mark), move |this, _, cx| { this.marked.toggle(id); cx.notify() }));
         if ids.len() == 1 {
             let email = t.from_email.clone();
-            menu = menu.separator().submenu("Always put this sender in", window, cx, { let (me, email) = (me.clone(), email.clone()); move |menu, _, _| {
-                Category::ALL.iter().map(|c| (c.title(), Some(*c))).chain([("Automatic", None)]).fold(menu, |menu, (label, c)| { let email = email.clone(); menu.item(item(&me, label, None, move |this, _, cx| {
+            menu = menu.separator().submenu(t!("Always put this sender in"), window, cx, { let (me, email) = (me.clone(), email.clone()); move |menu, _, _| {
+                Category::ALL.iter().map(|c| (c.title(), Some(*c))).chain([(t!("Automatic"), None)]).fold(menu, |menu, (label, c)| { let email = email.clone(); menu.item(item(&me, label, None, move |this, _, cx| {
                     match this.store.set_sender_category(&email, c) {
-                        Ok(()) => this.say(match c { Some(c) => format!("{email} now goes to {}", c.title()), None => format!("{email} is sorted automatically") }, None, false, cx),
+                        Ok(()) => this.say(match c { Some(c) => t!("{email} now goes to {}", c.title()), None => t!("{email} is sorted automatically") }, None, false, cx),
                         Err(e) => this.say(e.to_string(), None, true, cx),
                     }
                     this.reload(cx);
                 })) })
-            }}).item(item(&me, "Block sender…", None, { let email = email.clone(); move |this, window, cx| { let s = super::daily::block(this, email.clone()); super::palette::show(this, s, window, cx) } })).item(copy(&me, "Copy sender address", email, "Address copied")).item(copy(&me, "Copy subject", t.subject, "Subject copied"));
+            }}).item(item(&me, t!("Block sender…"), None, { let email = email.clone(); move |this, window, cx| { let s = super::daily::block(this, email.clone()); super::palette::show(this, s, window, cx) } })).item(copy(&me, t!("Copy sender address"), email, t!("Address copied"))).item(copy(&me, t!("Copy subject"), t.subject, t!("Subject copied")));
         }
         if !scripts.is_empty() {
-            menu = menu.separator().submenu("Scripts", window, cx, { let (me, ids) = (me.clone(), ids.clone()); move |menu, _, _| {
+            menu = menu.separator().submenu(t!("Scripts"), window, cx, { let (me, ids) = (me.clone(), ids.clone()); move |menu, _, _| {
                 scripts.iter().fold(menu, |menu, s| { let (s, ids) = (s.clone(), ids.clone()); menu.item(item(&me, s.name.clone(), None, move |this, _, cx| this.run_script(s.clone(), &ids, cx))) })
             }});
         }
@@ -99,18 +99,18 @@ pub(super) fn place(p: Place, me: &Me) -> impl Fn(PopupMenu, &mut Window, &mut C
     let me = me.clone();
     move |menu, _, _| {
         // Its keys are "G then I"; the menu could only show the G.
-        let menu = menu.item(item(&me, "Open", None, move |this, window, cx| this.go(p, this.scope.clone(), window, cx)))
-            .item(item(&me, "Sync now", Some(Cmd::Refresh), |this, window, cx| this.run(Cmd::Refresh, window, cx)));
-        let menu = match p { Place::Mail(v) => menu.separator().item(item(&me, "Mark all as read", None, move |this, window, cx| this.read_all(v, &this.scope.clone(), window, cx))), _ => menu };
-        match p { Place::Mail(v @ (View::Trash | View::Spam)) => menu.item(item(&me, if v == View::Spam { "Empty Spam…" } else { "Empty Trash…" }, None, move |this, window, cx| this.erase(v, None, window, cx)).danger()), _ => menu }
+        let menu = menu.item(item(&me, t!("Open"), None, move |this, window, cx| this.go(p, this.scope.clone(), window, cx)))
+            .item(item(&me, t!("Sync now"), Some(Cmd::Refresh), |this, window, cx| this.run(Cmd::Refresh, window, cx)));
+        let menu = match p { Place::Mail(v) => menu.separator().item(item(&me, t!("Mark all as read"), None, move |this, window, cx| this.read_all(v, &this.scope.clone(), window, cx))), _ => menu };
+        match p { Place::Mail(v @ (View::Trash | View::Spam)) => menu.item(item(&me, if v == View::Spam { t!("Empty Spam…") } else { t!("Empty Trash…") }, None, move |this, window, cx| this.erase(v, None, window, cx)).danger()), _ => menu }
     }
 }
 
 /// Behind the "+" beside Accounts.
 pub(super) fn add(me: &Me) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let me = me.clone();
-    move |menu, _, _| menu.item(item(&me, "New group", None, |this, window, cx| this.new_group(None, None, window, cx)))
-        .item(item(&me, "Add account…", None, |this, window, cx| this.connect_account(Purpose::Add, window, cx)))
+    move |menu, _, _| menu.item(item(&me, t!("New group"), None, |this, window, cx| this.new_group(None, None, window, cx)))
+        .item(item(&me, t!("Add account…"), None, |this, window, cx| this.connect_account(Purpose::Add, window, cx)))
 }
 
 /// The groups `i` can go to, and the way out of the one it is in.
@@ -121,11 +121,11 @@ fn into_group(menu: PopupMenu, i: Item, me: &Me, window: &mut Window, cx: &mut C
     let to: Vec<(i64, String)> = groups::tree(all, &[]).into_iter().filter_map(|l| if let Item::Group(id) = l.item { Some(id) } else { None })
         .filter(|id| Some(*id) != now && !matches!(i, Item::Group(g) if groups::is_inside(all, Some(*id), g))).map(|id| (id, groups::path(all, Some(id)))).collect();
     let outer = now.and_then(|id| this.group(id)).and_then(|g| g.parent);
-    let menu = menu.submenu("Move to group", window, cx, { let me = me.clone(); move |menu, _, _| {
+    let menu = menu.submenu(t!("Move to group"), window, cx, { let me = me.clone(); move |menu, _, _| {
         let menu = to.iter().fold(menu, |menu, (id, name)| { let id = *id; menu.item(item(&me, name.clone(), None, move |this, _, cx| this.move_to(i, Spot::Into(Some(id)), cx))) });
-        if to.is_empty() { menu } else { menu.separator() }.item(item(&me, "New group…", None, move |this, window, cx| this.new_group(now, Some(i), window, cx)))
+        if to.is_empty() { menu } else { menu.separator() }.item(item(&me, t!("New group…"), None, move |this, window, cx| this.new_group(now, Some(i), window, cx)))
     }});
-    match now { Some(g) => menu.item(item(me, "Take out of group", None, move |this, _, cx| this.move_to(i, if outer.is_some() { Spot::After(Item::Group(g)) } else { Spot::Into(None) }, cx))), None => menu }
+    match now { Some(g) => menu.item(item(me, t!("Take out of group"), None, move |this, _, cx| this.move_to(i, if outer.is_some() { Spot::After(Item::Group(g)) } else { Spot::Into(None) }, cx))), None => menu }
 }
 
 /// A line under Accounts: everything, a group or one account.
@@ -134,27 +134,27 @@ pub(super) fn scope(s: Scope, nth: u8, me: &Me) -> impl Fn(PopupMenu, &mut Windo
     move |menu, window, cx| {
         let account = me.upgrade().and_then(|t| if let Scope::Account(id) = s { t.read(cx).accounts.iter().find(|a| a.id == id).cloned() } else { None });
         let (go, read, sync) = (s.clone(), s.clone(), s.clone());
-        let menu = menu.item(item(&me, "Open", Some(Cmd::Scope(nth)), move |this, window, cx| this.go(this.place, go.clone(), window, cx)))
+        let menu = menu.item(item(&me, t!("Open"), Some(Cmd::Scope(nth)), move |this, window, cx| this.go(this.place, go.clone(), window, cx)))
             // The key syncs everything, so only that line shows it.
-            .item(item(&me, "Sync now", (s == Scope::All).then_some(Cmd::Refresh), move |this, _, cx| this.sync_scope(&sync, cx)))
-            .item(item(&me, "Mark inbox as read", None, move |this, window, cx| this.read_all(View::Inbox, &read, window, cx)))
+            .item(item(&me, t!("Sync now"), (s == Scope::All).then_some(Cmd::Refresh), move |this, _, cx| this.sync_scope(&sync, cx)))
+            .item(item(&me, t!("Mark inbox as read"), None, move |this, window, cx| this.read_all(View::Inbox, &read, window, cx)))
             .separator();
         let menu = match s {
-            Scope::All => return menu.item(item(&me, "New group", None, |this, window, cx| this.new_group(None, None, window, cx))),
+            Scope::All => return menu.item(item(&me, t!("New group"), None, |this, window, cx| this.new_group(None, None, window, cx))),
             Scope::Group(id) => {
                 let shut = me.upgrade().and_then(|t| t.read(cx).group(id).map(|g| g.collapsed)).unwrap_or(false);
-                return into_group(menu.item(item(&me, "Rename", None, move |this, window, cx| this.rename(Item::Group(id), None, window, cx)))
-                    .item(item(&me, "New group inside", None, move |this, window, cx| this.new_group(Some(id), None, window, cx)))
-                    .item(item(&me, if shut { "Expand" } else { "Collapse" }, None, move |this, _, cx| this.collapse(id, !shut, cx))), Item::Group(id), &me, window, cx)
-                    .separator().item(item(&me, "Dissolve group", None, move |this, _, cx| this.dissolve(id, cx)))
+                return into_group(menu.item(item(&me, t!("Rename"), None, move |this, window, cx| this.rename(Item::Group(id), None, window, cx)))
+                    .item(item(&me, t!("New group inside"), None, move |this, window, cx| this.new_group(Some(id), None, window, cx)))
+                    .item(item(&me, if shut { t!("Expand") } else { t!("Collapse") }, None, move |this, _, cx| this.collapse(id, !shut, cx))), Item::Group(id), &me, window, cx)
+                    .separator().item(item(&me, t!("Dissolve group"), None, move |this, _, cx| this.dissolve(id, cx)))
             }
-            Scope::Account(id) => into_group(menu.item(item(&me, "Rename", None, move |this, window, cx| this.rename(Item::Account(id), None, window, cx))), Item::Account(id), &me, window, cx)
-                .item(item(&me, "Name, group and signature…", None, |this, window, cx| this.open_settings(Tab::Accounts, window, cx))),
+            Scope::Account(id) => into_group(menu.item(item(&me, t!("Rename"), None, move |this, window, cx| this.rename(Item::Account(id), None, window, cx))), Item::Account(id), &me, window, cx)
+                .item(item(&me, t!("Name, group and signature…"), None, |this, window, cx| this.open_settings(Tab::Accounts, window, cx))),
         };
         let Some(a) = account else { return menu };
         let connect = |label: &'static str, p: Purpose| item(&me, label, None, move |this, window, cx| this.connect_account(p.clone(), window, cx));
-        let menu = if a.auth == AuthKind::Password { menu.item(connect("Servers…", Purpose::Servers(a.clone()))) } else { menu };
-        menu.item(connect("Sign in again…", Purpose::SignIn(a.clone()))).separator().item(copy(&me, "Copy address", a.email, "Address copied"))
+        let menu = if a.auth == AuthKind::Password { menu.item(connect(t!("Servers…"), Purpose::Servers(a.clone()))) } else { menu };
+        menu.item(connect(t!("Sign in again…"), Purpose::SignIn(a.clone()))).separator().item(copy(&me, t!("Copy address"), a.email, t!("Address copied")))
     }
 }
 
@@ -162,16 +162,16 @@ pub(super) fn draft(d: Draft, me: &Me) -> impl Fn(PopupMenu, &mut Window, &mut C
     let me = me.clone();
     move |menu, _, _| {
         let (open, id) = (d.clone(), d.id);
-        menu.item(item(&me, "Open", None, move |this, window, cx| this.compose(open.clone(), window, cx))).separator()
-            .item(item(&me, "Delete draft", None, move |this, _, cx| { if let Err(e) = this.store.delete_draft(id) { this.say(e.to_string(), None, true, cx) } this.reload(cx) }).danger())
+        menu.item(item(&me, t!("Open"), None, move |this, window, cx| this.compose(open.clone(), window, cx))).separator()
+            .item(item(&me, t!("Delete draft"), None, move |this, _, cx| { if let Err(e) = this.store.delete_draft(id) { this.say(e.to_string(), None, true, cx) } this.reload(cx) }).danger())
     }
 }
 
 pub(super) fn waiting(o: &OutboxItem, me: &Me) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let (me, id, sending, stuck, to) = (me.clone(), o.id, o.status == SendStatus::Sending, o.error.is_some(), o.draft.to.join(", "));
-    move |menu, _, _| menu.when(stuck, |m| m.item(item(&me, "Retry now", None, move |this, _, cx| this.send_again(id, cx)).disabled(sending)))
-        .item(item(&me, "Edit", None, move |this, window, cx| this.take_back(id, window, cx)).disabled(sending)).item(item(&me, "Cancel and keep as draft", None, move |this, _, cx| this.cancel_waiting(id, cx)).disabled(sending))
-        .separator().item(copy(&me, "Copy recipients", to.clone(), "Recipients copied"))
+    move |menu, _, _| menu.when(stuck, |m| m.item(item(&me, t!("Retry now"), None, move |this, _, cx| this.send_again(id, cx)).disabled(sending)))
+        .item(item(&me, t!("Edit"), None, move |this, window, cx| this.take_back(id, window, cx)).disabled(sending)).item(item(&me, t!("Cancel and keep as draft"), None, move |this, _, cx| this.cancel_waiting(id, cx)).disabled(sending))
+        .separator().item(copy(&me, t!("Copy recipients"), to.clone(), t!("Recipients copied")))
 }
 
 impl Ugot {
@@ -211,14 +211,14 @@ impl Ugot {
                 Err(e) => return self.say(e.to_string(), None, true, cx),
             }
         }
-        if ids.is_empty() { return self.say("Everything here is read already", None, false, cx) }
-        self.act_on(&ids, Act::MarkRead, "Marked as read", window, cx)
+        if ids.is_empty() { return self.say(t!("Everything here is read already"), None, false, cx) }
+        self.act_on(&ids, Act::MarkRead, t!("Marked as read"), window, cx)
     }
 
     pub(super) fn take_back(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.cancel_send(id) {
             Ok(Some(d)) => { self.compose(d, window, cx); self.reload(cx) }
-            Ok(None) => self.say("Too late: it has already been sent", None, true, cx),
+            Ok(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
             Err(e) => self.say(e.to_string(), None, true, cx),
         }
     }
@@ -227,9 +227,9 @@ impl Ugot {
         // The switch may have been turned off since the menu opened.
         if !scripts::enabled(&self.store) { return }
         let threads: Vec<_> = ids.iter().filter_map(|id| self.store.thread(*id).ok().flatten()).collect();
-        if threads.is_empty() { return self.say("Choose a conversation first", None, true, cx) }
+        if threads.is_empty() { return self.say(t!("Choose a conversation first"), None, true, cx) }
         let input = scripts::input(&threads, &self.accounts);
-        self.say(format!("Running {}", script.name), None, false, cx);
+        self.say(t!("Running {}", script.name), None, false, cx);
         let work = cx.background_executor().spawn(async move { scripts::run(&script, &input) });
         cx.spawn(async move |this, cx| {
             let r = work.await;

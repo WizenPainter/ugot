@@ -3,6 +3,9 @@
 
 extern crate gpui_kit as gpui;
 
+#[macro_use]
+extern crate ugot_say;
+
 mod ai_apps;
 mod app;
 #[cfg(not(target_os = "macos"))]

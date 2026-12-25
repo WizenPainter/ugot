@@ -79,7 +79,7 @@ pub fn t(input: TokenStream) -> TokenStream {
         let (l, s) = text(all.first())?;
         let of = values(&l, &s, &all[1..])?;
         let mut args: TokenStream = TokenTree::Literal(l).into();
-        if of.is_empty() { return Ok(call("::ugot_core::lang::tr", args)) }
+        if of.is_empty() && !s.contains('{') { return Ok(call("::ugot_core::lang::tr", args)) }
         args.extend([comma()]);
         args.extend(list(of));
         Ok(call("::ugot_core::lang::fill", args))
