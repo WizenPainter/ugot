@@ -35,7 +35,7 @@ pub struct Host {
     pub help: &'static str,
     /// Something that often stands in the way, said when a sign-in is refused.
     pub hint: &'static str,
-    /// Where most of its users read, as in "zh pt-BR". It is offered first there.
+    /// Where most of its users read, as in "zh-Hans pt-BR". It is offered first there.
     pub home: &'static str,
     /// Why no other mail app can open these mailboxes. Then there are no servers.
     pub closed: &'static str,
@@ -80,20 +80,20 @@ pub const HOSTS: &[Host] = &[
     Host { name: "mail.com", domains: &["mail.com", "email.com", "usa.com", "post.com", "europe.com", "consultant.com", "engineer.com", "myself.com", "iname.com", "writeme.com"], incoming: ("imap.mail.com", 993), outgoing: ("smtp.mail.com", 465), help: "https://support.mail.com/pop-imap/toggle.html", hint: PLAN, steps: &[imap("https://www.mail.com")], ..HOST },
 
     // China
-    Host { name: "QQ 邮箱", domains: &["qq.com", "foxmail.com", "vip.qq.com"], incoming: ("imap.qq.com", 993), outgoing: ("smtp.qq.com", 465), secret: Secret::Code, help: "https://help.mail.qq.com/detail/108/1090", hint: mark("Changing your QQ password cancels every code."), home: "zh", steps: &[code("https://mail.qq.com"), PASTE], ..HOST },
-    Host { name: "网易 163", domains: &["163.com"], incoming: ("imap.163.com", 993), outgoing: ("smtp.163.com", 465), secret: Secret::Code, help: "https://help.mail.163.com", home: "zh", steps: &[code("https://mail.163.com"), PASTE], ..HOST },
-    Host { name: "网易 126", domains: &["126.com"], incoming: ("imap.126.com", 993), outgoing: ("smtp.126.com", 465), secret: Secret::Code, help: "https://help.mail.163.com", home: "zh", steps: &[code("https://mail.126.com"), PASTE], ..HOST },
-    Host { name: "yeah.net", domains: &["yeah.net"], incoming: ("imap.yeah.net", 993), outgoing: ("smtp.yeah.net", 465), secret: Secret::Code, help: "https://help.mail.163.com", home: "zh", steps: &[code("https://mail.yeah.net"), PASTE], ..HOST },
+    Host { name: "QQ 邮箱", domains: &["qq.com", "foxmail.com", "vip.qq.com"], incoming: ("imap.qq.com", 993), outgoing: ("smtp.qq.com", 465), secret: Secret::Code, help: "https://help.mail.qq.com/detail/108/1090", hint: mark("Changing your QQ password cancels every code."), home: "zh-Hans", steps: &[code("https://mail.qq.com"), PASTE], ..HOST },
+    Host { name: "网易 163", domains: &["163.com"], incoming: ("imap.163.com", 993), outgoing: ("smtp.163.com", 465), secret: Secret::Code, help: "https://help.mail.163.com", home: "zh-Hans", steps: &[code("https://mail.163.com"), PASTE], ..HOST },
+    Host { name: "网易 126", domains: &["126.com"], incoming: ("imap.126.com", 993), outgoing: ("smtp.126.com", 465), secret: Secret::Code, help: "https://help.mail.163.com", home: "zh-Hans", steps: &[code("https://mail.126.com"), PASTE], ..HOST },
+    Host { name: "yeah.net", domains: &["yeah.net"], incoming: ("imap.yeah.net", 993), outgoing: ("smtp.yeah.net", 465), secret: Secret::Code, help: "https://help.mail.163.com", home: "zh-Hans", steps: &[code("https://mail.yeah.net"), PASTE], ..HOST },
     Host { name: "网易 VIP", domains: &["vip.163.com"], incoming: ("imap.vip.163.com", 993), outgoing: ("smtp.vip.163.com", 465), secret: Secret::Code, help: "https://help.mail.163.com", steps: &[code("https://vip.163.com"), PASTE], ..HOST },
     Host { name: "188.com", domains: &["188.com"], incoming: ("imap.188.com", 993), outgoing: ("smtp.188.com", 465), secret: Secret::Code, help: "https://help.mail.163.com", steps: &[code("https://www.188.com"), PASTE], ..HOST },
     Host { name: "网易企业邮箱", mx: &[".qiye.163.com", "mxmail.netease.com"], incoming: ("imap.qiye.163.com", 993), outgoing: ("smtp.qiye.163.com", 465), secret: Secret::Code, hint: ADMIN, steps: &[code("https://qiye.163.com"), PASTE], ..HOST },
-    Host { name: "新浪邮箱", domains: &["sina.com"], incoming: ("imap.sina.com", 993), outgoing: ("smtp.sina.com", 465), secret: Secret::Code, home: "zh", steps: &[code("https://mail.sina.com.cn"), PASTE], ..HOST },
+    Host { name: "新浪邮箱", domains: &["sina.com"], incoming: ("imap.sina.com", 993), outgoing: ("smtp.sina.com", 465), secret: Secret::Code, home: "zh-Hans", steps: &[code("https://mail.sina.com.cn"), PASTE], ..HOST },
     Host { name: "sina.cn", domains: &["sina.cn"], incoming: ("imap.sina.cn", 993), outgoing: ("smtp.sina.cn", 465), secret: Secret::Code, steps: &[code("https://mail.sina.com.cn"), PASTE], ..HOST },
     Host { name: "新浪 VIP", domains: &["vip.sina.com"], incoming: ("imap.vip.sina.com", 993), outgoing: ("smtp.vip.sina.com", 465), secret: Secret::Code, steps: &[code("https://mail.sina.com.cn"), PASTE], ..HOST },
-    Host { name: "阿里云邮箱", domains: &["aliyun.com"], incoming: ("imap.aliyun.com", 993), outgoing: ("smtp.aliyun.com", 465), secret: Secret::Either, home: "zh", steps: &[imap("https://mail.aliyun.com")], ..HOST },
+    Host { name: "阿里云邮箱", domains: &["aliyun.com"], incoming: ("imap.aliyun.com", 993), outgoing: ("smtp.aliyun.com", 465), secret: Secret::Either, home: "zh-Hans", steps: &[imap("https://mail.aliyun.com")], ..HOST },
     Host { name: "阿里企业邮箱", mx: &[".mxhichina.com", ".qiye.aliyun.com"], incoming: ("imap.qiye.aliyun.com", 993), outgoing: ("smtp.qiye.aliyun.com", 465), secret: Secret::Either, hint: ADMIN, steps: &[imap("https://qiye.aliyun.com")], ..HOST },
     Host { name: "腾讯企业邮箱", mx: &["mxbiz1.qq.com", "mxbiz2.qq.com"], incoming: ("imap.exmail.qq.com", 993), outgoing: ("smtp.exmail.qq.com", 465), secret: Secret::Either, hint: ADMIN, steps: &[imap("https://exmail.qq.com")], ..HOST },
-    Host { name: "139 邮箱", domains: &["139.com"], incoming: ("imap.139.com", 993), outgoing: ("smtp.139.com", 465), secret: Secret::Code, home: "zh", steps: &[code("https://mail.139.com"), PASTE], ..HOST },
+    Host { name: "139 邮箱", domains: &["139.com"], incoming: ("imap.139.com", 993), outgoing: ("smtp.139.com", 465), secret: Secret::Code, home: "zh-Hans", steps: &[code("https://mail.139.com"), PASTE], ..HOST },
     Host { name: "189 邮箱", domains: &["189.cn"], incoming: ("imap.189.cn", 993), outgoing: ("smtp.189.cn", 465), secret: Secret::Either, steps: &[imap("https://mail.189.cn")], ..HOST },
     Host { name: "搜狐邮箱", domains: &["sohu.com"], incoming: ("imap.sohu.com", 993), outgoing: ("smtp.sohu.com", 465), secret: Secret::Either, steps: &[imap("https://mail.sohu.com")], ..HOST },
 

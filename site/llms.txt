@@ -6,7 +6,9 @@
 - Systems: macOS 13 or later (Apple silicon and Intel); Windows 10 or later, 64-bit (beta); Linux x86_64 with glibc 2.35 or later, with a package for Arch and Omarchy (beta). No phone app yet.
 - AI is optional and uses the user's own key (Claude, ChatGPT, Gemini and others) or a local model. "Ask your mail" answers questions and prepares changes such as archiving, deleting, filing and drafting. The user confirms every change. It cannot send mail.
 - Has an MCP server, off by default, for apps such as Claude and Codex.
-- Limits: Gmail needs an app password. Send later and reminders need the computer to be awake with Ugot open. Proton Mail is untested.
+- Limits: Gmail needs an app password. Send later and reminders need the computer to be awake with Ugot open. Proton Mail works only through Proton Mail Bridge (paid Proton plans) and is new. Tuta and HEY let no other mail app in.
+- Providers: about 75 known by name, any other with IMAP, POP or JMAP.
+- Languages: English, Spanish, Brazilian Portuguese, French, German, Italian, simplified and traditional Chinese, Japanese and Korean.
 - Ugot Cloud, a paid hosted service for sending later and syncing devices, is planned and does not exist yet.
 
 ## Pages

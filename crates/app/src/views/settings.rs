@@ -271,8 +271,8 @@ impl Settings {
         let title = |id: &i64| self.accounts.iter().find(|a| a.id == *id).map(|a| a.title().to_string()).unwrap_or_default();
         let fresh = self.grouping.as_ref().is_some_and(|g| g.was.is_none());
         v_flex().gap_3().pt_2()
-            .child(h_flex().child(v_flex().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Groups"))).child(div().text_xs().text_color(c.muted_foreground).child(t!("One inbox for accounts that belong together, such as work. Drag them in the sidebar to rearrange."))))
-                .when(!fresh, |d| d.child(Button::new("new-group").small().icon(IconName::Plus).label(t!("New group")).on_click(cx.listener(|this, _, window, cx| this.edit_group(Some(Grouping { was: None, members: vec![] }), window, cx))))))
+            .child(h_flex().gap_3().child(v_flex().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Groups"))).child(div().text_xs().text_color(c.muted_foreground).child(t!("One inbox for accounts that belong together, such as work. Drag them in the sidebar to rearrange."))))
+                .when(!fresh, |d| d.child(Button::new("new-group").flex_none().small().icon(IconName::Plus).label(t!("New group")).on_click(cx.listener(|this, _, window, cx| this.edit_group(Some(Grouping { was: None, members: vec![] }), window, cx))))))
             .when(fresh, |d| d.child(self.group_form(cx)))
             .children(self.tree().into_iter().map(|(id, name, depth)| {
                 if self.grouping.as_ref().is_some_and(|g| g.was == Some(id)) { return self.group_form(cx).into_any_element() }

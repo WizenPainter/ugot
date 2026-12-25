@@ -51,7 +51,7 @@ fn step(store: &Store, a: Ask, pick: Pick) -> Step {
     let zone = a.theirs.as_ref().map(|t| &t.1);
     let mut entries = vec![];
     let mut seen = vec![];
-    let ready = a.ready.iter().map(|(l, t)| (l.to_string(), t.to_string()));
+    let ready = a.ready.iter().map(|(l, t)| (ugot_core::lang::tr(l).to_string(), t.to_string()));
     // The first of the ready ones is what Enter does, unless something was chosen before.
     let last = last.filter(|t| !a.ready.iter().any(|r| r.1 == t)).map(|t| (t!("As last time: {}", format::shorten(&t, 40)), t));
     for (label, typed) in last.into_iter().chain(ready) {
@@ -61,7 +61,7 @@ fn step(store: &Store, a: Ask, pick: Pick) -> Step {
     }
     let (morning, theirs, keep, key) = (a.morning, a.theirs, store.clone(), a.last);
     let pick: Pick = Rc::new(move |this, at, typed, window, cx| { let _ = keep.set_setting(key, &typed); pick(this, at, typed, window, cx) });
-    Step { title: a.title.into(), placeholder: t!("tomorrow morning Singapore time, fri 9am PST, in 2 hours…").into(), entries, only_typed: true, note: a.note.into(), typed: Some(Rc::new(move |typed| {
+    Step { title: a.title.into(), placeholder: t!("tomorrow morning Singapore time, fri 9am PST, in 2 hours…").into(), entries, only_typed: true, note: ugot_core::lang::tr(a.note).into(), typed: Some(Rc::new(move |typed| {
         let now = now_ms();
         let all = when::find(typed, now, theirs.as_ref().map(|t| &t.1), morning);
         if all.is_empty() { return vec![Entry::text(t!("Not a time I understand yet")).hint(t!("mon 8:30 madrid · 24 dec 14:00 · 9:00 UTC+5:30"))] }

@@ -65,5 +65,5 @@ fn help() -> String {
     let mut out = vec![];
     if !next.is_empty() && !back.is_empty() { out.push(t!("{next} and {back} move through the list")) }
     if !all.is_empty() { out.push(t!("{all} shows everything you can do")) }
-    out.join(", ")
+    out.join(t!(", "))
 }

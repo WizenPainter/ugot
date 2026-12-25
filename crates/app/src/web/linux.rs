@@ -46,7 +46,7 @@ impl Engine {
             hear(out, &memory, &tell);
             let _ = child.wait();
             let last = said.join().unwrap_or_default();
-            let _ = tell.unbounded_send(From::Told(Told::Gone(if last.contains("shared libraries") { log::warn!("{MISSING}: {last}"); PLAIN.into() } else { t!("Mail is shown as plain text, because the page could not be drawn. {last}") })));
+            let _ = tell.unbounded_send(From::Told(Told::Gone(if last.contains("shared libraries") { log::warn!("{MISSING}: {last}"); ugot_core::lang::tr(PLAIN).into() } else { t!("Mail is shown as plain text, because the page could not be drawn. {last}") })));
         });
         Ok((Self(ask), from))
     }

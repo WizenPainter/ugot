@@ -6,7 +6,7 @@
 
 **Every inbox in one fast app, for Mac, Windows and Linux.**
 
-Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard. Native, written in Rust, open source.
+Gmail, Outlook, iCloud, Yahoo, Proton Mail through its Bridge, and your own domains together, driven from the keyboard. Native, written in Rust, open source.
 
 [ugotmai.co](https://ugotmai.co)
 

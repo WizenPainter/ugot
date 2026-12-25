@@ -564,7 +564,7 @@ impl Connect {
             .child(h_flex().gap_3().child(div().flex_1().h(px(1.)).bg(c.border)).child(div().text_xs().text_color(c.muted_foreground).child(t!("or choose"))).child(div().flex_1().h(px(1.)).bg(c.border)))
             .child(h_flex().flex_wrap().gap(px(10.)).children(offered(ugot_core::lang::now().code, self.all).into_iter().map(|n| tile(n, cx)))
                 .when(!self.all, |d| d.child(Button::new("more-hosts").ghost().w(px(145.)).h(px(44.)).label(t!("More…")).accessibility_label(t!("More providers")).on_click(cx.listener(|this, _, _, cx| { this.all = true; cx.notify() })))))
-            .child(div().text_xs().text_color(c.muted_foreground).child(PASSWORDS))
+            .child(div().text_xs().text_color(c.muted_foreground).child(ugot_core::lang::tr(PASSWORDS)))
     }
 
     /// Said plainly, instead of a form that can never work.

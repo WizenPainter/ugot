@@ -87,7 +87,7 @@ impl Known {
                         _ => t!("{} accounts have a server problem", many.len()),
                     },
                 };
-                v.push((level(s), if s == State::SignIn { what } else { format!("{what}, {}", next(&soonest.1, now)) }));
+                v.push((level(s), if s == State::SignIn { what } else { format!("{what}{}{}", t!(", "), next(&soonest.1, now)) }));
             }
         }
         if waiting > 0 { v.push((Level::Trouble, n!(waiting, "{n} message waiting to be sent", "{n} messages waiting to be sent"))); }
@@ -136,7 +136,7 @@ impl Known {
         if let Some((a, l)) = late.iter().find(|x| x.1.state == State::SignIn) { return Some((Level::Act, t!("{} needs you to sign in. {}", a.title(), missing(l, now)), Some(a.id))); }
         match &late[..] {
             [] => None,
-            [(a, l)] => Some((Level::Trouble, format!("{}. {}", if l.trouble.is_some() { says(a.title(), l.state, false) } else { t!("{} was not checked for a while", a.title()) }, missing(l, now)), None)),
+            [(a, l)] => Some((Level::Trouble, format!("{}{}{}", if l.trouble.is_some() { says(a.title(), l.state, false) } else { t!("{} was not checked for a while", a.title()) }, t!(". "), missing(l, now)), None)),
             many => Some((Level::Trouble, t!("{} accounts are not getting mail. {}", many.len(), missing(&many.iter().min_by_key(|x| x.1.ok_at).expect("not empty").1, now)), None)),
         }
     }
@@ -152,7 +152,7 @@ pub fn lane(l: &Lane, h: &Health, sending: bool, now: i64) -> (Level, String) {
         State::Unknown | State::Connecting => (Level::Working, t!("Connecting…").into()),
         State::Fetching => (Level::Working, h.progress.map_or(t!("Getting mail…").into(), |(d, n)| t!("Getting mail, {d} of {n}"))),
         State::Ok => (Level::Fine, { let when = l.ok_at.map_or(t!("not checked yet").into(), |t| ago(t, now)); if sending { t!("Works, last answer {when}") } else { t!("Up to date, {when}") } }),
-        State::Offline => (Level::Trouble, t!("{} is offline{since}", crate::words::here_big())),
+        State::Offline => (Level::Trouble, t!("{} is offline{since}", HERE)),
         State::Silent => (Level::Trouble, t!("The server does not answer{since}, {then}")),
         State::Busy => (Level::Trouble, t!("The server asks to wait{since}, {then}")),
         State::SignIn if sending => (Level::Act, t!("The server does not let you send{since}")),
@@ -162,18 +162,20 @@ pub fn lane(l: &Lane, h: &Health, sending: bool, now: i64) -> (Level, String) {
 }
 
 pub fn incident(i: &Incident, accounts: &[Account]) -> String {
-    let Some(id) = i.account_id else { return if i.state == State::Ok { t!("{} is online again", crate::words::here_big()) } else { t!("{} went offline", crate::words::here_big()) } };
+    let Some(id) = i.account_id else { return if i.state == State::Ok { t!("{} is online again", HERE) } else { t!("{} went offline", HERE) } };
     let name = accounts.iter().find(|a| a.id == id).map_or(t!("A removed account"), |a| a.title());
     match (i.state, i.sending) { (State::Ok | State::Fetching, true) => t!("{name} can send again"), (State::Ok | State::Fetching, false) => t!("{name} gets mail again"), (s, sending) => says(name, s, sending) }
 }
 
+/// In the report, which stays English.
+const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This computer" };
 /// For whoever helps, so in English: servers, states and times. No addresses, no mail, no secrets.
 pub fn report(k: &Known, accounts: &[Account], facts: &HashMap<i64, Facts>, history: &[Incident], now: i64) -> String {
     let time = |t: i64| local(t).format("%Y-%m-%d %H:%M:%S").to_string();
     let maybe = |t: Option<i64>| t.map_or("never".into(), time);
     let name = |id: i64| accounts.iter().position(|a| a.id == id).map_or("A removed account".into(), |i| format!("Account {}", i + 1));
     let mut s = format!("Ugot {} sync status, {} {}\n", env!("CARGO_PKG_VERSION"), time(now), local(now).format("%:z"));
-    if let Some(n) = k.network { s += &format!("{}: {} since {}\n", crate::words::here_big(), if n.online { "online" } else { "offline" }, time(n.since)); }
+    if let Some(n) = k.network { s += &format!("{}: {} since {}\n", HERE, if n.online { "online" } else { "offline" }, time(n.since)); }
     for a in accounts {
         let (h, set, f) = (k.of(a.id), &a.settings, facts.get(&a.id).copied().unwrap_or_default());
         let out = if set.protocol == Protocol::Jmap { String::new() } else { format!(", sending {}:{}", set.outgoing.host, set.outgoing.port) };
@@ -189,7 +191,7 @@ pub fn report(k: &Known, accounts: &[Account], facts: &HashMap<i64, Facts>, hist
     }
     s += "\nRecent\n";
     for i in history.iter().take(50) {
-        s += &format!("  {} {}{}: {}{}\n", time(i.at), i.account_id.map_or(crate::words::here_big().into(), name), if i.sending { ", sending" } else { "" }, if i.account_id.is_none() && i.state == State::Ok { "online" } else { i.state.as_str() }, i.detail.as_ref().map(|d| format!(" ({})", scrub(d))).unwrap_or_default());
+        s += &format!("  {} {}{}: {}{}\n", time(i.at), i.account_id.map_or(HERE.into(), name), if i.sending { ", sending" } else { "" }, if i.account_id.is_none() && i.state == State::Ok { "online" } else { i.state.as_str() }, i.detail.as_ref().map(|d| format!(" ({})", scrub(d))).unwrap_or_default());
     }
     s
 }

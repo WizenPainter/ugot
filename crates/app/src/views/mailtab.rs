@@ -43,7 +43,7 @@ impl Settings {
             .child(Button::new(SharedString::from(format!("{id}-less"))).ghost().xsmall().label("−").accessibility_label(t!("Half an hour earlier")).on_click(cx.listener(move |this, _, _, cx| this.set_prefs(|p| set(p, (now + 1410) % 1440), cx))))
             .child(div().w(px(40.)).text_center().child(clock(now)))
             .child(Button::new(SharedString::from(format!("{id}-more"))).ghost().xsmall().label("+").accessibility_label(t!("Half an hour later")).on_click(cx.listener(move |this, _, _, cx| this.set_prefs(|p| set(p, (now + 30) % 1440), cx))));
-        let quiet = p.quiet.then(|| h_flex().gap_2().child(t!("From")).child(time("from", p.from, |p, v| p.from = v, cx)).child("until").child(time("until", p.until, |p, v| p.until = v, cx)));
+        let quiet = p.quiet.then(|| h_flex().gap_2().child(t!("From||a time")).child(time("from", p.from, |p, v| p.from = v, cx)).child(t!("until||a time")).child(time("until", p.until, |p, v| p.until = v, cx)));
         let accounts = self.services.store.accounts().unwrap_or_default();
         let blocked = self.services.store.blocked().unwrap_or_default();
 

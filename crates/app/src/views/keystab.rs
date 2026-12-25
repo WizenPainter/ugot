@@ -147,7 +147,7 @@ impl Settings {
         let c = cx.theme().colors;
         let now = keys::saved();
         let Some(k) = &self.keying else { return div() };
-        let shown = |keys: &[String]| if keys.is_empty() { "none".to_string() } else { keys.iter().map(|k| keys::pretty(k)).collect::<Vec<_>>().join(", ") };
+        let shown = |keys: &[String]| if keys.is_empty() { t!("none||no keys").to_string() } else { keys.iter().map(|k| keys::pretty(k)).collect::<Vec<_>>().join(", ") };
         let muted = |t: String| div().text_color(c.muted_foreground).child(t);
         let boxed = || v_flex().px_3().py_2().gap_2().rounded_md().border_1().border_color(c.warning.opacity(0.5)).bg(c.warning.opacity(0.12));
         let cancel = |cx: &mut Context<Self>| Button::new("keys-cancel").small().ghost().label(t!("Cancel")).on_click(cx.listener(|this, _, _, cx| { this.stop_asking(cx); }));
@@ -165,7 +165,7 @@ impl Settings {
             .child(Button::new("keys-export").small().ghost().label(t!("Export…")).on_click(cx.listener(|this, _, _, cx| this.export_keys(cx))));
         let whole = if let Some(Question::All { title, yes, to, bare, changes }) = &k.question {
             let (to, bare) = (to.clone(), bare.clone());
-            Some(boxed().child(div().font_weight(FontWeight::MEDIUM).child(format!("{title}, {}", if changes.is_empty() { t!("nothing changes").to_string() } else { n!(changes.len(), "one command changes:", "{n} commands change:") })))
+            Some(boxed().child(div().font_weight(FontWeight::MEDIUM).child(format!("{title}{}{}", t!(", "), if changes.is_empty() { t!("nothing changes").to_string() } else { n!(changes.len(), "one command changes:", "{n} commands change:") })))
                 .when(bare.is_some(), |d| d.child(muted(n!(own, "The key you changed yourself stays as it is.", "The {n} commands you changed yourself stay as they are."))))
                 .child(h_flex().flex_wrap().gap_2().child(Button::new("keys-use").small().primary().label(yes.clone()).on_click(cx.listener(move |this, _, _, cx| this.use_keys(to.clone(), cx))))
                     .when_some(bare, |d, b| d.child(Button::new("keys-use-bare").small().label(t!("Drop my changes too")).on_click(cx.listener(move |this, _, _, cx| this.use_keys(b.clone(), cx))))).child(cancel(cx)))

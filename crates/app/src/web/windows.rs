@@ -33,7 +33,7 @@ impl Engine {
             let said = tell.clone();
             if let Err(e) = work(from, tell, ready) {
                 let missing = e.code() == ERROR_FILE_NOT_FOUND.to_hresult() || e.code() == ERROR_PRODUCT_UNINSTALLED.to_hresult();
-                let _ = said.unbounded_send(From::Told(Told::Gone(if missing { MISSING.into() } else { t!("Mail is shown as plain text, because the page could not be drawn ({e})") })));
+                let _ = said.unbounded_send(From::Told(Told::Gone(if missing { ugot_core::lang::tr(MISSING).into() } else { t!("Mail is shown as plain text, because the page could not be drawn ({e})") })));
             }
         }).map_err(|e| e.to_string())?;
         let window = is_ready.recv().map_err(|_| t!("Mail is shown as plain text, because Windows gave no window for the page").to_string())?;
