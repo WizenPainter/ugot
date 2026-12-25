@@ -157,6 +157,11 @@ const smtpPort = await gate('smtp', await listen(smtp.server), '421 4.7.0 Try ag
 
 const tokens = { requests: [], mode: 'ok', graph: 202, access: 'testtoken', scope: 'openid https://mail.google.com/' }
 const web = http.createServer((req, res) => {
+  // What a server that runs Bridge says about itself. It goes out without the address of whoever asks.
+  if (req.url === '/.well-known/ugot-server.json') {
+    cards.push(`${req.method} ${JSON.stringify(req.headers)}`)
+    return res.end(JSON.stringify({ ugot_server: 1, imap: { host: '127.0.0.1', port: ports.imaps }, smtp: { host: '127.0.0.1', port: ports.smtps }, setup: 'https://127.0.0.1/setup' }))
+  }
   let body = ''
   req.on('data', (c) => (body += c))
   req.on('end', () => {
@@ -178,6 +183,7 @@ const web = http.createServer((req, res) => {
     }))
   })
 })
+const cards = [], ports = {}
 const webPort = await listen(web)
 
 /** What a different mail app would do. */
@@ -223,11 +229,13 @@ const ops = {
   popRename: () => { pop.box = pop.box.map((m) => ({ ...m, id: 'new-' + m.id })) },
   popLog: () => { const l = pop.log; pop.log = []; return { log: l, refused: pop.refused, left: pop.box.map((m) => m.id) } },
   log: () => { const l = log; log = []; return l },
+  cards: () => cards,
   received: () => Promise.all(received.map(async (r) => { const p = await simpleParser(Buffer.from(r.raw, 'latin1')); return { ...r, subject: p.subject, text: p.text, html: p.html, inReplyTo: p.inReplyTo, references: [p.references ?? []].flat(), files: p.attachments.map((a) => ({ name: a.filename, type: a.contentType, data: a.content.toString('latin1') })) } })),
   smtp: ({ mode }) => { smtpMode = mode },
   tokens: (o) => { Object.assign(tokens, o.set ?? {}); return tokens },
 }
-process.stdout.write(JSON.stringify({ imap: imapPort, smtp: smtpPort, web: webPort, imaps: await encrypt(imapPort), smtps: await encrypt(smtpPort), pop: popPort, pops: await encrypt(popPort), jmap: jmapPort, jmaps: await encrypt(jmapPort) }) + '\n')
+Object.assign(ports, { imap: imapPort, smtp: smtpPort, web: webPort, imaps: await encrypt(imapPort), smtps: await encrypt(smtpPort), pop: popPort, pops: await encrypt(popPort), jmap: jmapPort, jmaps: await encrypt(jmapPort) })
+process.stdout.write(JSON.stringify(ports) + '\n')
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const cmd = JSON.parse(line)
   let out

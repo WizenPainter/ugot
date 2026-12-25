@@ -27,7 +27,7 @@ mod sync;
 mod trust;
 mod unsubscribe;
 
-use ugot_core::{Account, AuthKind, Event, NewAccount, Protocol, Provider, SecretStore, ServerSettings, Store};
+use ugot_core::{Account, AuthKind, Endpoint, Event, NewAccount, Protocol, Provider, SecretStore, ServerSettings, Store};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
@@ -51,6 +51,9 @@ pub enum Error {
     /// The connection failed; trying again later may help.
     #[error("{0}")]
     Network(String),
+    /// Nobody listens where Proton Mail Bridge was. The user has to start it.
+    #[error("{}", t!("Proton Mail Bridge is not running. Start it on this computer, and mail works again."))]
+    NoBridge,
     /// The server is there and asks to come back later. Nothing was done.
     #[error("{0}")]
     Busy(String),
@@ -76,6 +79,7 @@ impl Error {
         match self {
             Error::SignIn(_) => "sign-in refused",
             Error::Network(_) => "connection failed",
+            Error::NoBridge => "Bridge not running",
             Error::Busy(_) => "server busy",
             Error::Server(_) => "server problem",
             Error::Unsure(_) => "send interrupted",
@@ -153,6 +157,12 @@ pub struct Discovery {
     pub note: Option<String>,
 }
 
+/// Where a server that runs Proton Mail Bridge for its people has their mail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeServer { pub incoming: Endpoint, pub outgoing: Endpoint,
+    /// Its own page, where the device password comes from.
+    pub setup: Option<String> }
+
 #[derive(Clone)]
 pub struct Login { pub email: String, pub name: String, pub password: String, pub outgoing_password: Option<String>, pub settings: ServerSettings }
 
@@ -201,14 +211,16 @@ impl Shared {
     fn password(&self, a: &Account) -> Result<String> {
         tokio::task::block_in_place(|| self.secrets.get(&a.secret_key()))?.ok_or_else(|| Error::SignIn(t!("The password for this account is missing. Sign in again.").into()))
     }
-    async fn imap(&self, a: &Account) -> Result<imap::Imap> {
+    async fn imap(&self, a: &Account) -> Result<imap::Imap> { self.imap_there(a).await.map_err(|e| without_bridge(e, &a.email, &a.settings, &a.settings.incoming)) }
+    async fn smtp(&self, a: &Account) -> Result<smtp::Smtp> { self.smtp_there(a).await.map_err(|e| without_bridge(e, &a.email, &a.settings, &a.settings.outgoing)) }
+    async fn imap_there(&self, a: &Account) -> Result<imap::Imap> {
         let (auth, stale) = self.auth(a, false).await?;
         match imap::Imap::connect(&a.settings.incoming, &a.settings.username, &auth).await {
             Err(Error::SignIn(_)) if stale => imap::Imap::connect(&a.settings.incoming, &a.settings.username, &self.auth(a, true).await?.0).await,
             r => r,
         }
     }
-    async fn smtp(&self, a: &Account) -> Result<smtp::Smtp> {
+    async fn smtp_there(&self, a: &Account) -> Result<smtp::Smtp> {
         let s = &a.settings;
         let user = s.outgoing_username.as_ref().unwrap_or(&s.username);
         if let Some(own) = tokio::task::block_in_place(|| self.secrets.get(&a.outgoing_secret_key()))? { return smtp::Smtp::connect(&s.outgoing, user, &imap::Auth::Password(own)).await; }
@@ -247,7 +259,10 @@ impl Shared {
         };
         match tokio::join!(incoming, outgoing) {
             (Ok(()), Ok(())) => Ok(()),
-            (i, o) => Err(Refused { incoming: i.err().map(Error::explained), outgoing: o.err().map(Error::explained), other: None }),
+            (i, o) => {
+                let said = |e: Option<Error>, at| e.map(|e| without_bridge(e.explained(), email, s, at));
+                Err(Refused { incoming: said(i.err(), &s.incoming), outgoing: said(o.err(), &s.outgoing), other: None })
+            }
         }
     }
 
@@ -323,6 +338,11 @@ impl Engine {
         self.spawn(async move { discover::discover(&email, &shared.services, &discover::Internet::new()?).await }).await
     }
 
+    /// Where a server that runs Proton Mail Bridge has the mail. Asks that server alone, and only by its name.
+    pub async fn bridge_server(&self, typed: String) -> Result<BridgeServer> {
+        self.spawn(async move { let name = discover::server_name(&typed).map(|n| n.0).unwrap_or_default(); discover::bridge_server(&typed, &discover::Internet::at_server(&name)?).await }).await
+    }
+
     /// Signs in to both servers first and stores nothing unless both agree. Runs to
     /// completion even if the future is dropped. An address that is already here gets
     /// the new login and servers and keeps its mail.
@@ -331,6 +351,7 @@ impl Engine {
         let mut task = self.spawn(async move {
             let mut l = Login { email: login.email.trim().to_lowercase(), ..login };
             if !ugot_core::actions::valid_email(&l.email) { return Err(Error::Invalid(t!("That is not an email address").into())); }
+            hosts::prove_bridge(&mut l.settings);
             if l.settings.protocol == Protocol::Jmap {
                 match jmap::locate(&l.settings).await {
                     Ok(url) => {
@@ -482,6 +503,15 @@ async fn wake_snoozed(store: Store) {
         if let Err(e) = store.wake_snoozed(ugot_core::now_ms()) { log::warn!("snooze: {e}"); }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+}
+
+/// A failed connection to Bridge on this computer, where the reason is usually that it was quit.
+fn without_bridge(e: Error, email: &str, s: &ServerSettings, at: &Endpoint) -> Error {
+    use std::net::{TcpStream, ToSocketAddrs};
+    if !matches!(e, Error::Network(_)) || !hosts::is_here(&at.host) || !hosts::of(email, s).is_some_and(hosts::Host::is_bridge) { return e }
+    // This computer answers at once.
+    let there = (at.host.as_str(), at.port).to_socket_addrs().is_ok_and(|mut all| all.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok()));
+    if there { e } else { Error::NoBridge }
 }
 
 /// Text from outside, safe for a header, a log line or a label: no line breaks or control characters.

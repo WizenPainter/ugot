@@ -41,10 +41,10 @@ async fn deliver(shared: &Arc<Shared>, item: OutboxItem) {
             let e = e.explained();
             let tries = { let mut t = crate::lock(&shared.tries); let n = t.entry(item.id).or_default(); *n += 1; *n };
             // Only what certainly did not go out is tried again without asking. Offline that can take days; a server that keeps saying "later" means no after a while.
-            let again = matches!(e, Error::Network(_)) || matches!(e, Error::Busy(_)) && tries <= ENOUGH;
+            let again = matches!(e, Error::Network(_) | Error::NoBridge) || matches!(e, Error::Busy(_)) && tries <= ENOUGH;
             let pause = shared.services.pace.pause(tries);
             // What is wrong with one message says nothing about the next.
-            if at_the_door || matches!(e, Error::Network(_) | Error::Busy(_) | Error::SignIn(_)) { shared.not_sent(&account, &e, if again { pause } else { shared.services.pace.rejected }); }
+            if at_the_door || matches!(e, Error::Network(_) | Error::NoBridge | Error::Busy(_) | Error::SignIn(_)) { shared.not_sent(&account, &e, if again { pause } else { shared.services.pace.rejected }); }
             if !again { crate::lock(&shared.tries).remove(&item.id); return failed(&e); }
             let _ = shared.store.send_postponed(item.id, now_ms() + pause.as_millis() as i64, &e.to_string());
             return;

@@ -71,6 +71,7 @@ fn way_out() -> Option<String> { Some(String::new()) }
 impl Shared {
     fn state_of(&self, e: &Error) -> State {
         match e {
+            Error::NoBridge => State::NoBridge,
             Error::Network(_) if (self.services.pace.network)().is_none() => State::Offline,
             Error::Network(_) | Error::Unsure(_) => State::Silent,
             Error::Busy(_) => State::Busy,

@@ -1523,6 +1523,24 @@ mod health {
     }
 
     #[test]
+    fn a_bridge_that_was_quit_is_named() {
+        let s = Fixture::start(FULL, storage(&usual()), "");
+        let set = ServerSettings { bridge: true, ..s.settings() };
+        let a = out(s, set.clone(), |_| ());
+        a.gate("imap", "down"); a.gate("smtp", "down");
+        a.waits_in(State::NoBridge);
+        assert!(a.get().detail.unwrap().contains("Start it on this computer"), "{:?}", a.get());
+        // The same words when the account is added or signed in to again.
+        let r = block_on(a.engine.add_account(login("testpass", set.clone()))).unwrap_err();
+        assert!(matches!((&r.incoming, &r.outgoing), (Some(Error::NoBridge), Some(Error::NoBridge))), "{r:?}");
+        a.gate("imap", "ok"); a.gate("smtp", "ok");
+        a.recovers();
+        // It runs, but says nothing: that is something else.
+        a.gate("imap", "hang");
+        a.waits_in(State::Silent);
+    }
+
+    #[test]
     fn a_silent_line_is_found_out_and_never_called_up_to_date() {
         let a = imap(|_| ());
         a.gate("imap", "hang");

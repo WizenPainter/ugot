@@ -236,6 +236,8 @@ impl Settings {
                             .child(h_flex().gap_2().child(div().flex_none().size(px(9.)).rounded_full().bg(tint(id))).child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(a.title().to_string()))
                                 .when(!a.group.is_empty(), |d| d.child(div().flex_none().text_xs().px(px(6.)).rounded_sm().bg(c.muted).child(a.group.clone()))))
                             .when(!a.label.is_empty(), |d| d.child(div().truncate().child(a.email.clone())))
+                            // The names of its servers do not say whose mail this is.
+                            .children(ugot_mail::hosts::of(&a.email, &a.settings).filter(|h| h.is_bridge()).map(|h| div().truncate().text_xs().text_color(c.muted_foreground).child(format!("{}  ·  {}", h.name, if ugot_mail::hosts::is_here(&a.settings.incoming.host) { t!("On this computer") } else { &a.settings.incoming.host }))))
                             .child(div().text_xs().text_color(if bad { c.danger } else { c.muted_foreground }).child(state)))
                         .when(bad, |d| { let a = a.clone(); d.child(Button::new(("again", id as usize)).small().primary().label(t!("Sign in")).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Connect(Purpose::SignIn(a.clone())))))) })
                         .when(a.auth == AuthKind::Password, |d| { let a = a.clone(); d.child(Button::new(("servers", id as usize)).small().ghost().label(t!("Servers")).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Connect(Purpose::Servers(a.clone())))))) })

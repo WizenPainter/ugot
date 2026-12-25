@@ -132,10 +132,13 @@ pub struct ServerSettings {
     /// Where a JMAP session starts: an https URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jmap_url: Option<String>,
+    /// These servers are Proton Mail Bridge, here or on a server, whose names do not tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridge: bool,
 }
 impl ServerSettings {
     pub fn imap(incoming: Endpoint, outgoing: Endpoint, username: impl Into<String>) -> Self {
-        Self { protocol: Protocol::Imap, incoming, outgoing, username: username.into(), outgoing_username: None, jmap_url: None }
+        Self { protocol: Protocol::Imap, incoming, outgoing, username: username.into(), outgoing_username: None, jmap_url: None, bridge: false }
     }
 }
 

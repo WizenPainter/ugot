@@ -41,6 +41,8 @@ fn says(name: &str, s: State, sending: bool) -> String {
         State::Offline => t!("{name} cannot be reached offline"),
         State::Silent if sending => t!("{name} cannot send"),
         State::Silent => t!("{name} is not answering"),
+        // Its accounts are not to blame, and all of them wait for the same.
+        State::NoBridge => t!("Proton Mail Bridge is not running").into(),
         State::Busy => t!("{name} asks to wait"),
         State::SignIn if sending => t!("{name} does not let you send"),
         State::SignIn => t!("{name} needs you to sign in"),
@@ -73,7 +75,7 @@ impl Known {
                 let h = self.of(a.id);
                 let l = if sending { h.sending } else { h.receiving };
                 // One cause, one line: the same server does both, or the Mac is offline.
-                if l.trouble.is_none() || l.state == State::Offline && offline.is_some() || sending && a.settings.protocol == Protocol::Jmap && self.of(a.id).receiving.trouble.is_some() { continue; }
+                if l.trouble.is_none() || l.state == State::Offline && offline.is_some() || sending && (a.settings.protocol == Protocol::Jmap && self.of(a.id).receiving.trouble.is_some() || l.state == State::NoBridge && self.of(a.id).receiving.state == State::NoBridge) { continue; }
                 match same.iter_mut().find(|x| x.0 == l.state && l.state != State::SignIn) { Some(x) => x.1.push((a, l)), None => same.push((l.state, vec![(a, l)])) }
             }
             for (s, who) in same {
@@ -82,6 +84,7 @@ impl Known {
                     [(a, _)] => says(a.title(), s, sending),
                     many if many.len() == accounts.len() && s == State::Silent && !sending => t!("No mail server answers").into(),
                     many => match s {
+                        State::NoBridge => says("", s, sending),
                         State::Silent if !sending => t!("{} accounts are not answering", many.len()),
                         _ if sending => t!("{} accounts cannot send", many.len()),
                         _ => t!("{} accounts have a server problem", many.len()),
@@ -111,6 +114,7 @@ impl Known {
         let words = |l: &Lane, sending: bool| (level(l.state), match l.state {
             State::SignIn if sending => t!("Cannot send. See why").to_string(),
             State::SignIn => t!("Sign in again to get mail").into(),
+            State::NoBridge => t!("Bridge is not running, {}", next(l, now)),
             State::Busy => t!("Server busy, {}", next(l, now)),
             State::Silent if sending => t!("Cannot send, {}", next(l, now)),
             State::Silent => t!("Not answering, {}", next(l, now)),
@@ -134,6 +138,8 @@ impl Known {
             None => l.state != State::Fetching && l.ok_at.is_some_and(|t| now - t > OLD),
         }).collect();
         if let Some((a, l)) = late.iter().find(|x| x.1.state == State::SignIn) { return Some((Level::Act, t!("{} needs you to sign in. {}", a.title(), missing(l, now)), Some(a.id))); }
+        // One program on this computer, and one thing to do.
+        if let [(_, l), ..] = &late[..] { if late.iter().all(|x| x.1.state == State::NoBridge) { return Some((Level::Trouble, t!("Proton Mail Bridge is not running. Start it on this computer, and mail works again. {}", missing(l, now)), None)); } }
         match &late[..] {
             [] => None,
             [(a, l)] => Some((Level::Trouble, format!("{}{}{}", if l.trouble.is_some() { says(a.title(), l.state, false) } else { t!("{} was not checked for a while", a.title()) }, t!(". "), missing(l, now)), None)),
@@ -154,6 +160,7 @@ pub fn lane(l: &Lane, h: &Health, sending: bool, now: i64) -> (Level, String) {
         State::Ok => (Level::Fine, { let when = l.ok_at.map_or(t!("not checked yet").into(), |t| ago(t, now)); if sending { t!("Works, last answer {when}") } else { t!("Up to date, {when}") } }),
         State::Offline => (Level::Trouble, t!("{} is offline{since}", HERE)),
         State::Silent => (Level::Trouble, t!("The server does not answer{since}, {then}")),
+        State::NoBridge => (Level::Trouble, t!("Proton Mail Bridge is not running{since}, {then}")),
         State::Busy => (Level::Trouble, t!("The server asks to wait{since}, {then}")),
         State::SignIn if sending => (Level::Act, t!("The server does not let you send{since}")),
         State::SignIn => (Level::Act, t!("The server refuses the sign-in{since}")),
@@ -243,6 +250,16 @@ mod tests {
         k.network = Some(Network { online: false, since: NOW - 60_000 });
         assert_eq!(first(&k, &a).1, format!("Offline since {}", at(NOW - 60_000, NOW)));
         assert_eq!(k.problem(&a[0], NOW), None, "not the fault of one account");
+    }
+
+    #[test]
+    fn a_bridge_that_was_quit_is_named_and_what_to_do() {
+        let (a, mut k) = world();
+        for x in &a[..2] { fail(&mut k, x.id, State::NoBridge, LASTS, 7_000); k.health.get_mut(&x.id).unwrap().sending.failed(State::NoBridge, "x".into(), NOW, NOW); }
+        assert_eq!(k.lines(&a, NOW).into_iter().map(|l| l.1).collect::<Vec<_>>(), ["Proton Mail Bridge is not running, trying again in 7 s"]);
+        let b = k.banner(&a.iter().collect::<Vec<_>>(), &a, LASTS, NOW).unwrap();
+        assert!(b.1.starts_with("Proton Mail Bridge is not running. Start it on this computer") && b.1.contains("may be missing") && b.2.is_none(), "{b:?}");
+        assert_eq!(k.problem(&a[0], NOW).unwrap().1, "Bridge is not running, trying again in 7 s");
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
 use crate::services::{registration_key, Registration, Services};
 use ugot_core::{Account, AuthKind, Endpoint, Protocol, Provider, Security, ServerSettings};
-use ugot_mail::hosts::{self, Host, Secret, HOSTS};
-use ugot_mail::{Certificate, Discovery, Login, Refused, Source};
+use ugot_mail::hosts::{self, is_here as is_local, Host, Policy, Secret, HOSTS};
+use ugot_mail::{BridgeServer, Certificate, Discovery, Login, Refused, Source};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -43,6 +43,8 @@ struct Fields {
     in_host: Entity<InputState>, in_port: Entity<InputState>, out_host: Entity<InputState>, out_port: Entity<InputState>,
     username: Entity<InputState>, out_username: Entity<InputState>, out_password: Entity<InputState>, jmap: Entity<InputState>,
     client_id: Entity<InputState>, client_secret: Entity<InputState>,
+    /// The name of a server that runs Bridge.
+    server: Entity<InputState>,
     /// What the new account is called here, and its group.
     title: Entity<InputState>, group: Entity<InputState>,
 }
@@ -56,6 +58,12 @@ pub struct Connect {
     security: [Security; 2],
     trusted: [Option<String>; 2],
     own_login: bool,
+    /// The servers in the form are Bridge.
+    bridge: bool,
+    /// Bridge runs on a server and not on this computer.
+    remote: bool,
+    /// What that server, by its name as typed, says of itself.
+    reached: Option<(String, BridgeServer)>,
     /// The server fields are open.
     manual: bool,
     found: Option<Discovery>,
@@ -90,7 +98,6 @@ fn implied(port: u16) -> Option<Security> {
     match port { 993 | 995 | 465 => Some(Security::Tls), 143 | 110 | 587 => Some(Security::StartTls), _ => None }
 }
 fn is_name(s: &str) -> bool { s.contains('.') && s.parse::<std::net::IpAddr>().is_err() && s.split('.').all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) }
-fn is_local(host: &str) -> bool { host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback()) }
 
 /// A server name as people paste it: "imaps://imap.x.com:993/" holds a port too.
 fn split_host(s: &str) -> (String, Option<u16>) {
@@ -173,7 +180,7 @@ impl Connect {
             in_host: field("imap.example.com", false, cx), in_port: field("993", false, cx), out_host: field("smtp.example.com", false, cx), out_port: field("465", false, cx),
             username: field(t!("Usually your address"), false, cx), out_username: field(t!("User name"), false, cx), out_password: field(t!("The same password"), true, cx),
             jmap: field("https://mail.example.com/.well-known/jmap", false, cx),
-            client_id: field("00000000-0000-0000-0000-000000000000", false, cx), client_secret: field(t!("Client secret"), true, cx),
+            client_id: field("00000000-0000-0000-0000-000000000000", false, cx), client_secret: field(t!("Client secret"), true, cx), server: field("bridge.example.com", false, cx),
             title: field(t!("Its address"), false, cx), group: field(t!("None"), false, cx),
         };
         let enter = |e: &InputEvent| matches!(e, InputEvent::PressEnter { .. });
@@ -181,7 +188,7 @@ impl Connect {
             cx.subscribe_in(&f.email, window, move |this, _, e: &InputEvent, window, cx| if enter(e) { this.forward(window, cx) }),
             cx.subscribe_in(&f.client_id, window, move |this, _, e: &InputEvent, _, cx| if enter(e) { this.register(cx) }),
         ];
-        for x in [&f.password, &f.name, &f.username, &f.jmap, &f.in_host, &f.out_host, &f.out_password] {
+        for x in [&f.password, &f.name, &f.username, &f.jmap, &f.in_host, &f.out_host, &f.out_password, &f.server] {
             subs.push(cx.subscribe_in(x, window, move |this, _, e: &InputEvent, _, cx| if enter(e) { this.connect(cx) }));
         }
         for x in [&f.title, &f.group] {
@@ -211,7 +218,7 @@ impl Connect {
         let me = services.store.accounts().ok().and_then(|a| a.first().map(|a| a.name.clone())).filter(|n| !n.is_empty())
             .unwrap_or_else(|| crate::system::full_name());
         f.name.update(cx, |s, cx| s.set_value(me, window, cx));
-        let mut this = Self { services, purpose: purpose.clone(), page: Page::Address, f, protocol: Protocol::Imap, security: [Security::Tls, Security::Tls], trusted: [None, None], own_login: false,
+        let mut this = Self { services, purpose: purpose.clone(), page: Page::Address, f, protocol: Protocol::Imap, security: [Security::Tls, Security::Tls], trusted: [None, None], own_login: false, bridge: false, remote: false, reached: None,
             manual: false, found: None, all: false, check: None, busy: false, added: vec![], placing: None, resume: None, note: None, work: None, focus: cx.focus_handle(), refocus: true, scroll: ScrollHandle::new(), _subs: subs };
         match purpose {
             Purpose::Add => {}
@@ -219,6 +226,13 @@ impl Connect {
                 this.f.email.update(cx, |s, cx| s.set_value(a.email.clone(), window, cx));
                 this.f.name.update(cx, |s, cx| s.set_value(a.name.clone(), window, cx));
                 this.fill(&a.settings, window, cx);
+                this.bridge = hosts::of(&a.email, &a.settings).is_some_and(Host::is_bridge);
+                // Known already, so it is only asked again when another name is typed.
+                if this.remote {
+                    let name = a.settings.incoming.host.clone();
+                    this.f.server.update(cx, |s, cx| s.set_value(name.clone(), window, cx));
+                    this.reached = Some((name, BridgeServer { incoming: a.settings.incoming.clone(), outgoing: a.settings.outgoing.clone(), setup: None }));
+                }
                 this.manual = matches!(this.purpose, Purpose::Servers(_));
                 this.page = match (&a.auth, a.provider) { (AuthKind::OAuth, Provider::Microsoft) => Page::Microsoft, (_, Provider::Google) if !this.manual => Page::Google, _ => Page::Login };
             }
@@ -263,11 +277,19 @@ impl Connect {
         self.security = [s.incoming.security.clone(), s.outgoing.security.clone()];
         self.trusted = [s.incoming.trusted.clone(), s.outgoing.trusted.clone()];
         self.own_login = s.outgoing_username.is_some();
+        (self.bridge, self.remote) = (s.bridge, s.bridge && !is_local(&s.incoming.host));
     }
+    /// Whether the page asks for a server with Bridge by its name, instead of showing all servers.
+    fn by_name(&self) -> bool { self.remote && !matches!(self.purpose, Purpose::Servers(_)) }
 
     /// The typed servers, or what is missing.
     fn settings(&self, cx: &App) -> std::result::Result<ServerSettings, &'static str> {
         let email = self.text(&self.f.email, cx);
+        if self.by_name() {
+            let (_, s) = self.reached.as_ref().ok_or(t!("Enter the name of the server, such as bridge.example.com"))?;
+            let end = |i: usize, e: &Endpoint| Endpoint { trusted: self.trusted[i].clone().filter(|_| is_local(&e.host)), ..e.clone() };
+            return Ok(ServerSettings { bridge: true, ..ServerSettings::imap(end(0, &s.incoming), end(1, &s.outgoing), email) })
+        }
         // Left empty, it is what this provider wants, which is usually the address.
         let usual = self.host(cx).map(|h| h.settings(&email)).unwrap_or_else(|| known(Provider::Google));
         let typed = Some(self.text(&self.f.username, cx)).filter(|u| !u.is_empty());
@@ -289,7 +311,7 @@ impl Connect {
         }
         let out = Some(self.text(&self.f.out_username, cx)).filter(|u| self.own_login && !u.is_empty()).or(usual_out);
         if self.own_login && out.is_none() { return Err(t!("Enter the user name for the outgoing server")) }
-        Ok(ServerSettings { protocol: self.protocol, outgoing_username: out,
+        Ok(ServerSettings { protocol: self.protocol, outgoing_username: out, bridge: self.host(cx).is_some_and(Host::is_bridge),
             ..ServerSettings::imap(end(Side::In, &self.f.in_host, t!("Enter the incoming server"))?, end(Side::Out, &self.f.out_host, t!("Enter the outgoing server"))?, username) })
     }
 
@@ -320,7 +342,9 @@ impl Connect {
     fn found(&mut self, d: Discovery, window: &mut Window, cx: &mut Context<Self>) {
         let host = d.name.as_deref().and_then(|n| HOSTS.iter().find(|h| h.name == n));
         if let Some(h) = host.filter(|h| h.is_closed()) { return self.go(Page::Closed(h), cx) }
-        let best = d.options.first().map(|f| f.settings.clone());
+        let mut best = d.options.first().map(|f| f.settings.clone());
+        // Looked up for nobody in particular: the name follows from the address that is typed next.
+        if self.text(&self.f.email, cx).is_empty() { if let Some(b) = &mut best { b.username.clear() } }
         if d.provider != Provider::Imap {
             self.fill(&best.unwrap_or_else(|| known(d.provider)), window, cx);
             self.go(if d.provider == Provider::Google { Page::Google } else { Page::Microsoft }, cx);
@@ -357,12 +381,33 @@ impl Connect {
     /// Who runs the server in the form. A server on this computer is Bridge only when the address says so.
     fn host(&self, cx: &App) -> Option<&'static Host> {
         if self.protocol == Protocol::Jmap { return None }
+        if self.remote { return HOSTS.iter().find(|h| h.is_bridge()) }
         let h = hosts::by_server(&split_host(&self.f.in_host.read(cx).value()).0)?;
-        let named = self.found.as_ref().is_some_and(|d| d.name.as_deref() == Some(h.name)) || hosts::by_domain(self.text(&self.f.email, cx).rsplit('@').next().unwrap_or_default()) == Some(h);
+        let named = self.bridge || self.found.as_ref().is_some_and(|d| d.name.as_deref() == Some(h.name)) || hosts::by_domain(self.text(&self.f.email, cx).rsplit('@').next().unwrap_or_default()) == Some(h);
         (!h.is_bridge() || named).then_some(h)
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
+        // A server is asked where its mail is each time, unless the account has it already.
+        let asked = self.text(&self.f.server, cx);
+        let known = !matches!(self.purpose, Purpose::Add) && self.reached.as_ref().is_some_and(|r| r.0 == asked);
+        if !self.by_name() || known { return self.begin(cx) }
+        if self.busy || self.page != Page::Login { return }
+        let bad = if !ugot_core::actions::valid_email(&self.text(&self.f.email, cx)) { Some(t!("Enter a full address, such as you@example.com")) } else if asked.is_empty() { Some(t!("Enter the name of the server, such as bridge.example.com")) } else if self.f.password.read(cx).value().is_empty() { Some(t!("Enter the password")) } else { None };
+        if let Some(t) = bad { return self.say(t, true, cx) }
+        let Some(engine) = self.services.engine.clone() else { return self.say(t!("The demo mailbox cannot connect to real accounts"), true, cx) };
+        (self.note, self.busy, self.check) = (None, true, Some([Half::Waiting, Half::Waiting]));
+        self.work = Some(cx.spawn(async move |this, cx| {
+            let r = engine.bridge_server(asked.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match r { Ok(s) => { this.reached = Some((asked, s)); this.begin(cx) } Err(e) => { this.check = None; this.say(e.to_string(), true, cx) } }
+            });
+        }));
+        cx.notify();
+    }
+    /// Signs in with what the page has now.
+    fn begin(&mut self, cx: &mut Context<Self>) {
         if self.busy || !matches!(self.page, Page::Login | Page::Google) { return }
         let email = self.text(&self.f.email, cx);
         if !ugot_core::actions::valid_email(&email) { return self.say(t!("Enter a full address, such as you@example.com"), true, cx) }
@@ -483,6 +528,7 @@ impl Connect {
         let field = match self.page {
             Page::Address | Page::Microsoft => &self.f.email,
             Page::Login | Page::Google if no_address => &self.f.email,
+            Page::Login if self.by_name() && self.text(&self.f.server, cx).is_empty() => &self.f.server,
             Page::Login if self.manual && self.text(&self.f.in_host, cx).is_empty() => &self.f.in_host,
             Page::Login | Page::Google => &self.f.password,
             Page::Register(_) => &self.f.client_id,
@@ -526,6 +572,35 @@ impl Connect {
             .child(div().flex_1().min_w_0().child(text.to_string()))
             .children(button.map(|(id, label, url)| Button::new(id).small().outline().label(label).on_click(move |_, _, cx| cx.open_url(&url))))
     }
+    /// What the company asks of its customers, in a frame of its own, so that nobody takes it for a whim of Ugot's.
+    fn notice(&self, name: &'static str, text: String, url: &'static str, cx: &App) -> impl IntoElement {
+        let c = cx.theme().colors;
+        let title = t!("This is {name}’s rule, not Ugot’s");
+        h_flex().id("policy").role(Role::Alert).aria_label(format!("{title}. {text}")).items_start().gap_3().p_4().rounded_lg().border_1().border_color(c.warning).bg(c.warning.opacity(0.08))
+            .child(div().flex_none().pt(px(2.)).child(Icon::new(IconName::Info).text_color(c.warning)))
+            .child(v_flex().flex_1().min_w_0().gap_2().child(div().font_weight(FontWeight::SEMIBOLD).child(title)).child(text)
+                .child(h_flex().child(Button::new("policy-page").small().outline().label(t!("What {} says", name)).on_click(move |_, _, cx| cx.open_url(url)))))
+            .test_support()
+    }
+    fn policy(&self, name: &'static str, (text, url): Policy, cx: &App) -> Option<impl IntoElement> {
+        // Whoever only changes servers has done all that.
+        (!text.is_empty() && !matches!(self.purpose, Purpose::Servers(_))).then(|| self.notice(name, ugot_core::lang::fill(text, &[("name", name.into())]), url, cx))
+    }
+    /// Proton Mail on all devices: Bridge on a server, and what that means.
+    fn by_server(&self, cx: &mut Context<Self>) -> Div {
+        let refused = self.check.iter().flatten().any(|h| matches!(h, Half::Refused(_)));
+        let page = self.reached.as_ref().and_then(|r| r.1.setup.clone());
+        let c = cx.theme().colors;
+        v_flex().gap_4()
+            .child(div().child(t!("The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.")))
+            .child(self.checks(cx))
+            .when(refused, |d| d.child(v_flex().gap_3().p_4().rounded_lg().bg(c.muted).child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Did you use the device password?")))
+                .children(page.map(|url| h_flex().child(Button::new("server-page").small().outline().label(t!("Open the server’s page")).on_click(move |_, _, cx| cx.open_url(&url)))))))
+            .child(self.row(t!("Server with Bridge"), &self.f.server, cx))
+            .child(self.secret(t!("Device password"), &self.f.password, cx))
+            .child(div().text_xs().text_color(c.muted_foreground).child(t!("You get the device password from that server. Your Proton password does not work here.")))
+    }
+
     /// Each server's answer, then how to get the password this provider wants. It
     /// stands above the password field, because that is what has to change.
     fn guidance(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -570,16 +645,16 @@ impl Connect {
     /// Said plainly, instead of a form that can never work.
     fn closed_page(&mut self, h: &'static Host, cx: &mut Context<Self>) -> Div {
         v_flex().gap_5()
-            .child(self.heading(&t!("{} does not let other mail apps in", h.name), Some(tr(h.closed).into()), cx))
-            .child(h_flex().gap_2()
-                .child(Button::new("other-address").primary().label(t!("Use another address")).on_click(cx.listener(|this, _, _, cx| this.go(Page::Address, cx))))
-                .child(Button::new("why").outline().label(t!("What {} says", h.name)).on_click(|_, _, cx| cx.open_url(h.help))))
+            .child(self.heading(&t!("{} does not let other mail apps in", h.name), None, cx))
+            .child(self.notice(h.name, tr(h.closed).into(), h.help, cx))
+            .child(h_flex().child(Button::new("other-address").primary().label(t!("Use another address")).on_click(cx.listener(|this, _, _, cx| this.go(Page::Address, cx)))))
     }
 
     fn google_page(&mut self, cx: &mut Context<Self>) -> Div {
         let ready = self.services.registration(Provider::Google).is_some();
         v_flex().gap_5()
-            .child(self.heading(if matches!(self.purpose, Purpose::Add) { t!("Connect Google") } else { t!("Sign in again") }, Some(t!("Gmail and Google Workspace. Google wants an app password here, not your normal password.").into()), cx))
+            .child(self.heading(if matches!(self.purpose, Purpose::Add) { t!("Connect Google") } else { t!("Sign in again") }, Some(t!("Gmail and Google Workspace").into()), cx))
+            .children(self.policy("Google", HOSTS.iter().find(|h| h.name == "Google").map_or(("", ""), |h| h.policy), cx))
             .child(self.row(t!("Address"), &self.f.email, cx))
             .when(ready, |d| d.child(Button::new("google").primary().w_full().label(t!("Sign in with Google")).on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Google, cx))))
                 .child(div().text_color(cx.theme().muted_foreground).child(t!("Or with an app password:"))))
@@ -592,6 +667,7 @@ impl Connect {
     fn microsoft_page(&mut self, cx: &mut Context<Self>) -> Div {
         v_flex().gap_5()
             .child(self.heading(t!("Connect Outlook"), Some(t!("Outlook.com, Hotmail, Live and Microsoft 365. Microsoft asks for your password on its own page, and Ugot never sees it.").into()), cx))
+            .children(self.policy("Microsoft", hosts::MICROSOFT, cx))
             .child(self.row(t!("Address"), &self.f.email, cx))
             .child(Button::new("microsoft").primary().w_full().label(t!("Sign in with Microsoft")).on_click(cx.listener(|this, _, _, cx| this.sign_in(Provider::Microsoft, cx))))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t!("Your browser opens. Allow Ugot on Microsoft’s page, and you come back here.")))
@@ -626,16 +702,28 @@ impl Connect {
         };
         let options: Vec<_> = self.found.iter().flat_map(|d| &d.options).map(|f| f.settings.protocol).collect();
         let host = if self.protocol == Protocol::Jmap { self.text(&self.f.jmap, cx).trim_start_matches("https://").split('/').next().unwrap_or_default().to_string() } else { self.text(&self.f.in_host, cx) };
-        let help = self.host(cx);
+        let (help, adding) = (self.host(cx), matches!(self.purpose, Purpose::Add));
         let token = self.protocol == Protocol::Jmap && host.ends_with("fastmail.com");
         v_flex().gap_5()
             .child(self.heading(&title, text, cx))
-            .children(self.found.as_ref().and_then(|d| d.note.clone()).map(|n| div().p_3().rounded_lg().bg(c.muted).child(n)))
-            .when(matches!(self.purpose, Purpose::Add), |d| d.child(h_flex().gap_3().child(self.row(t!("Address"), &self.f.email, cx)).child(self.row(t!("Your name"), &self.f.name, cx))))
-            .children(self.guidance(cx))
+            .children(help.filter(|_| !self.manual).and_then(|h| self.policy(h.name, h.policy, cx)))
+            .when(help.is_some_and(Host::is_bridge) && adding, |d| {
+                let on = self.remote;
+                d.child(v_flex().gap_2().child(div().font_weight(FontWeight::MEDIUM).child(t!("Where does Bridge run?"))).child(h_flex().child(self.choice("Bridge", vec![(false, t!("On this computer"), !on), (true, t!("On a server"), on)], cx, |this, on, _, cx| {
+                    if this.busy || this.remote == on { return }
+                    // Either way it is Bridge.
+                    (this.remote, this.bridge, this.check, this.note, this.manual, this.refocus) = (on, true, None, None, false, true);
+                    cx.notify()
+                }))))
+            })
+            .children(self.found.as_ref().filter(|_| !self.by_name()).and_then(|d| d.note.clone()).map(|n| div().p_3().rounded_lg().bg(c.muted).child(n)))
+            .when(adding, |d| d.child(h_flex().gap_3().child(self.row(t!("Address"), &self.f.email, cx)).child(self.row(t!("Your name"), &self.f.name, cx))))
+            .map(|d| if self.by_name() { d.child(self.by_server(cx)) } else { d.children(self.guidance(cx))
             .when(token, |d| d.child(self.step(1, t!("Under Connected apps & API tokens, create an API token for JMAP with access to email"), Some(("token", t!("Create API token"), "https://app.fastmail.com/settings/security".into())), cx)))
-            .child(self.secret(match (self.protocol, help.map(|h| h.secret)) { (Protocol::Jmap, _) => t!("Password or API token"), (_, Some(Secret::App)) => t!("App password"), (_, Some(Secret::Code)) => t!("Authorization code"), (_, Some(Secret::Either)) => t!("Password or app password"), (_, Some(Secret::Bridge)) => t!("Password from Bridge"), _ => t!("Password") }, &self.f.password, cx))
-            .child(if self.manual { self.servers(cx) } else { self.summary(&options, cx) })
+            .child(self.secret(if self.remote { t!("Device password") } else { match (self.protocol, help.map(|h| h.secret)) { (Protocol::Jmap, _) => t!("Password or API token"), (_, Some(Secret::App)) => t!("App password"), (_, Some(Secret::Code)) => t!("Authorization code"), (_, Some(Secret::Either)) => t!("Password or app password"), (_, Some(Secret::Bridge)) => t!("Password from Bridge"), _ => t!("Password") } }, &self.f.password, cx))
+            .child(if self.manual { self.servers(cx) } else { self.summary(&options, cx) }) })
+            // It follows the server that is typed, so it must not push that field away.
+            .children(help.filter(|_| self.manual).and_then(|h| self.policy(h.name, h.policy, cx)))
             .child(self.connect_button(true, cx))
     }
 
@@ -716,6 +804,8 @@ impl Connect {
         use ugot_mail::CertificateProblem as P;
         let c = cx.theme().colors;
         let local = is_local(&x.host);
+        // Nothing but a valid certificate will do for a server that many devices reach.
+        let strict = self.remote && !local;
         let why = match x.problem {
             P::SelfSigned | P::UnknownIssuer if local => if cfg!(target_os = "macos") { t!("No authority vouches for this certificate. That is normal for a server on your own Mac, such as Proton Mail Bridge.") } else { t!("No authority vouches for this certificate. That is normal for a server on your own computer, such as Proton Mail Bridge.") },
             P::SelfSigned | P::UnknownIssuer => t!("No authority vouches for this certificate. That is common with your own server, but someone could also be intercepting the connection."),
@@ -727,10 +817,11 @@ impl Connect {
         let fact = |k: &'static str, v: String| h_flex().gap_3().items_start().text_xs().child(div().w(px(80.)).flex_none().text_color(c.muted_foreground).child(k)).child(div().flex_1().min_w_0().child(v));
         let print = x.sha256.to_uppercase().as_bytes().chunks(4).map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join(" ");
         v_flex().gap_2().p_4().rounded_lg().border_1().border_color(c.danger)
-            .child(div().font_weight(FontWeight::MEDIUM).child(t!("Do you trust {}?", x.host))).child(why)
+            .child(div().font_weight(FontWeight::MEDIUM).child(if strict { t!("{} cannot prove who it is", x.host) } else { t!("Do you trust {}?", x.host) })).child(why)
             .child(fact(t!("Issued to"), x.issued_to.clone())).child(fact(t!("Issued by"), x.issued_by.clone())).child(fact("SHA-256", print))
             .child(div().text_xs().text_color(c.muted_foreground).child(t!("Your password has not been sent.")))
-            .when(x.problem.may_be_trusted(), |d| d.child(h_flex().gap_2()
+            .when(strict, |d| d.child(t!("A server with Bridge needs a valid certificate. Whoever runs it has to set that up.")))
+            .when(!strict && x.problem.may_be_trusted(), |d| d.child(h_flex().gap_2()
                 // Shared hosting: the server is the host's, under the customer's name. The user decides, since anyone
                 // in between could hold a valid certificate for a name of their own.
                 .when(x.problem == P::OtherName && is_name(&x.issued_to), |d| { let name = x.issued_to.clone();
