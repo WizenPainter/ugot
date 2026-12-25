@@ -10,6 +10,7 @@ extern crate ugot_say;
 
 mod bcc;
 mod discover;
+pub mod hosts;
 pub mod health;
 mod imap;
 mod jmap;

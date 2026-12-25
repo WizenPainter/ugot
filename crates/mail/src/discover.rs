@@ -1,6 +1,6 @@
 //! Working out how to connect from the address alone. Only its domain is ever sent anywhere.
 
-use crate::{imap::Imap, oauth::Services, smtp::Smtp, trust::Judge, Discovery, Error, Found, Result, Source};
+use crate::{hosts::{self, Host}, imap::Imap, oauth::Services, smtp::Smtp, trust::Judge, Discovery, Error, Found, Result, Source};
 use ugot_core::{Endpoint, Protocol, Provider, Security, ServerSettings};
 use futures_util::{future::join_all, stream::FuturesUnordered, StreamExt};
 use hickory_resolver::{proto::rr::{RData, RecordType}, TokioResolver};
@@ -10,6 +10,8 @@ use url::Url;
 
 /// For what the domain itself says, and again for what others know and what answers.
 const PATIENCE: Duration = Duration::from_millis(3500);
+/// For this computer, which answers at once or not at all.
+const BRIEF: Duration = Duration::from_millis(900);
 const MAX_BODY: usize = 256 << 10;
 
 /// What discovery asks of the outside world.
@@ -127,16 +129,20 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     let domain = domain.as_str();
 
     let hosted = |provider, personal| Discovery { provider, name: None, options: vec![Found { settings: services.settings(provider, &email, personal), source: Source::Known }], note: None };
-    let own = |incoming, outgoing, note: Option<&str>| Discovery { provider: Provider::Imap, name: None, options: vec![Found { settings: ServerSettings::imap(incoming, outgoing, &email), source: Source::Known }], note: note.map(Into::into) };
-    let proton = || {
-        let bridge = |port| Endpoint::new("127.0.0.1", port, Security::StartTls);
-        Discovery { name: Some("Proton Mail".into()), ..own(bridge(1143), bridge(1025), Some("Proton needs Proton Mail Bridge running on this computer. Use the password that Bridge shows, not your Proton password, and trust the certificate that Bridge made for itself.")) }
+    let own = |incoming, outgoing| Discovery { provider: Provider::Imap, name: None, options: vec![Found { settings: ServerSettings::imap(incoming, outgoing, &email), source: Source::Known }], note: None };
+    let known = async |h: &'static Host| {
+        let mut d = Discovery { provider: Provider::Imap, name: Some(h.name.into()), options: vec![], note: None };
+        if h.is_closed() { return d }
+        let mut settings = h.settings(&email);
+        if h.is_bridge() && !bridge(net, &mut settings).await { d.note = Some(t!("Proton Mail Bridge does not answer on this computer yet. Start it, then go on here.").into()) }
+        d.options.push(Found { settings, source: Source::Known });
+        if h.name == "Fastmail" { let at = Endpoint::new("api.fastmail.com", 443, Security::Tls); d.options.push(Found { source: Source::Known, settings: ServerSettings { protocol: Protocol::Jmap, jmap_url: Some("https://api.fastmail.com/.well-known/jmap".into()), ..ServerSettings::imap(at.clone(), at, &email) } }) }
+        d
     };
     match domain {
         "gmail.com" | "googlemail.com" => return Ok(hosted(Provider::Google, true)),
-        "pm.me" | "proton.me" | "protonmail.com" => return Ok(proton()),
         d if ["hotmail.", "outlook.", "live.", "msn.", "passport."].iter().any(|p| d.starts_with(p)) => return Ok(hosted(Provider::Microsoft, true)),
-        _ => {}
+        d => if let Some(h) = hosts::by_domain(d) { return Ok(known(h).await) }
     }
 
     let autodiscover = format!("autodiscover.{domain}");
@@ -152,11 +158,12 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     let at = |suffixes: &[&str]| mx.iter().any(|h| suffixes.iter().any(|s| h.ends_with(s)));
     if at(&[".google.com", ".googlemail.com"]) { return Ok(hosted(Provider::Google, false)); }
     if at(&[".outlook.com", ".mx.microsoft"]) { return Ok(hosted(Provider::Microsoft, false)); }
-    if at(&[".protonmail.ch"]) { return Ok(proton()); }
+    // These have no servers of the usual kind, so nothing that is published could help.
+    if let Some(h) = hosts::by_mx(&mx).filter(|h| h.is_closed() || h.is_bridge()) { return Ok(known(h).await); }
     // us2.mx1.mailhostbox.com → us2.imap.mailhostbox.com
     let cluster = mx.iter().find_map(|h| h.strip_suffix(".mailhostbox.com")?.split_once(".mx").map(|(c, _)| c.to_string()));
     if let Some(c) = cluster.filter(|c| !c.contains('.')) {
-        return Ok(own(Endpoint::new(format!("{c}.imap.mailhostbox.com"), 993, Security::Tls), Endpoint::new(format!("{c}.smtp.mailhostbox.com"), 587, Security::StartTls), None));
+        return Ok(own(Endpoint::new(format!("{c}.imap.mailhostbox.com"), 993, Security::Tls), Endpoint::new(format!("{c}.smtp.mailhostbox.com"), 587, Security::StartTls)));
     }
 
     let (web, dns, jmap, autodiscover) = match early { Some(s) => s, None => said.await };
@@ -164,6 +171,7 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     if !found.complete() {
         // The mail is behind a filter, but Outlook is told where the mailbox is.
         if autodiscover.is_some_and(|c| c == "autodiscover.outlook.com" || c.ends_with(".outlook.com")) { return Ok(hosted(Provider::Microsoft, false)); }
+        if let Some(h) = hosts::by_mx(&mx) { return Ok(known(h).await); }
         let mut listed = pin!(directory(net, domain, &mx, &email));
         let mut tried = pin!(timeout(PATIENCE, probe(net, domain, &mx, &email)));
         let (listed, tried) = tokio::select! {
@@ -175,17 +183,22 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     }
     let name = found.name.clone();
     let options = found.options();
-    let note = options.first().and_then(|o| app_password(&o.settings.incoming.host)).map(Into::into);
-    Ok(Discovery { provider: Provider::Imap, name, options, note })
+    // Reached under a name of its own, it is still a company we know.
+    let name = name.or_else(|| hosts::by_server(&options.first()?.settings.incoming.host).map(|h| h.name.into()));
+    Ok(Discovery { provider: Provider::Imap, name, options, note: None })
 }
 
-/// Providers that refuse the usual password in mail apps.
-fn app_password(host: &str) -> Option<&'static str> {
-    let at = |d: &str| host == d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.'));
-    if at("mail.me.com") { return Some("iCloud needs an app-specific password. Create one at account.apple.com under Sign-In and Security."); }
-    if at("mail.yahoo.com") || at("mail.aol.com") { return Some("Yahoo and AOL need an app password. Create one in your account's security settings."); }
-    if at("fastmail.com") { return Some("Fastmail needs an app password. Create one under Settings, Privacy & Security."); }
-    None
+/// Bridge takes the next free port when its own is in use, and can be told to encrypt from the start. Whether it was found.
+async fn bridge(net: &impl Net, s: &mut ServerSettings) -> bool {
+    let find = async |kind, from: u16| {
+        let tries: Vec<Endpoint> = [Security::StartTls, Security::Tls].into_iter().flat_map(|e| (from..from + 5).map(move |p| Endpoint::new("127.0.0.1", p, e.clone()))).collect();
+        first(tries.into_iter().map(|ep| async move { (timeout(BRIEF, net.answers(kind, &ep)).await.unwrap_or(Answer::None) != Answer::None).then_some(ep) })).await
+    };
+    let (i, o) = tokio::join!(find(Kind::Imap, s.incoming.port), find(Kind::Smtp, s.outgoing.port));
+    let there = i.is_some() && o.is_some();
+    if let Some(i) = i { s.incoming = i }
+    if let Some(o) = o { s.outgoing = o }
+    there
 }
 
 /// The first of these, by place, that has something, however slowly it answers.
@@ -336,6 +349,21 @@ mod tests {
         assert_eq!((hosts(imap(&f)), imap(&f).source), (("us2.imap.mailhostbox.com", 993, "us2.smtp.mailhostbox.com", 587), Source::Known));
         let d = Fake::default().find("a@pm.me").unwrap();
         assert!(d.note.unwrap().contains("Bridge") && d.options[0].settings.incoming == Endpoint::new("127.0.0.1", 1143, Security::StartTls));
+        // Its usual port was taken, and it was told to encrypt from the start.
+        let f = Fake { mx: vec!["mail.protonmail.ch"], open: vec![("127.0.0.1", 1144, Answer::BadCertificate), ("127.0.0.1", 1025, Answer::BadCertificate)], ..Fake::default() };
+        let d = f.find("a@b.com").unwrap();
+        assert_eq!((hosts(imap(&d)), d.note.as_deref(), d.name.as_deref()), (("127.0.0.1", 1144, "127.0.0.1", 1025), None, Some("Proton Mail")));
+        // Known without asking anyone.
+        let f = Fake::default();
+        let d = f.find("a@naver.com").unwrap();
+        assert_eq!((hosts(imap(&d)), f.asked.lock().unwrap().len()), (("imap.naver.com", 993, "smtp.naver.com", 465), 0));
+        let d = Fake { mx: vec!["mxbiz1.qq.com"], ..Fake::default() }.find("a@b.com").unwrap();
+        assert_eq!(hosts(imap(&d)), ("imap.exmail.qq.com", 993, "smtp.exmail.qq.com", 465));
+        // What the domain itself says still comes first.
+        let f = Fake { mx: vec!["mx1.titan.email"], pages: vec![("https://autoconfig.b.com/mail/config-v1.1.xml", 200, CONFIG.into())], ..Fake::default() };
+        assert_eq!(imap(&f.find("a@b.com").unwrap()).source, Source::Published);
+        // No way in for anyone.
+        for (e, mx) in [("a@tuta.com", vec![]), ("a@b.com", vec!["work-mx.app.hey.com"])] { let d = Fake { mx, ..Fake::default() }.find(e).unwrap(); assert!(d.options.is_empty() && d.name.is_some(), "{e}") }
         for bad in ["nobody", "a@127.0.0.1", "a@[::1]", "a@x.local", "a@b/c.com", "a@b.com:1"] { assert!(Fake::default().find(bad).is_err(), "{bad}"); }
     }
 
