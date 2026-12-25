@@ -1,6 +1,7 @@
 //! Times as people type them: "tomorrow 9", "in 3 hours", "fri", "24 dec 14:30",
 //! and with a place: "tomorrow morning singapore time", "fri 9am PST".
 
+mod words;
 use crate::format::local;
 use crate::zones::{self, Zone};
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
@@ -55,7 +56,10 @@ fn at_home(w: &[&str], now: i64, morning: u32) -> Option<i64> {
 
 /// Small letters without accents, one form for "9 a.m.", and the few Spanish words that times are made of.
 fn english(typed: &str) -> String {
-    let mut t = format!(" {} ", zones::plain(typed));
+    let code = ugot_core::lang::now().code;
+    let mut t = format!(" {} ", zones::plain(&words::eastern(typed)));
+    // What English says goes everywhere, but "am" is no morning in German, nor "mar" a March in Italian.
+    if !code.starts_with("en") { t = words::european(&t, code) }
     for (from, to) in [(" a.m. ", " am "), (" p.m. ", " pm "), ("a.m. ", "am "), ("p.m. ", "pm "), (" de la manana ", " am "), (" de la tarde ", " pm "), (" de la noche ", " pm "), (" por la manana ", " morning "), (" por la tarde ", " afternoon "), (" por la noche ", " evening "),
         (" the day after tomorrow ", " overmorrow "), (" day after tomorrow ", " overmorrow "), (" pasado manana ", " overmorrow "), (" manana ", " tomorrow "), (" hoy ", " today "), (" esta tarde ", " today afternoon "), (" esta noche ", " tonight "), (" mediodia ", " noon "), (" dentro de ", " in "), (" a las ", " at "), (" a la una ", " at 1 "), (" hora de ", " in "),
         (" lunes ", " monday "), (" martes ", " tuesday "), (" miercoles ", " wednesday "), (" jueves ", " thursday "), (" viernes ", " friday "), (" sabado ", " saturday "), (" domingo ", " sunday "), (" el proximo ", " next "), (" proximo ", " next "), (" la proxima semana ", " next week "), (" proxima semana ", " next week "),

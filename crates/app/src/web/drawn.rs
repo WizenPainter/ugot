@@ -130,7 +130,7 @@ impl MailPage {
     /// The size of everything on the page, 1 being normal.
     pub fn zoom(&self, z: f32) { if self.line.zoom.replace(z) != z { self.line.ask(Ask::Zoom(z as f64)) } }
     pub fn load(&self, html: &str) {
-        let html = html.replace("-apple-system,", t!("system-ui,"));
+        let html = html.replace("-apple-system,", "system-ui,");
         self.line.loaded.set(false);
         // Answers about the page before are of no use any more.
         self.line.waiting.borrow_mut().clear();
@@ -138,7 +138,7 @@ impl MailPage {
         *self.line.html.borrow_mut() = html;
     }
     /// Shows the print dialog, or without it writes a PDF to `to`.
-    pub fn paper(&self, html: &str, to: Option<PathBuf>) { self.line.ask(Ask::Paper { html: html.replace("-apple-system,", t!("system-ui,")), to }) }
+    pub fn paper(&self, html: &str, to: Option<PathBuf>) { self.line.ask(Ask::Paper { html: html.replace("-apple-system,", "system-ui,"), to }) }
 }
 
 impl Page {
@@ -251,7 +251,7 @@ impl Page {
                 for cmd in MENU {
                     let Some(c) = cmd.and_then(|cmd| COMMANDS.iter().find(|c| c.cmd == cmd)) else { menu = menu.separator(); continue };
                     let (cmd, clicks) = (c.cmd, clicks.clone());
-                    menu = menu.item(PopupMenuItem::new(if cmd == Cmd::DeleteMessage { t!("Delete only this message") } else { c.label }).action(Box::new(Do(cmd))).on_click(move |_, _, _| { let _ = clicks.unbounded_send(FromPage::Menu(cmd, id)); }));
+                    menu = menu.item(PopupMenuItem::new(if cmd == Cmd::DeleteMessage { t!("Delete only this message") } else { ugot_core::lang::tr(c.label) }).action(Box::new(Do(cmd))).on_click(move |_, _, _| { let _ = clicks.unbounded_send(FromPage::Menu(cmd, id)); }));
                 }
                 menu
             });

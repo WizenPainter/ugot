@@ -390,14 +390,20 @@ impl Settings {
     fn general_tab(&mut self, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let images = self.services.store.setting::<bool>("always_images").ok().flatten().unwrap_or(false);
+        let chosen: String = self.services.store.setting(crate::LANGUAGE).ok().flatten().unwrap_or_default();
+        let languages = std::iter::once(("", t!("Same as {system}", system = crate::words::system()))).chain(ugot_core::lang::ALL.iter().map(|l| (l.code, l.name.to_string())));
         v_flex().gap_4()
+            .child(div().font_weight(FontWeight::MEDIUM).child(t!("Language")))
+            .child(h_flex().flex_wrap().gap_2().children(languages.map(|(code, name)| Button::new(SharedString::from(format!("language-{code}"))).small().outline().label(name).selected(chosen == code)
+                .on_click(cx.listener(move |this, _, _, cx| crate::change_language(&this.services.store, code, cx))))))
+            .child(div().text_color(muted).pb_4().border_b_1().border_color(cx.theme().border).child(t!("Your mail stays in the language it was written in.")))
             .child(Switch::new("images").checked(images).label(t!("Always show remote images")).on_click(cx.listener(|this, v: &bool, _, cx| { let _ = this.services.store.set_setting("always_images", v); cx.notify() })))
             .child(div().text_color(muted).child(t!("Senders can use images to see when and where you open a message.")))
             .child(self.trouble_switch(cx))
             .when(!crate::STORE, |d| d.child(self.update_switch(cx)))
             .child(h_flex().gap_2().pt_4().border_t_1().border_color(cx.theme().border)
                 .child(Button::new("privacy").small().outline().label(t!("Privacy policy")).on_click(|_, _, cx| cx.open_url("https://ugotmai.co/privacy")))
-                .child(Button::new("write-us").small().ghost().label(t!("hello@ugotmai.co")).accessibility_label(t!("Copy the address for questions")).on_click(cx.listener(|_, _, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string(t!("hello@ugotmai.co").into())); cx.emit(SettingsEvent::Say(t!("Address copied").into())) }))))
+                .child(Button::new("write-us").small().ghost().label("hello@ugotmai.co").accessibility_label(t!("Copy the address for questions")).on_click(cx.listener(|_, _, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string("hello@ugotmai.co".into())); cx.emit(SettingsEvent::Say(t!("Address copied").into())) }))))
             .child(self.inbox_tabs(cx))
     }
 

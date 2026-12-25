@@ -228,7 +228,7 @@ impl Ugot {
 
 fn reads_like_an_introduction(subject: &str, text: &str) -> bool {
     let t = format!(" {} {} ", zones::plain(subject), zones::plain(&text.lines().take_while(|l| !l.starts_with('>')).take(60).collect::<Vec<_>>().join(" ")));
-    [" intro ", " intro:", " introduction", " introducing ", " introduce ", " meet ", t!(" connect you"), t!(" connecting you"), t!(" connect the two"), t!(" put you in touch"), t!(" putting you in touch"), " <> ", t!(" te presento "), t!(" les presento "), t!(" os presento "), " presentaros", " presentarte ", t!(" ponerlos en contacto"), t!(" poneros en contacto")].iter().any(|w| t.contains(w))
+    [" intro ", " intro:", " introduction", " introducing ", " introduce ", " meet ", " connect you", " connecting you", " connect the two", " put you in touch", " putting you in touch", " <> ", " te presento ", " les presento ", " os presento ", " presentaros", " presentarte ", " ponerlos en contacto", " poneros en contacto"].iter().any(|w| t.contains(w))
 }
 
 pub(crate) fn notice(r: &Reminder, store: &Store, prefs: &crate::notify::Prefs, minute: u32) -> Option<SystemNotification> {

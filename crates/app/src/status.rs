@@ -100,7 +100,7 @@ impl Known {
         if let Some((done, all)) = progress { v.push((Level::Working, if all > 0 { t!("Getting mail, {done} of {all}") } else { t!("Getting mail…").into() })); }
         else if well.iter().any(|h| matches!(h.receiving.state, State::Connecting | State::Unknown) && h.receiving.ok_at.is_none_or(|t| now - t > OLD / 2)) { v.push((Level::Working, t!("Connecting…").into())); }
         else if v.is_empty() {
-            if let Some(t) = well.iter().filter_map(|h| h.receiving.ok_at).min() { v.push(if now - t > OLD { (Level::Trouble, t!("Last checked {}", at(t, now))) } else { (Level::Fine, t!("Up to date, {}", ago(t, now))) }); }
+            if let Some(t) = well.iter().filter_map(|h| h.receiving.ok_at).min() { v.push(if now - t > OLD { (Level::Trouble, t!("Last checked {}", at(t, now))) } else { (Level::Fine, t!("Up to date, {when}", when = ago(t, now))) }); }
         }
         v
     }
@@ -145,13 +145,13 @@ fn missing(l: &Lane, now: i64) -> String { l.ok_at.map_or(t!("No mail could be r
 
 /// One direction of one account in the panel.
 pub fn lane(l: &Lane, h: &Health, sending: bool, now: i64) -> (Level, String) {
-    let since = l.trouble.map(|t| format!(" since {}", at(t, now))).unwrap_or_default();
+    let since = l.trouble.map(|t| t!(" since {}", at(t, now))).unwrap_or_default();
     let then = next(l, now);
     match l.state {
         State::Unknown if sending => (Level::Fine, t!("Nothing sent yet, so not tried. Check now tries it").into()),
         State::Unknown | State::Connecting => (Level::Working, t!("Connecting…").into()),
         State::Fetching => (Level::Working, h.progress.map_or(t!("Getting mail…").into(), |(d, n)| t!("Getting mail, {d} of {n}"))),
-        State::Ok => (Level::Fine, format!("{}{}", if sending { t!("Works, last answer ") } else { t!("Up to date, ") }, l.ok_at.map_or(t!("not checked yet").into(), |t| ago(t, now)))),
+        State::Ok => (Level::Fine, { let when = l.ok_at.map_or(t!("not checked yet").into(), |t| ago(t, now)); if sending { t!("Works, last answer {when}") } else { t!("Up to date, {when}") } }),
         State::Offline => (Level::Trouble, t!("{} is offline{since}", crate::words::here_big())),
         State::Silent => (Level::Trouble, t!("The server does not answer{since}, {then}")),
         State::Busy => (Level::Trouble, t!("The server asks to wait{since}, {then}")),

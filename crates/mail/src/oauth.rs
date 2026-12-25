@@ -179,7 +179,7 @@ impl Tokens {
         }
         if status.is_success() { return serde_json::from_slice(&body).map_err(|_| Error::Server(t!("the sign-in service gave an unreadable answer").into())); }
         let e: TokenError = serde_json::from_slice(&body).unwrap_or_default();
-        let text = if !e.error_description.is_empty() { one_line(&e.error_description, 300) } else if !e.error.is_empty() { one_line(&e.error, 300) } else { format!("the sign-in service answered {status}") };
+        let text = if !e.error_description.is_empty() { one_line(&e.error_description, 300) } else if !e.error.is_empty() { one_line(&e.error, 300) } else { t!("the sign-in service answered {status}") };
         Err(if matches!(e.error.as_str(), "invalid_grant" | "interaction_required") { Error::SignIn(text) } else { Error::Server(text) })
     }
 
@@ -290,7 +290,7 @@ async fn answer(mut c: TcpStream, state: &str) -> Option<Result<String>> {
         else if let Some(code) = get("code") { Some(Ok(code)) }
         else { Some(Err(Error::Invalid(match get("error").as_deref() {
             None | Some("access_denied") => "The sign-in was cancelled".into(),
-            Some(e) => format!("The sign-in failed: {}", one_line(&get("error_description").unwrap_or_else(|| e.into()), 300)),
+            Some(e) => t!("The sign-in failed: {}", one_line(&get("error_description").unwrap_or_else(|| e.into()), 300)),
         }))) };
     let (status, text) = match &result {
         Some(Ok(_)) => ("200 OK", "You can close this tab and go back to Ugot."),

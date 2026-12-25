@@ -45,7 +45,7 @@ pub(super) fn conversation(id: i64, me: &Me) -> impl Fn(PopupMenu, &mut Window, 
 
         let (seen, muted) = (this.seen_as(), picked.iter().all(|t| t.muted));
         let (trash, spam) = (seen == View::Trash, seen == View::Spam);
-        let mut menu = if ids.len() > 1 { menu.label(format!("{} conversations", ids.len())) } else {
+        let mut menu = if ids.len() > 1 { menu.label(crate::words::conversations(ids.len())) } else {
             let answer = |label: &'static str, cmd: Cmd| item(&me, label, Some(cmd), move |this, window, cx| if this.go_to(id, window, cx) { this.run(cmd, window, cx) });
             let menu = menu.item(answer(t!("Open"), Cmd::Open)).separator();
             if spam { menu } else { menu.item(answer(t!("Reply"), Cmd::Reply)).item(answer(t!("Reply all"), Cmd::ReplyAll)).item(answer(t!("Forward"), Cmd::Forward)).separator() }

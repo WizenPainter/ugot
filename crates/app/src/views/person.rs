@@ -106,7 +106,7 @@ impl Render for Card {
         let (c, now, p) = (cx.theme().colors, now_ms(), self.person.clone());
         let (name, email) = (who::clean(p.shown()), who::clean(&p.email));
         let full = who::full(&p.name, &p.email);
-        let times = |n: usize| match n { 0 => "never".to_string(), 1 => "once".into(), n => format!("{n} times") };
+        let times = |n: usize| if n == 0 { t!("never").to_string() } else { n!(n, "once", "{n} times") };
         let heading = |s: &'static str| div().flex_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.muted_foreground).child(s);
         let copy = |label: &'static str, id: &'static str, text: String, done: &'static str, cx: &mut Context<Self>| Button::new(id).small().label(label)
             .on_click(cx.listener(move |this, _, _, cx| { let text = text.clone(); let _ = this.ugot.update(cx, |c, cx| c.copy_text(text, done, cx)); }));
@@ -254,7 +254,7 @@ impl Ugot {
         match cmd {
             Cmd::Person => { let a = m.from.clone(); self.show_person_named(&a, None, window, cx) }
             Cmd::Details => if let Some(p) = &self.page { p.details() },
-            Cmd::CopySender => { let e = m.from.email.clone(); self.copy_text(e.clone(), format!("{e} copied"), cx) }
+            Cmd::CopySender => { let e = m.from.email.clone(); self.copy_text(e.clone(), t!("{e} copied"), cx) }
             Cmd::CopyPeople => {
                 let all = who::everyone(&t.messages, &self.accounts);
                 let text = all.iter().map(|a| who::full(&a.name, &a.email)).collect::<Vec<_>>().join(", ");

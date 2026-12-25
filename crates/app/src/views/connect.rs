@@ -706,7 +706,7 @@ impl Connect {
             let line = |icon: AnyElement, text: String| h_flex().gap_2().items_start().child(div().pt(px(2.)).child(icon)).child(div().flex_1().min_w_0().child(text));
             match h {
                 Half::Waiting => line(Spinner::new().small().into_any_element(), t!("{}: signing in…", names[i])).text_color(c.muted_foreground),
-                Half::Fine => line(Icon::new(IconName::Check).small().text_color(c.success).into_any_element(), format!("{}: works", names[i])),
+                Half::Fine => line(Icon::new(IconName::Check).small().text_color(c.success).into_any_element(), t!("{}: works", names[i])),
                 Half::Bad(e) | Half::Refused(e) => line(Icon::new(IconName::CircleAlert).small().text_color(c.danger).into_any_element(), if e.starts_with(names[i]) { e.clone() } else { format!("{}: {e}", names[i]) }).text_color(c.danger),
                 Half::Untrusted(x) => self.certificate(i, x, cx),
             }

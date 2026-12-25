@@ -311,7 +311,7 @@ impl Composer {
         let mut reply = match thread {
             Some(t) if text.trim().is_empty() => ai.draft_reply(t, wish),
             _ if wish.is_empty() => { self.error = Some(t!("Say what to write or change").into()); return cx.notify() }
-            _ if text.trim().is_empty() => ai.rewrite(String::new(), t!("There is no text yet. Write the body of an email: {wish}")),
+            _ if text.trim().is_empty() => ai.rewrite(String::new(), format!("There is no text yet. Write the body of an email: {wish}")),
             _ => ai.rewrite(text.to_string(), wish),
         };
         (self.before, self.error) = (Some(text), None);

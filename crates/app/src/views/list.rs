@@ -87,7 +87,7 @@ impl Ugot {
                 .child(h_flex().id("mark-all").role(Role::CheckBox).aria_label(t!("Select all")).aria_toggled(if all { Toggled::True } else { Toggled::Mixed }).flex_none().w(px(GUTTER)).h_full().justify_center().cursor_pointer()
                     .child(check_box(Some(all), cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.run(if all { Cmd::Back } else { Cmd::MarkAll }, window, cx))))
-                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(format!("{n} selected")))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(t!("{n} selected")))
                 .child(tool("m-archive", IconName::Archive, t!("Archive"), Cmd::Archive, cx))
                 .child(tool("m-trash", IconName::Trash, t!("Delete"), Cmd::Trash, cx))
                 .child(tool("m-snooze", IconName::Clock, t!("Snooze"), Cmd::Snooze, cx))
@@ -140,7 +140,7 @@ impl Ugot {
             .map(|a| (if a.label.is_empty() { a.email.split('@').nth(1).unwrap_or(&a.email).to_string() } else { a.label.clone() }, tint(a.id)));
         let date = match t.snoozed_until { Some(u) => format::future_date(u, now), None => format::short_date(t.date, now) };
         h_flex().id(("thread", id as usize)).role(Role::ListItem).aria_selected(on)
-            .aria_label(format!("{}{senders}, {}, {date}", if t.unread { t!("Unread, ") } else { "" }, t.subject)).group(row.clone()).h(px(if compact { COMPACT } else { ROW })).w_full().pr_3().items_start().border_b_1().border_color(c.border)
+            .aria_label(if t.unread { format!("{}, {senders}, {}, {date}", t!("Unread"), t.subject) } else { format!("{senders}, {}, {date}", t.subject) }).group(row.clone()).h(px(if compact { COMPACT } else { ROW })).w_full().pr_3().items_start().border_b_1().border_color(c.border)
             .bg(if marked { c.primary.opacity(0.12) } else if on { c.accent } else { transparent_black() })
             .when(!on && !marked, |d| d.hover(|s| s.bg(c.muted.opacity(0.6))))
             // The whole left edge selects, so it is easy to hit.
@@ -167,7 +167,7 @@ impl Ugot {
                     .child(div().flex_1().min_w_0().truncate().child(t.snippet.clone()))
                     .children(self.due_mark(t.id, cx)).children(self.folder_chips(t, 2, cx))
                     .children(account.map(|(name, tint)| h_flex().flex_none().max_w(px(130.)).gap_1().px(px(5.)).rounded_sm().bg(tint.opacity(0.16)).child(div().flex_none().size(px(6.)).rounded_full().bg(tint)).child(div().min_w_0().truncate().child(name)))))))
-            .on_drag(super::folders::Carried { id, text: if marked && self.marked.len() > 1 { format!("{} conversations", self.marked.len()) } else { t.subject.clone() }.into() }, |d, _, _, cx| { cx.stop_propagation(); cx.new(|_| super::folders::Carried { id: d.id, text: d.text.clone() }) })
+            .on_drag(super::folders::Carried { id, text: if marked && self.marked.len() > 1 { crate::words::conversations(self.marked.len()) } else { t.subject.clone() }.into() }, |d, _, _, cx| { cx.stop_propagation(); cx.new(|_| super::folders::Carried { id: d.id, text: d.text.clone() }) })
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.modifiers().shift { this.mark_to(i, cx) }
                 else if e.modifiers().platform { this.marked.toggle(id); cx.notify() }

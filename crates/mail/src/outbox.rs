@@ -103,9 +103,9 @@ fn when(ms: i64) -> String { mail_parser::DateTime::from_timestamp(ms / 1000).to
 /// The line, or in a forward the lines, above the original.
 pub fn quote_head(s: &Message, mode: ReplyMode) -> String {
     let who = if s.from.name.is_empty() { s.from.email.clone() } else { format!("{} <{}>", s.from.name, s.from.email) };
-    if mode != ReplyMode::Forward { return format!("On {}, {who} wrote:", when(s.date)); }
+    if mode != ReplyMode::Forward { return t!("On {}, {who} wrote:", when(s.date)); }
     let to = s.to.iter().map(|a| a.email.as_str()).collect::<Vec<_>>().join(", ");
-    format!("---------- Forwarded message ----------\nFrom: {who}\nDate: {}\nSubject: {}\nTo: {to}", when(s.date), s.subject)
+    t!("---------- Forwarded message ----------\nFrom: {who}\nDate: {}\nSubject: {}\nTo: {to}", when(s.date), s.subject)
 }
 
 async fn compose(shared: &Shared, account: &Account, item: &OutboxItem) -> Result<Vec<u8>> {

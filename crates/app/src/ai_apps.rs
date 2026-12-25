@@ -27,9 +27,9 @@ exec codex mcp add ugot -- "$1" mcp"#;
 /// Blocks, for up to [`PATIENCE`]. Says what to tell the user.
 pub fn connect(app: AiApp, exe: &Path, home: &Path) -> Result<String, String> {
     match app {
-        AiApp::ClaudeCode => run(app, CLAUDE, exe, &[]).map(|()| "Claude Code can use Ugot now. Start a new session to see it.".into()),
-        AiApp::Codex => run(app, CODEX, exe, &[]).map(|()| "Codex can use Ugot now. Start a new session to see it.".into()),
-        AiApp::ClaudeDesktop => desktop(exe, &claude_folder(home)).map(|()| "Quit and reopen the Claude app to finish.".into()),
+        AiApp::ClaudeCode => run(app, CLAUDE, exe, &[]).map(|()| t!("Claude Code can use Ugot now. Start a new session to see it.").into()),
+        AiApp::Codex => run(app, CODEX, exe, &[]).map(|()| t!("Codex can use Ugot now. Start a new session to see it.").into()),
+        AiApp::ClaudeDesktop => desktop(exe, &claude_folder(home)).map(|()| t!("Quit and reopen the Claude app to finish.").into()),
     }
 }
 
@@ -60,20 +60,20 @@ fn run(app: AiApp, _: &str, exe: &Path, _: &[(&str, &Path)]) -> Result<(), Strin
     let name = if app == AiApp::Codex { "codex" } else { "claude" };
     let home = crate::system::home();
     let folders = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain([home.join(".local/bin"), crate::system::config().join("npm")]).collect::<Vec<_>>();
-    let tool = folders.iter().flat_map(|f| ["exe", "cmd"].map(|e| f.join(name).with_extension(e))).find(|p| p.is_absolute() && p.is_file()).ok_or_else(|| format!("{} was not found on this computer. For another app, use “Copy setup”.", app.name()))?;
+    let tool = folders.iter().flat_map(|f| ["exe", "cmd"].map(|e| f.join(name).with_extension(e))).find(|p| p.is_absolute() && p.is_file()).ok_or_else(|| t!("{} was not found on this computer. For another app, use “Copy setup”.", app.name()))?;
     let go = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
         let mut child = Command::new(&tool).args(args).creation_flags(0x0800_0000).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-        let mut err = child.stderr.take().ok_or("Could not read its answer")?;
+        let mut err = child.stderr.take().ok_or(t!("Could not read its answer"))?;
         let said = std::thread::spawn(move || { let mut b = vec![]; let _ = err.read_to_end(&mut b); String::from_utf8_lossy(&b).into_owned() });
         let began = std::time::Instant::now();
         let status = loop {
             if let Some(s) = child.try_wait().map_err(|e| e.to_string())? { break s }
-            if began.elapsed() > PATIENCE { let _ = child.kill(); let _ = child.wait(); return Err(format!("{} did not answer in time.", app.name())) }
+            if began.elapsed() > PATIENCE { let _ = child.kill(); let _ = child.wait(); return Err(t!("{} did not answer in time.", app.name())) }
             std::thread::sleep(Duration::from_millis(50));
         };
         if status.success() { return Ok(()) }
         let said: String = said.join().unwrap_or_default().lines().take(3).collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(300).collect();
-        Err(format!("{} refused: {}", app.name(), if said.is_empty() { "it gave no reason".into() } else { said }))
+        Err(t!("{} refused: {}", app.name(), if said.is_empty() { t!("it gave no reason").into() } else { said }))
     };
     let (s, exe) = (|s: &'static str| std::ffi::OsStr::new(s), exe.as_os_str());
     if app == AiApp::Codex { return go(&[s("mcp"), s("add"), s("ugot"), s("--"), exe, s("mcp")]) }
@@ -86,14 +86,14 @@ fn run(app: AiApp, _: &str, exe: &Path, _: &[(&str, &Path)]) -> Result<(), Strin
 /// Through the user's own shell: an app started from the desktop does not know where their tools are.
 fn run(app: AiApp, script: &str, exe: &Path, env: &[(&str, &Path)]) -> Result<(), String> {
     let mut child = Command::new(shell()).args(["-ilc", script, "ugot"]).arg(exe).envs(env.iter().copied())
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("Could not start a shell: {e}"))?;
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| t!("Could not start a shell: {e}"))?;
     let (done, said) = std::sync::mpsc::channel();
-    let mut out = child.stdout.take().ok_or("Could not read from the shell")?;
+    let mut out = child.stdout.take().ok_or(t!("Could not read from the shell"))?;
     std::thread::spawn(move || { let mut b = vec![]; let _ = out.read_to_end(&mut b); let _ = done.send(String::from_utf8_lossy(&b).into_owned()); });
     let Ok(said) = said.recv_timeout(PATIENCE) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("{} did not answer in time.", app.name()));
+        return Err(t!("{} did not answer in time.", app.name()));
     };
     let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() { return Ok(()) }
@@ -101,7 +101,7 @@ fn run(app: AiApp, script: &str, exe: &Path, env: &[(&str, &Path)]) -> Result<()
     let said = said.rsplit_once(MARK).map_or(&*said, |p| p.1).trim();
     // The first lines name the problem; what follows is usually a stack trace.
     let said: String = said.lines().filter(|l| !l.trim_start().starts_with("at ")).take(3).collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(300).collect();
-    Err(format!("{} refused: {}", app.name(), if said.is_empty() { "it gave no reason".into() } else { said }))
+    Err(t!("{} refused: {}", app.name(), if said.is_empty() { t!("it gave no reason").into() } else { said }))
 }
 
 pub fn entry(exe: &Path) -> Value { json!({ "command": exe.to_string_lossy(), "args": ["mcp"] }) }
@@ -111,7 +111,7 @@ pub fn setup(exe: &Path) -> String { serde_json::to_string_pretty(&json!({ "mcpS
 
 /// The file with Ugot in it, or `None` when it is there already. Everything else stays.
 fn merged(old: &str, exe: &Path) -> Result<Option<String>, String> {
-    let odd = "Claude’s settings file has an unexpected form, so it was left alone. Use “Copy setup” and add Ugot by hand.";
+    let odd = t!("Claude’s settings file has an unexpected form, so it was left alone. Use “Copy setup” and add Ugot by hand.");
     let mut all: Value = if old.trim().is_empty() { json!({}) } else { serde_json::from_str(old).map_err(|_| odd)? };
     let servers = all.as_object_mut().ok_or(odd)?.entry("mcpServers").or_insert_with(|| Value::Object(Map::new())).as_object_mut().ok_or(odd)?;
     let new = entry(exe);
@@ -125,7 +125,7 @@ fn desktop(exe: &Path, dir: &Path) -> Result<(), String> {
     let file = dir.join("claude_desktop_config.json");
     // Written where a link leads, not over the link.
     let file: PathBuf = file.canonicalize().unwrap_or(file);
-    let failed = |e: std::io::Error| format!("Could not change Claude’s settings file: {e}");
+    let failed = |e: std::io::Error| t!("Could not change Claude’s settings file: {e}");
     let old = match std::fs::read_to_string(&file) { Ok(s) => Some(s), Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, Err(e) => return Err(failed(e)) };
     let Some(new) = merged(old.as_deref().unwrap_or_default(), exe)? else { return Ok(()) };
     let beside = |ending: &str| file.with_file_name(format!("claude_desktop_config.{ending}"));

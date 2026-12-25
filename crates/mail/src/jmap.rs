@@ -76,7 +76,7 @@ fn offline(judge: &Judge, e: &reqwest::Error) -> Error {
     // The outer message only says that a request failed, and names the address.
     let mut why: &dyn std::error::Error = e;
     while let Some(s) = why.source() { why = s; }
-    Error::Network(if e.is_timeout() { "the server stopped answering".into() } else { format!("could not reach the mail server: {}", one_line(&why.to_string(), 200)) })
+    Error::Network(if e.is_timeout() { t!("the server stopped answering").into() } else { t!("could not reach the mail server: {}", one_line(&why.to_string(), 200)) })
 }
 
 async fn read(judge: &Judge, mut res: Response, max: usize) -> Result<Vec<u8>> {
@@ -90,7 +90,7 @@ async fn read(judge: &Judge, mut res: Response, max: usize) -> Result<Vec<u8>> {
 
 fn refused(status: StatusCode, body: &[u8]) -> Error {
     let detail = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["detail"].as_str().or(v["title"].as_str()).map(|s| one_line(s, 200)));
-    let text = detail.unwrap_or_else(|| format!("the server answered {status}"));
+    let text = detail.unwrap_or_else(|| t!("the server answered {status}"));
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::SignIn(t!("The mail server refused this sign-in ({text})")),
         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => Error::Busy(text),

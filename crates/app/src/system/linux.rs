@@ -63,7 +63,7 @@ fn chosen() -> Option<String> {
     dirs.extend(std::env::var("XDG_CONFIG_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/etc/xdg".into()).split(':').map(PathBuf::from));
     dirs.extend(data_dirs().into_iter().map(|d| d.join("applications")));
     let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| format!("{}-mimeapps.list", d.to_lowercase())).chain(["mimeapps.list".into()]).collect();
-    dirs.iter().flat_map(|d| desktops.iter().map(move |n| d.join(n))).filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| value(&t, t!("[Default Applications]"), MAILTO))
+    dirs.iter().flat_map(|d| desktops.iter().map(move |n| d.join(n))).filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| value(&t, "[Default Applications]", MAILTO))
         .flat_map(|v| v.split(';').map(str::to_string).collect::<Vec<_>>()).find(|id| entry(id).is_some())
 }
 /// Where other programs start Ugot.
@@ -73,7 +73,7 @@ pub fn default_mail_app() -> Option<(String, bool)> {
     let own = format!("{APP}.desktop");
     entry(&own)?;
     let Some(now) = chosen() else { return Some((t!("no app").into(), false)) };
-    let name = entry(&now).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| value(&t, t!("[Desktop Entry]"), t!("Name"))).unwrap_or_else(|| now.trim_end_matches(".desktop").into());
+    let name = entry(&now).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| value(&t, "[Desktop Entry]", "Name")).unwrap_or_else(|| now.trim_end_matches(".desktop").into());
     Some((name, now == own))
 }
 /// `done` gets what went wrong.

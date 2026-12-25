@@ -123,6 +123,8 @@ fn main() {
     let store = if bench { made_up() } else if demo { demo::store().and_then(|s| { if let Some(what) = std::env::args().nth(2) { demo::trouble(&s, &what)? } Ok(s) }) } else if let Some(p) = &kept { Store::open(p, &[7; 32]) } else if test { Store::open_in_memory() } else { open_store(&*secrets) }.unwrap_or_else(|e| fail("Ugot could not open its mail store", e));
     // Started by an AI app, which talks over standard input and output.
     if arg == "mcp" { return ugot_mcp::run_stdio(store).unwrap_or_else(|e| fail("ugot mcp", e)) }
+    // Before anything is said. Tests and the demo stay English unless they ask.
+    speak(&store, if demo || test { std::env::var("UGOT_TEST_LANG").into_iter().collect() } else { sys_locale::get_locales().collect() });
     let (services, problem) = services::Services::start(store.clone(), secrets, demo);
     #[cfg(feature = "driver")]
     if test && std::env::args().len() > 2 { add_test_account(&services) }
@@ -222,6 +224,26 @@ fn add_test_account(s: &services::Services) {
 
 fn in_window(cx: &mut App, f: impl FnOnce(&mut Window) + 'static) {
     cx.defer(move |cx| if let Some(w) = cx.active_window() { let _ = w.update(cx, |_, window, _| f(window)); });
+}
+
+/// The user's choice, or empty for what the system speaks.
+pub const LANGUAGE: &str = "language";
+/// What the system speaks, best first.
+static SYSTEM: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+fn speak(store: &Store, system: Vec<String>) {
+    let _ = SYSTEM.set(system);
+    let chosen: String = store.setting(LANGUAGE).ok().flatten().unwrap_or_default();
+    let code = if ugot_core::lang::ALL.iter().any(|l| l.code == chosen) { &chosen } else { ugot_core::lang::fitting(SYSTEM.get().map_or(&[][..], |v| v)) };
+    ugot_core::lang::choose(code);
+    // The menus of text fields are not ours.
+    gpui_kit::component::set_locale(match code { "zh-Hans" => "zh-CN", "zh-Hant" => "zh-TW", "pt-BR" => "pt-BR", c => c.split('-').next().unwrap_or("en") });
+}
+/// From the settings: everything on the screen changes at once.
+pub fn change_language(store: &Store, code: &str, cx: &mut App) {
+    if store.set_setting(LANGUAGE, &code).is_err() { return }
+    speak(store, vec![]);
+    menus(cx);
+    cx.refresh_windows();
 }
 
 /// The usual keys of every view. `keys` then puts the user's in their place.

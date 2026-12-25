@@ -117,7 +117,7 @@ impl Card {
     }
     /// For the clipboard and for what the model hears about earlier steps.
     fn told(&self) -> String {
-        let state = match &self.state { State::Waiting => t!("not done"), State::Done { .. } => t!("done by the user"), State::Failed(_) => t!("did not work"), State::Left => t!("the user does not want it") };
+        let state = match &self.state { State::Waiting => "not done", State::Done { .. } => "done by the user", State::Failed(_) => "did not work", State::Left => "the user does not want it" };
         format!("[{} ({state})]", self.step.title)
     }
 }

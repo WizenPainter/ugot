@@ -68,7 +68,7 @@ pub fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
 fn quarantine(_: &Path) {}
 /// "From the internet": Windows asks before it runs, and Office opens it in a safe view.
 #[cfg(windows)]
-fn quarantine(path: &Path) { let mut p = path.as_os_str().to_owned(); p.push(t!(":Zone.Identifier")); let _ = std::fs::write(p, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+fn quarantine(path: &Path) { let mut p = path.as_os_str().to_owned(); p.push(":Zone.Identifier"); let _ = std::fs::write(p, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) {
     use std::os::unix::ffi::OsStrExt;

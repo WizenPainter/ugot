@@ -61,8 +61,8 @@ impl KeychainSecrets {
         std::thread::scope(|s| s.spawn(work).join()).map_err(|_| Error::Secret(t!("the password store did not answer").into()))?.map_err(|e| {
             use oo7::dbus::{Error as E, ServiceError as S};
             Error::Secret(match e {
-                E::Dismissed => "the keyring stayed locked. Ugot needs it for its passwords. Unlock it and try again".into(),
-                E::Service(S::IsLocked(_)) => "the keyring is locked. Unlock it and try again".into(),
+                E::Dismissed => t!("the keyring stayed locked. Ugot needs it for its passwords. Unlock it and try again").into(),
+                E::Service(S::IsLocked(_)) => t!("the keyring is locked. Unlock it and try again").into(),
                 E::ZBus(_) | E::Service(S::ZBus(_)) | E::IO(_) => format!("this system has no place for passwords that Ugot can use. Install and start gnome-keyring (or KWallet or KeePassXC with its Secret Service on), then open Ugot again. Ugot does not keep passwords in a plain file ({e})"),
                 e => e.to_string(),
             })

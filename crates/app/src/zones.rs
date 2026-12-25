@@ -116,7 +116,7 @@ pub fn find(w: &str) -> Found {
     if w.is_empty() { return Found::default() }
     if let Some(z) = offset(w) { return Found { zones: vec![z], ask: None } }
     if let Some((_, name, ids)) = WIDE.iter().find(|x| names(x.0, w)) {
-        return Found { zones: ids.iter().filter_map(|id| Zone::by_id(id)).collect(), ask: Some(format!("{name} has several time zones")) }
+        return Found { zones: ids.iter().filter_map(|id| Zone::by_id(id)).collect(), ask: Some(t!("{name} has several time zones")) }
     }
     let mut zones: Vec<Zone> = PLACES.iter().filter(|p| names(p.0, w)).filter_map(|(_, full, id)| {
         let city = city(id);

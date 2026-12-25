@@ -320,7 +320,7 @@ impl Ugot {
         let go = |id: &'static str, icon: IconName, tip: &'static str, cmd: Cmd, cx: &mut Context<Self>| Button::new(id).ghost().small().icon(icon).tooltip(crate::keys::tip(tip, &crate::keys::id(cmd))).accessibility_label(tip).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
         Some(h_flex().key_context("Find").on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx))).h(px(44.)).flex_none().px_4().gap_1().border_b_1().border_color(c.border).bg(c.muted.opacity(0.5))
             .child(div().flex_1().min_w_0().child(Input::new(&f.input).small().aria_label(t!("Find in this conversation"))))
-            .child(div().flex_none().px_2().text_xs().text_color(if f.of == 0 && !empty { c.danger } else { c.muted_foreground }).child(if empty { String::new() } else if f.of == 0 { t!("Not found").into() } else { format!("{} of {}", f.at, f.of) }))
+            .child(div().flex_none().px_2().text_xs().text_color(if f.of == 0 && !empty { c.danger } else { c.muted_foreground }).child(if empty { String::new() } else if f.of == 0 { t!("Not found").into() } else { t!("{} of {}", f.at, f.of) }))
             .child(go("find-previous", IconName::ChevronUp, t!("Find previous"), Cmd::FindPrevious, cx)).child(go("find-next", IconName::ChevronDown, t!("Find next"), Cmd::FindNext, cx))
             .child(Button::new("find-close").ghost().small().icon(IconName::X).tooltip(crate::keys::tip(t!("Close"), "find::CloseFind")).accessibility_label(t!("Close find")).on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))))
     }

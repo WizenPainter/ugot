@@ -7,6 +7,15 @@ use crate::{
 mod bins;
 mod folders;
 mod names;
+/// What the user sees when the server says no.
+pub(crate) fn folder_kept(change: Option<ugot_core::FolderChange>, name: &str, why: &str) -> String {
+    let why = crate::one_line(why, 200);
+    match change {
+        Some(ugot_core::FolderChange::Create) => t!("The mail server did not make the folder {name}: {why}"),
+        Some(ugot_core::FolderChange::Rename) => t!("The mail server did not rename the folder to {name}: {why}"),
+        _ => t!("The mail server did not delete the folder {name}: {why}"),
+    }
+}
 
 use ugot_core::{actions::DirtyMessage, now_ms, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
 use std::{

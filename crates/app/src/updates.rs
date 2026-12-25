@@ -16,7 +16,7 @@ const NEWEST: &str = "https://api.github.com/repos/WizenPainter/ugot/releases/la
 const FILES: &str = "https://github.com/WizenPainter/ugot/releases/download";
 #[cfg(target_os = "macos")]
 /// What codesign must find: Apple's root, this app and the developer who signs it.
-const OURS: &str = ugot_core::lang::mark("=anchor apple generic and identifier \"co.ugotmai.app\" and certificate leaf[subject.OU] = \"Z69U4AQSH3\"");
+const OURS: &str = "=anchor apple generic and identifier \"co.ugotmai.app\" and certificate leaf[subject.OU] = \"Z69U4AQSH3\"";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Version([u32; 3]);
@@ -127,7 +127,7 @@ fn fetch(v: Version) -> Result<Fetched, String> {
 fn genuine(app: &Path, v: Version) -> Result<(), String> {
     run!("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", OURS, app).map_err(|_| t!("The update is not signed by us, so it was not installed"))?;
     run!("/usr/sbin/spctl", "-a", "-t", "exec", app).map_err(|_| t!("Apple has not checked this update, so it was not installed"))?;
-    let says = run!("/usr/libexec/PlistBuddy", "-c", t!("Print :CFBundleShortVersionString"), &app.join("Contents/Info.plist")).ok().and_then(|o| Version::read(&String::from_utf8_lossy(&o)));
+    let says = run!("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", &app.join("Contents/Info.plist")).ok().and_then(|o| Version::read(&String::from_utf8_lossy(&o)));
     if says != Some(v) || v <= Version::own() { return Err(t!("The update is not the version it should be, so it was not installed").into()) }
     Ok(())
 }
@@ -227,7 +227,7 @@ impl Ugot {
     }
 
     pub fn update_line(&self, rail: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (text, busy) = match self.update? { Update::Ready(v) => (format!("{} {v}", if cfg!(target_os = "macos") { t!("Update to") } else { t!("Get Ugot") }), false), Update::Working(v) => (t!("Getting {v}…"), true) };
+        let (text, busy) = match self.update? { Update::Ready(v) => (if cfg!(target_os = "macos") { t!("Update to {v}") } else { t!("Get Ugot {v}") }, false), Update::Working(v) => (t!("Getting {v}…"), true) };
         let c = cx.theme().colors;
         let icon = Icon::new(if busy { IconName::Clock } else { IconName::Download }).small().text_color(c.primary);
         Some(h_flex().id("update").role(Role::Button).aria_label(text.clone()).min_h(px(32.)).flex_none().px_2().gap_2().rounded_md().text_sm().font_weight(FontWeight::MEDIUM)

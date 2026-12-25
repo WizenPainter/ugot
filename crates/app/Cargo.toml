@@ -20,6 +20,7 @@ ugot-mail.workspace = true
 ugot-ai.workspace = true
 ugot-mcp.workspace = true
 gpui-kit = "1.1"
+sys-locale = "0.3"
 chrono = { version = "0.4", features = ["unstable-locales"] }
 # Time zones from the ones macOS keeps up to date. The components bring it along anyway.
 jiff = "1.1"

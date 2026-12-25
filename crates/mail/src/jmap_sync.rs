@@ -320,7 +320,7 @@ impl Worker<'_> {
             if m.role == Role::Gone { let copy = copy.clone(); self.erase(&copy, &m).await?; continue; }
             let mut patch = Map::new();
             let to = match m.role { Role::Folder => m.filed.iter().find_map(|f| self.own.iter().find(|o| o.id == f.0)), Role::Spam => self.spam(), r => Some(self.folder(r)) };
-            let Some(to) = to.cloned() else { self.put_back(if m.role == Role::Spam { "it has no junk folder" } else { "the folder is gone" }, &[&m])?; continue };
+            let Some(to) = to.cloned() else { self.put_back(if m.role == Role::Spam { t!("it has no junk folder") } else { t!("the folder is gone") }, &[&m])?; continue };
             // `null` takes a keyword away.
             for (on, k) in [(m.seen, "$seen"), (m.flagged, "$flagged")] { patch.insert(format!("keywords/{k}"), if on { json!(true) } else { Value::Null }); }
             if m.folder_id != Some(to.id) {
@@ -344,8 +344,8 @@ impl Worker<'_> {
                     self.lost(id).await?;
                 } else {
                     let why = &v["notUpdated"][id];
-                    if m.role == Role::Folder && m.folder_id != Some(*to) { back.entry(why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given").into()).or_default().push(m); continue; }
-                    *refused.entry(crate::one_line(why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given"), 200)).or_default() += 1;
+                    if m.role == Role::Folder && m.folder_id != Some(*to) { back.entry(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")).into()).or_default().push(m); continue; }
+                    *refused.entry(crate::one_line(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), 200)).or_default() += 1;
                 }
             }
             for (why, all) in back { self.put_back(&why, &all)?; }
@@ -366,7 +366,7 @@ impl Worker<'_> {
         let v = self.jmap.one("Email/set", json!({ "destroy": [copy] })).await?;
         let why = &v["notDestroyed"][copy];
         if strings(&v["destroyed"]).iter().any(|d| d == copy) || why["type"] == "notFound" { self.store.unlink_remote(self.account.id, copy)?; self.store.purged(m.id)?; return Ok(()); }
-        let why = why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given").to_string();
+        let why = why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")).to_string();
         self.put_back(&why, &[m])
     }
 }
@@ -433,7 +433,7 @@ pub async fn send(shared: &Shared, account: &Account, to: &[String], raw: &[u8])
         Ok([Ok(v)]) if v["notCreated"]["s"].is_object() => {
             let why = &v["notCreated"]["s"];
             let bad = strings(&why["invalidRecipients"]).join(", ");
-            Error::Server(crate::one_line(&format!("Nothing was sent, because the server refused {}: {}", if bad.is_empty() { "the message" } else { &bad }, why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given")), 400))
+            Error::Server(crate::one_line(&t!("Nothing was sent, because the server refused {}: {}", if bad.is_empty() { t!("the message") } else { &bad }, why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given"))), 400))
         }
         // A method error other than these three means that the method did nothing.
         Ok([Err(e)]) if !["noAnswer", "serverPartialFail", "serverFail"].contains(&e.as_str()) => Error::Server(t!("Nothing was sent: {e}")),

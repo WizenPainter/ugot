@@ -90,8 +90,8 @@ fn register() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let class = format!("Software\\Classes\\{KIND}");
     let all: [(&str, &str, &str); 9] = [
-        (&class, "", t!("URL:Mail address")), (&class, t!("URL Protocol"), ""), (&format!("{class}\\DefaultIcon"), "", &format!("\"{exe}\",0")), (&format!("{class}\\shell\\open\\command"), "", &format!("\"{exe}\" \"%1\"")),
-        ("Software\\Ugot\\Capabilities", t!("ApplicationName"), "Ugot"), ("Software\\Ugot\\Capabilities", t!("ApplicationDescription"), t!("Mail")), ("Software\\Ugot\\Capabilities", t!("ApplicationIcon"), &format!("\"{exe}\",0")),
+        (&class, "", "URL:Mail address"), (&class, "URL Protocol", ""), (&format!("{class}\\DefaultIcon"), "", &format!("\"{exe}\",0")), (&format!("{class}\\shell\\open\\command"), "", &format!("\"{exe}\" \"%1\"")),
+        ("Software\\Ugot\\Capabilities", "ApplicationName", "Ugot"), ("Software\\Ugot\\Capabilities", "ApplicationDescription", "Mail"), ("Software\\Ugot\\Capabilities", "ApplicationIcon", &format!("\"{exe}\",0")),
         ("Software\\Ugot\\Capabilities\\URLAssociations", "mailto", KIND), ("Software\\RegisteredApplications", "Ugot", "Software\\Ugot\\Capabilities"),
     ];
     for (path, name, value) in all { write(path, name, value).map_err(|e| e.message())? }
@@ -109,7 +109,7 @@ pub fn default_mail_app() -> Option<(String, bool)> {
     };
     let own = match package() {
         Some(id) => ask(ASSOCSTR_APPID).is_some_and(|a| a.eq_ignore_ascii_case(&id)),
-        None => read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", t!("ProgId")).as_deref() == Some(KIND),
+        None => read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", "ProgId").as_deref() == Some(KIND),
     };
     if own { return Some(("Ugot".into(), true)) }
     Some((ask(ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_else(|| t!("no app").into()), false))

@@ -16,17 +16,17 @@ body{{margin:0;font:12px/1.5 -apple-system,sans-serif;color:#000;background:#fff
 h1{{font-size:18px;line-height:1.3;margin:0 0 14px}} table.head{{border-collapse:collapse;margin:0 0 12px;width:100%}}
 table.head td{{padding:1px 0;vertical-align:top}} table.head td:first-child{{color:#666;width:64px}}
 section{{border-top:1px solid #bbb;padding:12px 0 18px}} .text{{white-space:pre-wrap}} iframe{{display:block;width:100%;height:120px;border:0}} .files{{color:#444;margin-top:12px}}
-</style></head><body><h1>{0}</h1>"#, if subject.is_empty() { "(no subject)".into() } else { escape(subject) });
+</style></head><body><h1>{0}</h1>"#, if subject.is_empty() { t!("(no subject)").into() } else { escape(subject) });
     for m in messages {
-        let _ = write!(o, r#"<section><table class="head"><tr><td>From</td><td>{}</td></tr><tr><td>To</td><td>{}</td></tr>"#, people(std::slice::from_ref(&m.from)), people(&m.to));
-        if !m.cc.is_empty() { let _ = write!(o, "<tr><td>Cc</td><td>{}</td></tr>", people(&m.cc)); }
-        let _ = write!(o, "<tr><td>Date</td><td>{}</td></tr></table>", escape(&format::long_date(m.date)));
+        let _ = write!(o, r#"<section><table class="head"><tr><td>{}</td><td>{}</td></tr><tr><td>{}</td><td>{}</td></tr>"#, t!("From"), people(std::slice::from_ref(&m.from)), t!("To"), people(&m.to));
+        if !m.cc.is_empty() { let _ = write!(o, "<tr><td>{}</td><td>{}</td></tr>", t!("Cc"), people(&m.cc)); }
+        let _ = write!(o, "<tr><td>{}</td><td>{}</td></tr></table>", t!("Date"), escape(&format::long_date(m.date)));
         if m.html.trim().is_empty() { let _ = write!(o, r#"<div class="text">{}</div>"#, escape(m.text.trim())); }
         else {
             let body = format!("<style>html,body{{margin:0;padding:0;height:auto!important}}body{{font:12px/1.5 -apple-system,sans-serif;color:#000;overflow-wrap:break-word}}img{{max-width:100%;height:auto}}</style>{}", defuse(&m.html));
             let _ = write!(o, r#"<iframe sandbox="allow-same-origin" data-mail="{}"></iframe>"#, escape(&body));
         }
-        if !m.attachments.is_empty() { let _ = write!(o, r#"<div class="files">Attached: {}</div>"#, m.attachments.iter().map(|a| format!("{} ({})", escape(&a.filename), format::size(a.size))).collect::<Vec<_>>().join(", ")); }
+        if !m.attachments.is_empty() { let _ = write!(o, r#"<div class="files">{} {}</div>"#, t!("Attached:"), m.attachments.iter().map(|a| format!("{} ({})", escape(&a.filename), format::size(a.size))).collect::<Vec<_>>().join(", ")); }
         o.push_str("</section>");
     }
     o + "</body></html>"

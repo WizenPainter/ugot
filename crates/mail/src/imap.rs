@@ -155,7 +155,7 @@ pub struct Reply {
 }
 impl Reply {
     pub fn expect(self, what: &str) -> Result<Self> {
-        if self.ok { Ok(self) } else { Err(Error::Server(format!("{what}: {}", if self.text.is_empty() { "refused by the server" } else { &self.text }))) }
+        if self.ok { Ok(self) } else { Err(Error::Server(format!("{what}: {}", if self.text.is_empty() { t!("refused by the server") } else { &self.text }))) }
     }
     pub fn code(&self, name: &str) -> Option<&[Val]> { self.codes.iter().find(|c| c.first().is_some_and(|v| v.is(name))).map(|c| &c[1..]) }
     fn untagged<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [Val]> {

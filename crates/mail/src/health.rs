@@ -202,10 +202,10 @@ fn alarms(shared: &Shared, passed: Duration, accounts: &mut HashMap<i64, Alarm>,
     let names = |v: &[String]| v.join(", ");
     match &lost[..] {
         [] => {}
-        [(name, s)] => alert(format!("status:{name}"), format!("{name} is not getting mail"), if *s == State::SignIn { "It needs you to sign in again.".into() } else { "Ugot keeps trying. Mail that was sent to you is not lost.".into() }),
-        many => alert("status:all".into(), format!("{} accounts are not getting mail", many.len()), format!("{}. Ugot keeps trying.", names(&many.iter().map(|x| x.0.clone()).collect::<Vec<_>>()))),
+        [(name, s)] => alert(format!("status:{name}"), t!("{name} is not getting mail"), if *s == State::SignIn { t!("It needs you to sign in again.").into() } else { t!("Ugot keeps trying. Mail that was sent to you is not lost.").into() }),
+        many => alert("status:all".into(), n!(many.len(), "{n} account is not getting mail", "{n} accounts are not getting mail"), t!("{}. Ugot keeps trying.", names(&many.iter().map(|x| x.0.clone()).collect::<Vec<_>>()))),
     }
-    if !back.is_empty() && wanted { alert(if let [one] = &back[..] { format!("status:{one}") } else { "status:all".into() }, "Mail is coming in again".into(), names(&back)); }
+    if !back.is_empty() && wanted { alert(if let [one] = &back[..] { format!("status:{one}") } else { "status:all".into() }, t!("Mail is coming in again").into(), names(&back)); }
 
     let Ok(out) = store.outgoing() else { return };
     messages.retain(|id, _| out.iter().any(|o| o.id == *id));
@@ -217,7 +217,7 @@ fn alarms(shared: &Shared, passed: Duration, accounts: &mut HashMap<i64, Alarm>,
         let failed = o.status == SendStatus::Failed;
         if !failed && *lasted < pace.send_alarm || !wanted || !told.insert(o.id) { continue; }
         let name = all.iter().find(|a| a.id == o.account_id).map(|a| a.title().to_string()).unwrap_or_default();
-        alert(format!("unsent:{}", o.id), "A message was not sent".into(), if failed { format!("{name}: open the outbox to see why.") } else { format!("{name}: Ugot keeps trying. It waits in the outbox.") });
+        alert(format!("unsent:{}", o.id), t!("A message was not sent").into(), if failed { t!("{name}: open the outbox to see why.") } else { t!("{name}: Ugot keeps trying. It waits in the outbox.") });
     }
     if told != known { let _ = store.set_setting(TOLD, &told); }
 }

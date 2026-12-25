@@ -69,24 +69,24 @@ impl Worker<'_> {
             let refused = match f.change {
                 Some(FolderChange::Create) => {
                     let r = imap.run(Cmd::new("CREATE ").string(&f.path)).await?;
-                    if r.ok || r.code("ALREADYEXISTS").is_some() { None } else { Some(("create", r.text)) }
+                    if r.ok || r.code("ALREADYEXISTS").is_some() { None } else { Some(r.text) }
                 }
                 Some(FolderChange::Rename) => {
                     // Not every server renames the folder that is open.
                     imap.select("INBOX").await?;
                     let r = imap.run(Cmd::new("RENAME ").string(&f.was).raw(" ").string(&f.path)).await?;
-                    if r.ok { None } else { Some(("rename the folder to", r.text)) }
+                    if r.ok { None } else { Some(r.text) }
                 }
-                _ => self.delete(imap, &f).await?.map(|why| ("delete", why)),
+                _ => self.delete(imap, &f).await?,
             };
             match refused {
                 None => {
                     if f.change != Some(FolderChange::Delete) { imap.run(Cmd::new("SUBSCRIBE ").string(&f.path)).await?; }
                     self.store.folder_done(&f, &f.path)?;
                 }
-                Some((what, why)) => {
+                Some(why) => {
                     self.store.folder_refused(&f)?;
-                    self.took_back(format!("The mail server did not {what} {}: {}", f.leaf(), crate::one_line(&why, 200)));
+                    self.took_back(super::folder_kept(f.change, f.leaf(), &why));
                 }
             }
         }

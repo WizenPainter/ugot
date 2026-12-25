@@ -31,7 +31,7 @@ impl Store {
             let c = Connection::open(path)?;
             let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
             c.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
-            c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).map_err(|_| Error::Invalid("the mail database could not be unlocked with this key".into()))?;
+            c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).map_err(|_| Error::Invalid(t!("the mail database could not be unlocked with this key").into()))?;
             c.busy_timeout(Duration::from_secs(10))?;
             c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -65536;")?;
             c.set_prepared_statement_cache_capacity(64);
@@ -232,7 +232,7 @@ fn reindex(c: &Connection) -> Result<()> {
 
 fn migrate(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if v > STEPS.len() as i64 { return Err(Error::Invalid("this mail database was made by a newer version of Ugot".into())); }
+    if v > STEPS.len() as i64 { return Err(Error::Invalid(t!("this mail database was made by a newer version of Ugot").into())); }
     if v == STEPS.len() as i64 { return Ok(()); }
     // The MCP server may open the database at the same moment, so look again once nobody else can write.
     let tx = rusqlite::Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;

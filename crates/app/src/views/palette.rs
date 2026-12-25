@@ -150,7 +150,7 @@ impl Palette {
         }
         let mut hits: Vec<(i32, usize, &Entry)> = step.entries.iter().enumerate().filter_map(|(i, e)| {
             let used = self.recent.iter().position(|r| e.id == *r).map_or(0, |n| 6 - (n as i32).min(5));
-            Some((fuzzy::score(typed, &e.label, &e.words)? + used, i, e))
+            Some((fuzzy::score(typed, &e.label, &if ugot_core::lang::is_english() { e.words.clone() } else { format!("{} {}", e.words, e.id).into() })? + used, i, e))
         }).collect();
         // Next to a good match, one that needed a correction is only noise.
         let top = hits.iter().map(|h| h.0).max().unwrap_or(0);
