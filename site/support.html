@@ -13,10 +13,21 @@ h1{font-size:40px;line-height:1.1;margin:32px 0 8px}h2{font-size:22px;margin:40p
 <p>Found a bug, or have an idea? You can also <a href="https://github.com/WizenPainter/ugot/issues">open an issue on GitHub</a>. Everyone can read it, so leave out anything private.</p>
 <h2>Gmail does not accept my password</h2>
 <p>Google wants an app password instead of your normal one. Turn on 2-Step Verification in your Google account, make an app password at <a href="https://myaccount.google.com/apppasswords">myaccount.google.com/apppasswords</a>, and paste it into Ugot.</p>
+<h2>Why other providers want a step more</h2>
+<p>iCloud, Yahoo and others want an app password too. Some, such as GMX, WEB.DE and Naver, keep other mail apps out until you allow them in their settings. That is the provider’s rule. Ugot shows it when you add the account, with a link to the provider’s own page.</p>
+<h2>Proton Mail</h2>
+<p>Proton lets other mail apps in only through its own app, <a href="https://proton.me/mail/bridge">Proton Mail Bridge</a>, and only on a paid plan. Install Bridge, sign in to it, and give Ugot the password that Bridge shows, not your Proton password. Bridge answers only on the computer it runs on, while that is on and awake. Phones and other computers cannot use it.</p>
+<!-- server:start -->
+<p>For other devices you can run Bridge on a machine of your own that stays on, with the open source <a href="https://github.com/WizenPainter/ugot/tree/main/server">Ugot Server</a>. This is early. Whoever runs it can read the mail, because Bridge decrypts it there.</p>
+<!-- server:end -->
+<h2>Tuta, HEY and plans without IMAP</h2>
+<p>Tuta and HEY offer no way in for other mail apps, so Ugot cannot open them. The same goes for the free plans of Proton and mail.com, new free accounts at Zoho, and Fastmail’s Basic plan.</p>
 <h2>My message did not go out at the time I chose</h2>
 <p>Your computer sends it, so it must be awake with Ugot open. If it is up to 3 hours late, it goes out as soon as Ugot runs again. Later than that, Ugot asks you first.</p>
 <h2>Find any command</h2>
 <p>Press Command-K, or Ctrl-K on Windows and Linux, and type what you want to do. Every shortcut can be changed in Settings.</p>
+<h2>A translation sounds wrong</h2>
+<p>AI made the translations, and native speakers have not reviewed them yet. Write to us with a better wording, or <a href="https://github.com/WizenPainter/ugot/tree/main/crates/core/lang">correct the file on GitHub</a>.</p>
 <h2>Remove an account</h2>
 <p>Remove it in Settings. That deletes its mail and its sign-in from your computer. Mail at your provider is not touched.</p>
 <p><a href="/privacy">Privacy</a></p>
