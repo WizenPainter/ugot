@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 ugot-core = { path = "crates/core" }
+ugot-say = { path = "crates/say" }
 ugot-mail = { path = "crates/mail" }
 ugot-ai = { path = "crates/ai" }
 ugot-mcp = { path = "crates/mcp" }

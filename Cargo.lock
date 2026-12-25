@@ -8820,6 +8820,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "ugot-say",
  "windows 0.62.2",
 ]
 
@@ -8884,6 +8885,10 @@ dependencies = [
  "ugot-page",
  "webkit2gtk",
 ]
+
+[[package]]
+name = "ugot-say"
+version = "0.1.3"
 
 [[package]]
 name = "unarray"

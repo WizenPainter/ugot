@@ -134,6 +134,17 @@ fn searches_safely_and_without_accents() {
 }
 
 #[test]
+fn finds_words_within_sentences_without_spaces() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    for (id, subject, text) in [("1", "请查收十二月发票", "附件是您的发票"), ("2", "회의 일정 안내", "내일 오전에 만나요"), ("3", "お見積書の送付", "東京タワーの件")] {
+        s.ingest(&IncomingMessage { subject: subject.into(), text: text.into(), ..msg(&s, a, Role::Inbox, id, &[], 1) }).unwrap();
+    }
+    let found = |q: &str| s.search(q, None, 10).unwrap().into_iter().map(|t| t.subject.chars().next().unwrap()).collect::<String>();
+    for (typed, want) in [("发票", "请"), ("subject:十二月", "请"), ("票发", ""), ("일정", "회"), ("오전", "회"), ("見積", "お"), ("タワー", "お"), ("\"東京 タワー\"", "お")] { assert_eq!(found(typed), want, "{typed}") }
+}
+
+#[test]
 fn pages_without_gaps() {
     let s = Store::open_in_memory().unwrap();
     let a = account(&s);

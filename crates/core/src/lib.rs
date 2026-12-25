@@ -2,15 +2,19 @@
 //! store. No networking and no UI here, so the Mac app, the iPhone app and the
 //! MCP server all read and change mail the same way.
 
+extern crate self as ugot_core;
+
 pub mod actions;
 pub mod classify;
 mod daily;
 pub mod groups;
 pub mod folders;
 pub mod health;
+pub mod lang;
 pub mod later;
 pub mod people;
 mod remote;
+mod script;
 pub mod secrets;
 pub mod store;
 mod threads;

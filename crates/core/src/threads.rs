@@ -1,5 +1,6 @@
 //! Storing messages, joining them into conversations, and the queries behind every list.
 
+use crate::script::apart;
 use crate::{daily::HIDDEN, store::{json, tabs_of}, *};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 
@@ -109,7 +110,7 @@ impl Store {
             for r in &refs { c.prepare_cached("INSERT OR IGNORE INTO message_refs VALUES (?, ?, ?)")?.execute(params![m.account_id, r, thread])?; }
             let people: String = m.to.iter().chain(&m.cc).map(|a| format!("{} {} ", a.name, a.email)).collect();
             let body: String = m.text.chars().take(200_000).collect();
-            c.prepare_cached("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)")?.execute(params![id, m.subject, format!("{} {from}", m.from.name), people, body])?;
+            c.prepare_cached("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)")?.execute(params![id, apart(&m.subject), apart(&format!("{} {from}", m.from.name)), apart(&people), apart(&body)])?;
             // Nobody writes to those who send spam.
             if m.role == Role::Spam { return Ok(Some(id)); }
             crate::people::note(c, id, m)?;
@@ -281,7 +282,7 @@ impl Store {
                 ("subject", _) => "subject : ",
                 _ => "",
             };
-            if v.chars().any(char::is_alphanumeric) { terms.push(format!("{col}\"{}\"*", v.replace('"', ""))); }
+            if v.chars().any(char::is_alphanumeric) { terms.push(format!("{col}\"{}\"*", apart(&v.replace('"', "")))); }
         }
         if terms.is_empty() && wheres.len() == 1 { return Ok(vec![]); }
         if !terms.is_empty() { wheres.push("m.id IN (SELECT rowid FROM fts WHERE fts MATCH ?)".into()); args.push(terms.join(" AND ").into()); }

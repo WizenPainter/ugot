@@ -1,10 +1,10 @@
-use crate::*;
+use crate::{script::apart, *};
 use rusqlite::{params, Connection, InterruptHandle, OptionalExtension, Row, TransactionBehavior};
 use std::{path::Path, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::broadcast;
 
 /// Each step brings the database one version further. Never change one that has shipped.
-const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql")];
+const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql")];
 
 /// The local mail database. Cheap to clone; every method is blocking but local
 /// (typically well under a millisecond), so call it from wherever is convenient.
@@ -216,6 +216,20 @@ impl Store {
     }
 }
 
+/// Mail from before the index took Chinese, Japanese and Korean apart.
+fn reindex(c: &Connection) -> Result<()> {
+    let mut all = c.prepare("SELECT rowid, subject, sender, recipients, body FROM fts")?;
+    let mut put = c.prepare("UPDATE fts SET subject = ?2, sender = ?3, recipients = ?4, body = ?5 WHERE rowid = ?1")?;
+    let mut old: Vec<(i64, [String; 4])> = vec![];
+    let mut rows = all.query([])?;
+    while let Some(r) = rows.next()? {
+        let texts = [r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?];
+        if texts.iter().any(|t| crate::script::needs(t)) { old.push((r.get(0)?, texts)) }
+    }
+    for (id, [subject, sender, recipients, body]) in &old { put.execute(params![id, apart(subject), apart(sender), apart(recipients), apart(body)])?; }
+    Ok(())
+}
+
 fn migrate(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v > STEPS.len() as i64 { return Err(Error::Invalid("this mail database was made by a newer version of Ugot".into())); }
@@ -224,6 +238,8 @@ fn migrate(c: &Connection) -> Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
     let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for step in STEPS.iter().skip(v as usize) { tx.execute_batch(step)?; }
+    // A new database has no mail yet.
+    if (1..11).contains(&v) { reindex(&tx)? }
     tx.pragma_update(None, "user_version", STEPS.len() as i64)?;
     tx.commit()?;
     Ok(())

@@ -261,6 +261,8 @@ impl Imap {
         self.learn(&r.codes);
         self.learn(&r.data);
         if self.caps.is_empty() { self.capability().await?; }
+        // 163, 126 and yeah.net open no folder for a program that has not said its name. What the server thinks of it does not matter.
+        if self.has("ID") { self.run(Cmd::new(concat!("ID (\"name\" \"Ugot\" \"version\" \"", env!("CARGO_PKG_VERSION"), "\" \"vendor\" \"Ugot\")"))).await?; }
         Ok(())
     }
 

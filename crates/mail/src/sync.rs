@@ -6,6 +6,7 @@ use crate::{
 };
 mod bins;
 mod folders;
+mod names;
 
 use ugot_core::{actions::DirtyMessage, now_ms, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
 use std::{
@@ -540,17 +541,17 @@ async fn gmail_categories(imap: &mut Imap, uids: &[u32]) -> Result<HashMap<u32, 
 
 fn find_folder(list: &[ListEntry], role: Role, taken: &[String]) -> Option<String> {
     if role == Role::Inbox { return Some(list.iter().find(|l| l.path.eq_ignore_ascii_case("INBOX")).map_or("INBOX", |l| &l.path).to_string()); }
-    let (uses, names): (&[&str], &[&str]) = match role {
-        Role::Archive => (&["\\Archive", "\\All"], &["archive", "archives", "all mail", "archivo", "archivados"]),
-        Role::Sent => (&["\\Sent"], &["sent", "sent items", "sent messages", "sent mail", "enviados", "elementos enviados"]),
-        Role::Spam => (&["\\Junk"], &["spam", "junk", "junk email", "junk e-mail", "junk mail", "bulk mail", "correo no deseado", "correo basura"]),
-        _ => (&["\\Trash"], &["trash", "deleted items", "deleted messages", "deleted", "bin", "papelera", "elementos eliminados"]),
+    let (uses, names) = match role {
+        Role::Archive => (&["\\Archive", "\\All"][..], names::ARCHIVE),
+        Role::Sent => (&["\\Sent"][..], names::SENT),
+        Role::Spam => (&["\\Junk"][..], names::SPAM),
+        _ => (&["\\Trash"][..], names::TRASH),
     };
     let usable = || list.iter().filter(|l| !l.has("\\Noselect") && !l.has("\\NonExistent") && !l.path.eq_ignore_ascii_case("INBOX") && !taken.contains(&l.path));
     let by_use = uses.iter().find_map(|u| usable().find(|l| l.has(u)));
     // One of the user's own that is called Junk, somewhere inside another, is not the server's.
     let top = |l: &ListEntry| { let p = l.path.get(..5).filter(|p| p.eq_ignore_ascii_case("INBOX")).map_or(&*l.path, |_| l.path[5..].trim_start_matches(&l.delimiter)); l.delimiter.is_empty() || !p.contains(&l.delimiter) };
-    let found = by_use.or_else(|| names.iter().find_map(|n| usable().find(|l| ugot_core::folders::decode(l.name()).eq_ignore_ascii_case(n) && (role != Role::Spam || top(l)))));
+    let found = by_use.or_else(|| names.iter().find_map(|n| usable().find(|l| ugot_core::folders::decode(l.name()).to_lowercase() == *n && (role != Role::Spam || top(l)))));
     found.map(|l| l.path.clone())
 }
 
