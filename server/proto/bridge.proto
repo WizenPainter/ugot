@@ -1,0 +1,239 @@
+// The part of Proton Mail Bridge's gRPC interface that Ugot Server uses, cut from
+// internal/frontend/grpc/bridge.proto of Proton Mail Bridge 3.27.3. Names and numbers are unchanged.
+//
+// Copyright (c) 2022 Proton Technologies AG
+// Proton Mail Bridge is free software under the GNU General Public License, version 3 or later.
+//
+// src/bridge_pb.rs is made from this file, see make.sh.
+
+syntax = "proto3";
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/wrappers.proto";
+
+package grpc;
+
+service Bridge {
+  rpc GuiReady (google.protobuf.Empty) returns (GuiReadyResponse);
+  rpc SetIsAutostartOn(google.protobuf.BoolValue) returns (google.protobuf.Empty);
+  rpc SetIsTelemetryDisabled(google.protobuf.BoolValue) returns (google.protobuf.Empty);
+  rpc Version(google.protobuf.Empty) returns (google.protobuf.StringValue);
+  rpc TriggerReset(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc Login(LoginRequest) returns (google.protobuf.Empty);
+  rpc Login2FA(LoginRequest) returns (google.protobuf.Empty);
+  rpc Login2Passwords(LoginRequest) returns (google.protobuf.Empty);
+  rpc LoginAbort(LoginAbortRequest) returns (google.protobuf.Empty);
+  rpc SetIsAutomaticUpdateOn(google.protobuf.BoolValue) returns (google.protobuf.Empty);
+  rpc MailServerSettings(google.protobuf.Empty) returns (ImapSmtpSettings);
+  rpc GetUserList(google.protobuf.Empty) returns (UserListResponse);
+  rpc RemoveUser(google.protobuf.StringValue) returns (google.protobuf.Empty);
+  rpc SendBadEventUserFeedback(UserBadEventFeedbackRequest) returns (google.protobuf.Empty);
+  rpc RunEventStream(EventStreamRequest) returns (stream StreamEvent);
+}
+
+message GuiReadyResponse {
+  bool showSplashScreen = 1;
+  bool hasCustomTLSCertificate = 2;
+}
+
+message LoginRequest {
+  string username = 1;
+  bytes password = 2;
+  optional bool useHvDetails = 3;
+}
+
+message LoginAbortRequest {
+  string username = 1;
+}
+
+message ImapSmtpSettings {
+  int32 imapPort = 1;
+  int32 smtpPort = 2;
+  bool useSSLForImap = 3;
+  bool useSSLForSmtp = 4;
+}
+
+enum UserState {
+  SIGNED_OUT = 0;
+  LOCKED = 1;
+  CONNECTED = 2;
+}
+
+message User {
+  string id = 1;
+  string username = 2;
+  string avatarText = 3;
+  UserState state = 4;
+  bool splitMode = 5;
+  int64 usedBytes = 6;
+  int64 totalBytes = 7;
+  bytes password = 8;
+  repeated string addresses = 9;
+}
+
+message UserListResponse {
+  repeated User users = 1;
+}
+
+message UserBadEventFeedbackRequest {
+  string userID = 1;
+  bool doResync = 2;
+}
+
+message EventStreamRequest {
+  string ClientPlatform = 1;
+}
+
+message StreamEvent {
+  oneof event {
+    AppEvent app = 1;
+    LoginEvent login = 2;
+    UpdateEvent update = 3;
+    KeychainEvent keychain = 6;
+    UserEvent user = 8;
+  }
+}
+
+message AppEvent {
+  oneof event {
+    InternetStatusEvent internetStatus = 1;
+    ResetFinishedEvent resetFinished = 3;
+    AllUsersLoadedEvent allUsersLoaded = 14;
+  }
+}
+
+message InternetStatusEvent {
+  bool connected = 1;
+}
+
+message ResetFinishedEvent {}
+
+message AllUsersLoadedEvent {}
+
+message LoginEvent {
+  oneof event {
+    LoginErrorEvent error = 1;
+    LoginTfaRequestedEvent tfaRequested = 2;
+    LoginTwoPasswordsRequestedEvent twoPasswordRequested = 3;
+    LoginFinishedEvent finished = 4;
+    LoginFinishedEvent alreadyLoggedIn = 5;
+    LoginHvRequestedEvent hvRequested = 6;
+    LoginFidoRequestedEvent fidoRequested = 7;
+    LoginTfaOrFidoRequestedEvent tfaOrFidoRequested = 8;
+  }
+}
+
+enum LoginErrorType {
+  USERNAME_PASSWORD_ERROR = 0;
+  FREE_USER = 1;
+  CONNECTION_ERROR = 2;
+  TFA_ERROR = 3;
+  TFA_ABORT = 4;
+  TWO_PASSWORDS_ERROR = 5;
+  TWO_PASSWORDS_ABORT = 6;
+  HV_ERROR = 7;
+  FIDO_PIN_INVALID = 8;
+  FIDO_PIN_BLOCKED = 9;
+  FIDO_ERROR = 10;
+}
+
+message LoginErrorEvent {
+  LoginErrorType type = 1;
+  string message = 2;
+}
+
+message LoginTfaRequestedEvent {
+  string username = 1;
+}
+
+message LoginFidoRequestedEvent {
+  string username = 1;
+}
+
+message LoginTfaOrFidoRequestedEvent {
+  string username = 1;
+}
+
+message LoginTwoPasswordsRequestedEvent {
+  string username = 1;
+}
+
+message LoginFinishedEvent {
+  string userID = 1;
+  bool wasSignedOut = 2;
+}
+
+message LoginHvRequestedEvent {
+  string hvUrl = 1;
+}
+
+message UpdateEvent {
+  oneof event {
+    UpdateManualReadyEvent manualReady = 2;
+    UpdateForceEvent force = 4;
+  }
+}
+
+message UpdateManualReadyEvent {
+  string version = 1;
+}
+
+message UpdateForceEvent {
+  string version = 1;
+}
+
+message KeychainEvent {
+  oneof event {
+    HasNoKeychainEvent hasNoKeychain = 2;
+    RebuildKeychainEvent rebuildKeychain = 3;
+  }
+}
+
+message HasNoKeychainEvent {}
+
+message RebuildKeychainEvent {}
+
+message UserEvent {
+  oneof event {
+    UserDisconnectedEvent userDisconnected = 2;
+    UserChangedEvent userChanged = 3;
+    UserBadEvent userBadEvent = 4;
+    UsedBytesChangedEvent  usedBytesChangedEvent = 5;
+    SyncStartedEvent syncStartedEvent = 7;
+    SyncFinishedEvent syncFinishedEvent = 8;
+    SyncProgressEvent syncProgressEvent = 9;
+  }
+}
+
+message UserDisconnectedEvent {
+  string username = 1;
+}
+
+message UserChangedEvent {
+  string userID = 1;
+}
+
+message UserBadEvent {
+  string userID = 1;
+  string errorMessage = 2;
+}
+
+message UsedBytesChangedEvent {
+  string userID = 1;
+  int64 usedBytes = 2;
+}
+
+message SyncStartedEvent {
+  string userID = 1;
+}
+
+message SyncFinishedEvent {
+  string userID = 1;
+}
+
+message SyncProgressEvent {
+  string userID = 1;
+  double progress = 2;
+  int64 elapsedMs = 3;
+  int64 remainingMs = 4;
+}
