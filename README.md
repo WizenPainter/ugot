@@ -71,7 +71,8 @@ Try either with `ugot --demo`. The window tests for both are `crates/app/tests/s
 
 Type an address and Ugot finds the servers. It knows about 75 providers and says for each what to switch on and which password it wants, among them Gmail, Outlook, iCloud, Yahoo, Fastmail, Zoho, GMX, WEB.DE, T-Online, Orange, Free, La Poste, Libero, Seznam, WP, Yandex, UOL, Terra, QQ, NetEase 163 and 126, Aliyun, Naver, Daum, Kakao and Yahoo! Japan (`crates/mail/src/hosts.rs`). Any other works too if it offers IMAP, POP or JMAP.
 
-- **Proton Mail**: through Proton Mail Bridge, which Proton includes in its paid plans. Ugot finds a running Bridge by itself.
+- **Proton Mail**: through Proton Mail Bridge, which Proton includes in its paid plans. Ugot finds a running Bridge by itself. That one only serves the computer it runs on. For all your devices, Bridge can run on a server: choose "On a server" on the Proton page and enter its name, your address and the device password you got from it. The server needs a valid certificate and answers IMAP on port 993 and SMTP on 465, or names others in `https://NAME/.well-known/ugot-server.json`: `{"ugot_server":1,"imap":{"host":"…","port":993},"smtp":{"host":"…","port":465},"setup":"https://…"}`, with hosts equal to or below that name. Whoever runs the server can read the mail, because Bridge decrypts it there.
+- **Rules of a provider**, such as app passwords or paid plans, are shown in a frame with a link to the provider's own page (`policy` in `crates/mail/src/hosts.rs`). Add one only when that page says it.
 - **Not possible**: Tuta and HEY, which let no other mail app in, and free plans without IMAP, such as those of mail.com and Zoho.
 
 - **Google**: an app password. Sign-in in the browser is optional and needs a registration: Google Cloud console, enable the Gmail API, create an OAuth client of type "Desktop app". While the project's publishing status is "Testing", Google ends each sign-in after 7 days.

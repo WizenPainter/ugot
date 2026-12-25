@@ -1,6 +1,6 @@
 """Adds a first account by hand in the real window, against a local mail server: 
-imap: a wrong password, then the right one.   pop: an encrypted POP server whose certificate nobody vouches for.   jmap: the same over JMAP.
-Build first: ./check.sh build --features driver.   Usage: onboarding.py imap|pop|jmap [SCREENSHOT_DIR]"""
+imap: a wrong password, then the right one.   pop: an encrypted POP server whose certificate nobody vouches for.   jmap: the same over JMAP.   bridge: Proton Mail through a server that runs Bridge, with the notice of its rule.
+Build first: ./check.sh build --features driver.   Usage: onboarding.py imap|pop|jmap|bridge [SCREENSHOT_DIR]"""
 import json, os, subprocess, sys, time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 CASE = sys.argv[1] if len(sys.argv) > 1 else "imap"
@@ -18,6 +18,12 @@ def do(*lines):
     for l in lines: app.stdin.write(l + "\n"); app.stdin.flush(); time.sleep(0.25)
 def shot(n):
     if SHOTS: do(f"screenshot {SHOTS}/{n}.png")
+def until(find, text):
+    """Asks for elements until one of them has this text."""
+    for _ in range(40):
+        do(find)
+        if text in open(log.name).read(): return
+    sys.exit(f"never seen: {text}")
 def put(label, text): do(f'click label:"{label}"', "key cmd-a", "type " + text)
 try:
     time.sleep(2.5)
@@ -32,6 +38,13 @@ try:
         put("Address", "me@test.dev"); put("Password or API token", "testpass"); put("User name", "testuser")
         put("JMAP address", f"https://127.0.0.1:{ports['jmaps']}/.well-known/jmap"); shot("j1"); do("key enter"); time.sleep(2); shot("j2")
         do('click label:"Trust this certificate"'); time.sleep(3); shot("j3")
+    elif CASE == "bridge":
+        do('click label:"Proton Mail"'); until("find role:alert", "rule, not Ugot"); until("find role:alert", "only on its paid plans"); shot("b1")
+        do('click label:"Bridge: On a server"'); shot("b2")
+        put("Address", "me@test.dev"); put("Device password", "wrong"); do("key enter"); shot("b3")
+        put("Server with Bridge", f"127.0.0.1:{ports['web']}"); do("key enter"); until('find label:"Trust this certificate"', '"label":"Trust'); shot("b4")
+        do('click label:"Trust this certificate"'); until('find label:"Open the server’s page"', '"label":"Open the server'); shot("b5"); do("scroll 550 500 0 -600", "frame 3")
+        put("Device password", "testpass"); do("key enter"); until('find label:"Open inbox"', '"label":"Open inbox"'); shot("b6")
     else:
         shot("o1")
         for n, tile in [("o2", "Google"), ("o3", "Outlook"), ("o4", "iCloud")]: do(f'click label:"{tile}"'); shot(n); do("key escape")
@@ -52,6 +65,9 @@ try:
     else: do('click label:"Open inbox"')
     time.sleep(1.5); shot("last-" + CASE)
     do("quit"); app.wait(5)
+    if CASE == "bridge":   # asking where the mail is tells nobody whose it is
+        srv.stdin.write('{"op":"cards"}\n'); srv.stdin.flush(); cards = json.loads(srv.stdout.readline())["ok"]
+        assert cards and all(c.startswith("GET ") for c in cards) and not any(x in c.lower() for c in cards for x in ("me@test.dev", "testpass", "wrong", "authorization", "cookie")), cards
 finally:
     if app.poll() is None: app.kill()
     srv.stdin.close(); srv.wait(5)
