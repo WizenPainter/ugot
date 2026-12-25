@@ -4,7 +4,7 @@
 
 # Ugot
 
-**Every inbox in one fast Mac app.**
+**Every inbox in one fast app, for Mac, Windows and Linux.**
 
 Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard. Native, written in Rust, open source.
 
