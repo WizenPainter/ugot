@@ -4,7 +4,7 @@ use crate::Result;
 use std::{net::SocketAddr, path::PathBuf};
 
 pub enum Certificates {
-    /// Made here. Apps ask once whether to trust it.
+    /// Made here. Ugot takes it only from a server on the same computer, and asks.
     Own,
     Files { cert: PathBuf, key: PathBuf },
     /// From Let's Encrypt or another ACME service, by TLS-ALPN-01 on the web port.
