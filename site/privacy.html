@@ -9,12 +9,15 @@ h1{font-size:40px;line-height:1.1;margin:32px 0 8px}h2{font-size:22px;margin:40p
 </style></head><body><main>
 <p><a href="/">Ugot</a></p>
 <h1>Privacy</h1>
-<p class="when">For Ugot for Mac, Windows and Linux, and ugotmai.co. Last changed 24 December 2026.</p>
+<p class="when">For Ugot for Mac, Windows and Linux, and ugotmai.co. Last changed 25 December 2026.</p>
 <p>Ugot is an email app that runs on your computer. We do not receive your mail, your contacts, your passwords or any statistics about how you use the app. There is no Ugot account.</p>
 <h2>What stays on your computer</h2>
 <p>Your mail is kept in an encrypted database. Passwords, sign-ins and AI keys are kept in the macOS Keychain, Windows Credential Manager or the keyring of your Linux system. Removing an account in Settings deletes its mail and its sign-in from your computer. Mail at your provider is not touched.</p>
 <h2>Who the app talks to</h2>
-<p><b>Your mail provider</b>, to fetch, change and send your mail. For Gmail and Outlook you sign in on Google's or Microsoft's own page, and you can take the permission back in your account there at any time.</p>
+<p><b>Your mail provider</b>, to fetch, change and send your mail. For Gmail you create an app password in your Google account, and can cancel it there at any time. For Outlook you sign in on Microsoft's own page, and can take the permission back in your account there.</p>
+<!-- server:start -->
+<p><b>Your own server</b>, only if you run Ugot Server for Proton Mail. Ugot then talks to that machine instead. Whoever runs it can read the mail, because Proton Mail Bridge decrypts it there. It sends us nothing.</p>
+<!-- server:end -->
 <p><b>Directories of mail servers</b>, when you add an account Ugot does not know. To find the right servers it asks the domain of your address, the internet's address book (DNS) and a public directory by Mozilla (Thunderbird). They learn the domain, such as example.com, but not your address.</p>
 <p><b>Senders' servers</b>, only when you choose to show the images in a message, or unsubscribe from one.</p>
 <p><b>An AI company</b>, only if you choose one in Settings and agree. When you then ask for a summary, a draft or an answer, the mail it is about goes from your computer directly to that company, under its terms and with your own key. To organize your mail it can also need the list of who writes to you, how much, and the names of your folders. A model that runs on your computer sends nothing. You can choose another provider at any time.</p>
