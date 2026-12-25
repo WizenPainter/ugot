@@ -1136,7 +1136,7 @@
  "The server does not answer{since}, {then}": "サーバーが応答していません{since}。{then}",
  "The server does not let you send{since}": "サーバーが送信を許可していません{since}",
  "The server has a problem{since}, {then}": "サーバーに問題があります{since}。{then}",
- "The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.": "サーバーを常に動かしておけば、すべてのデバイスでProton Mailを使えます。自分のサーバーでも、誰かに運用してもらうサーバーでもかまいません。Bridgeはサーバー上でメールを復号するため、サーバーの運用者はメールを読むことができます。",
+ "The server has to be on all the time, and then Proton Mail works on all your devices. Use one of your own. Whoever runs it can read your mail, because Bridge decrypts it there.": "サーバーを常に動かしておけば、すべてのデバイスでProton Mailを使えます。ご自身のサーバーを使ってください。Bridgeはサーバー上でメールを復号するため、サーバーの運用者はメールを読むことができます。",
  "The server is not taking mail": "サーバーがメールを受け付けていません",
  "The server refused the message": "サーバーがメールを拒否しました",
  "The server refused the sender": "サーバーが差出人を拒否しました",

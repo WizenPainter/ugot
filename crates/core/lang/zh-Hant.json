@@ -1136,7 +1136,7 @@
  "The server does not answer{since}, {then}": "伺服器{since}沒有回應，{then}",
  "The server does not let you send{since}": "伺服器{since}不允許你傳送郵件",
  "The server has a problem{since}, {then}": "伺服器{since}發生問題，{then}",
- "The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.": "伺服器必須一直開機，這樣 Proton Mail 就能在你的所有裝置上使用。它可以是你自己的，也可以由他人為你執行。執行伺服器的人能夠讀取你的郵件，因為 Bridge 在那裡解密郵件。",
+ "The server has to be on all the time, and then Proton Mail works on all your devices. Use one of your own. Whoever runs it can read your mail, because Bridge decrypts it there.": "伺服器必須一直開機，這樣 Proton Mail 就能在你的所有裝置上使用。請使用你自己的伺服器。執行伺服器的人能夠讀取你的郵件，因為 Bridge 在那裡解密郵件。",
  "The server is not taking mail": "伺服器目前不接收郵件",
  "The server refused the message": "伺服器拒絕了這封郵件",
  "The server refused the sender": "伺服器拒絕了寄件者",

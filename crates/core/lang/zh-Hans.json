@@ -1136,7 +1136,7 @@
  "The server does not answer{since}, {then}": "服务器{since}无响应，{then}",
  "The server does not let you send{since}": "服务器{since}不允许你发送邮件",
  "The server has a problem{since}, {then}": "服务器{since}出现问题，{then}",
- "The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.": "服务器必须一直开机，这样 Proton Mail 就能在你的所有设备上使用。它可以是你自己的，也可以由他人为你运行。运行服务器的人能够读取你的邮件，因为 Bridge 在那里解密邮件。",
+ "The server has to be on all the time, and then Proton Mail works on all your devices. Use one of your own. Whoever runs it can read your mail, because Bridge decrypts it there.": "服务器必须一直开机，这样 Proton Mail 就能在你的所有设备上使用。请使用你自己的服务器。运行服务器的人能够读取你的邮件，因为 Bridge 在那里解密邮件。",
  "The server is not taking mail": "服务器目前不接收邮件",
  "The server refused the message": "服务器拒绝了这封邮件",
  "The server refused the sender": "服务器拒绝了发件人",

@@ -1136,7 +1136,7 @@
  "The server does not answer{since}, {then}": "서버가 응답하지 않아요{since}, {then}",
  "The server does not let you send{since}": "서버에서 전송을 허용하지 않아요{since}",
  "The server has a problem{since}, {then}": "서버에 문제가 있어요{since}, {then}",
- "The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.": "서버가 항상 켜져 있어야 하고, 그러면 모든 기기에서 Proton Mail을 쓸 수 있어요. 직접 운영하는 서버도, 다른 사람이 대신 운영하는 서버도 괜찮아요. Bridge가 서버에서 메일을 복호화하기 때문에 서버를 운영하는 사람은 메일을 읽을 수 있어요.",
+ "The server has to be on all the time, and then Proton Mail works on all your devices. Use one of your own. Whoever runs it can read your mail, because Bridge decrypts it there.": "서버가 항상 켜져 있어야 하고, 그러면 모든 기기에서 Proton Mail을 쓸 수 있어요. 직접 운영하는 서버를 사용하세요. Bridge가 서버에서 메일을 복호화하기 때문에 서버를 운영하는 사람은 메일을 읽을 수 있어요.",
  "The server is not taking mail": "서버에서 메일을 받지 않고 있어요",
  "The server refused the message": "서버에서 메일을 거부했어요",
  "The server refused the sender": "서버에서 보낸사람을 거부했어요",

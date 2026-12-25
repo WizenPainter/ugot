@@ -1151,7 +1151,7 @@
  "The server does not answer{since}, {then}": "O servidor não responde{since}, {then}",
  "The server does not let you send{since}": "O servidor não deixa você enviar{since}",
  "The server has a problem{since}, {then}": "O servidor está com um problema{since}, {then}",
- "The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.": "O servidor precisa ficar sempre ligado, e assim o Proton Mail funciona em todos os seus dispositivos. Ele pode ser seu ou de alguém que o administra para você. Quem o administra pode ler seus e-mails, porque o Bridge os descriptografa ali.",
+ "The server has to be on all the time, and then Proton Mail works on all your devices. Use one of your own. Whoever runs it can read your mail, because Bridge decrypts it there.": "O servidor precisa ficar sempre ligado, e assim o Proton Mail funciona em todos os seus dispositivos. Use um servidor seu. Quem o administra pode ler seus e-mails, porque o Bridge os descriptografa ali.",
  "The server is not taking mail": "O servidor não está aceitando e-mails",
  "The server refused the message": "O servidor recusou a mensagem",
  "The server refused the sender": "O servidor recusou o remetente",

@@ -592,7 +592,7 @@ impl Connect {
         let page = self.reached.as_ref().and_then(|r| r.1.setup.clone());
         let c = cx.theme().colors;
         v_flex().gap_4()
-            .child(div().child(t!("The server has to be on all the time, and then Proton Mail works on all your devices. It can be your own, or one that somebody runs for you. Whoever runs it can read your mail, because Bridge decrypts it there.")))
+            .child(div().child(t!("The server has to be on all the time, and then Proton Mail works on all your devices. Use one of your own. Whoever runs it can read your mail, because Bridge decrypts it there.")))
             .child(self.checks(cx))
             .when(refused, |d| d.child(v_flex().gap_3().p_4().rounded_lg().bg(c.muted).child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Did you use the device password?")))
                 .children(page.map(|url| h_flex().child(Button::new("server-page").small().outline().label(t!("Open the server’s page")).on_click(move |_, _, cx| cx.open_url(&url)))))))
