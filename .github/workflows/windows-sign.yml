@@ -1,0 +1,96 @@
+name: Windows signing
+
+# A trial of signing Ugot for Windows: the program, its uninstaller and the installer. The certificate is made in the run
+# and trusted by that computer only, so nothing from here is kept or published, and there are no secrets.
+# For a real one, change the step "Certificate" and nothing else; packaging/windows/sign.ps1 says what it can set.
+
+on:
+  push:
+    branches: [signing]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+
+      # Built and tested by the desktop workflow, so not built again.
+      - name: The program
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $run = gh run list -R $env:GITHUB_REPOSITORY -w desktop.yml -b desktop -e push -s success -L 1 --json databaseId,headSha,url | ConvertFrom-Json
+          if ($LASTEXITCODE -or -not $run) { throw 'no finished desktop run' }
+          "From $($run.url), commit $($run.headSha)"
+          gh run download $run.databaseId -R $env:GITHUB_REPOSITORY -n 'Ugot for Windows' -D built; if ($LASTEXITCODE) { throw 'no download' }
+          $zip = Get-Item built\Ugot-*-windows-x64.zip; Expand-Archive $zip program
+          "VERSION=$($zip.Name -replace '^Ugot-(.+)-windows-x64\.zip$', '$1')" >> $env:GITHUB_ENV
+          Get-ChildItem built, program -Recurse -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 200
+          foreach ($f in 'program\Ugot\ugot.exe', (Get-Item built\*-setup.exe).FullName) { $s = (Get-AuthenticodeSignature $f).Status; "$f`: $s"; if ($s -ne 'NotSigned') { throw 'expected no signature' } }
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup -y --no-progress | Select-Object -Last 3 }
+
+      # The only step that knows what Ugot is signed with. The key cannot be exported, and goes with the computer.
+      - name: Certificate
+        run: |
+          $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Ugot signing trial (not trusted)' -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1) -CertStoreLocation Cert:\CurrentUser\My
+          $root = New-Object Security.Cryptography.X509Certificates.X509Store 'Root', 'LocalMachine'; $root.Open('ReadWrite')
+          $root.Add((New-Object Security.Cryptography.X509Certificates.X509Certificate2 (, $c.RawData))); $root.Close()
+          "UGOT_SIGN=/sha1 $($c.Thumbprint)" >> $env:GITHUB_ENV
+          "UGOT_TIMESTAMP=http://timestamp.digicert.com" >> $env:GITHUB_ENV
+          "SIGNER=$($c.Thumbprint)" >> $env:GITHUB_ENV
+
+      - name: Sign the program
+        run: packaging\windows\sign.ps1 program\Ugot\ugot.exe
+
+      - name: Installer, signed with its uninstaller
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'; $here = (Get-Location).Path
+          & $iscc /Q "/DVersion=$env:VERSION" "/DBuilt=$here\program\Ugot" "/O$here\out" /DSigned "/Sugot=powershell.exe -NoProfile -ExecutionPolicy Bypass -File $here\packaging\windows\sign.ps1 `$f" packaging\windows\ugot.iss
+          if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+          # As the desktop workflow calls it: still without a signature.
+          & $iscc /Q "/DVersion=$env:VERSION" "/DBuilt=$here\program\Ugot" "/O$here\plain" packaging\windows\ugot.iss
+          if ($LASTEXITCODE) { throw 'Inno Setup failed without signing' }
+          $s = (Get-AuthenticodeSignature (Get-Item plain\*-setup.exe).FullName).Status; "Without /DSigned: $s"; if ($s -ne 'NotSigned') { throw 'expected no signature' }
+
+      - name: Installed, started, uninstalled
+        run: |
+          $script:bad = 0
+          function Check($What, $Ok) { if ($Ok) { "ok   $What" } else { "FAIL $What"; $script:bad++ } }
+          $tool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe' | Sort-Object { [version]$_.Directory.Parent.Name })[-1].FullName
+          function Signed($File) {
+            & $tool verify /pa /tw /v $File | Out-Host; $ok = $LASTEXITCODE -eq 0
+            $s = Get-AuthenticodeSignature $File; $s | Format-List Status, StatusMessage, SignatureType, @{ n = 'Signer'; e = { $_.SignerCertificate.Subject } }, @{ n = 'Time from'; e = { $_.TimeStamperCertificate.Subject } } | Out-Host
+            Check "$(Split-Path $File -Leaf): signtool accepts it" $ok
+            Check "$(Split-Path $File -Leaf): PowerShell accepts it, from the certificate of this run, with a time" ($s.Status -eq 'Valid' -and $s.SignerCertificate.Thumbprint -eq $env:SIGNER -and $s.TimeStamperCertificate)
+          }
+          $setup = (Get-Item out\*-setup.exe).FullName; $dir = "$env:LOCALAPPDATA\Programs\Ugot"
+          Signed $setup
+          # The check can also say no.
+          $b = [IO.File]::ReadAllBytes($setup); $b[[int]($b.Length / 2)] = $b[[int]($b.Length / 2)] -bxor 1; $changed = "$env:RUNNER_TEMP\changed.exe"; [IO.File]::WriteAllBytes($changed, $b)
+          Check 'an installer changed by one bit is refused' ((Get-AuthenticodeSignature $changed).Status -eq 'HashMismatch')
+
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          Check "it installs ($($p.ExitCode))" ($p.ExitCode -eq 0 -and (Test-Path "$dir\ugot.exe") -and (Test-Path "$dir\unins000.exe"))
+          Signed "$dir\ugot.exe"; Signed "$dir\unins000.exe"
+
+          $u = Start-Process "$dir\ugot.exe" -PassThru; $window = $false
+          foreach ($i in 1..30) { Start-Sleep 1; $u.Refresh(); if ($u.HasExited) { break }; if ($u.MainWindowHandle -ne 0) { $window = $true; break } }
+          Start-Sleep 5; $u.Refresh(); Check "it starts and shows a window ('$($u.MainWindowTitle)')" ($window -and -not $u.HasExited)
+          if (-not $u.HasExited) { [void]$u.CloseMainWindow(); if (-not $u.WaitForExit(10000)) { 'It had to be ended'; $u | Stop-Process -Force; Start-Sleep 2 } }
+
+          $p = Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          foreach ($i in 1..30) { if (-not (Test-Path "$dir\ugot.exe") -and -not (Test-Path "$dir\unins000.exe")) { break }; Start-Sleep 1 }
+          Check "it uninstalls ($($p.ExitCode))" ($p.ExitCode -eq 0 -and -not (Test-Path "$dir\ugot.exe") -and -not (Test-Path "$dir\unins000.exe"))
+          Check 'nothing stays in the Start menu or the list of apps' (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ugot.lnk") -and -not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B0E5B5C-3E0B-4B57-9C55-2B7D3B1C6E54}_is1'))
+          if ($script:bad) { throw "$script:bad checks failed" }
+
+      - name: Remove the certificate
+        if: always()
+        run: if ($env:SIGNER) { Remove-Item "Cert:\CurrentUser\My\$env:SIGNER" -DeleteKey -ErrorAction SilentlyContinue; Remove-Item "Cert:\LocalMachine\Root\$env:SIGNER" -ErrorAction SilentlyContinue }; exit 0

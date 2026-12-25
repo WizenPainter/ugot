@@ -20,6 +20,11 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+; With /DSigned "/Sugot=command $f", Inno Setup has that command sign the uninstaller and the installer. Without, nothing is signed.
+#ifdef Signed
+SignTool=ugot
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "{#Built}\ugot.exe"; DestDir: "{app}"; Flags: ignoreversion
