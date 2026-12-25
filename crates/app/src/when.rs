@@ -32,7 +32,7 @@ pub fn find(typed: &str, now: i64, theirs: Option<&Zone>, morning: u32) -> Vec<W
             };
             if found.zones.is_empty() { continue }
             let (mut before, mut after) = (w[..start].to_vec(), w[start + len..].to_vec());
-            while before.last().is_some_and(|w| matches!(*w, "in" | "a" | "at" | "from" | "for" | "time" | "de" | "en" | "hora" | "the")) { before.pop(); }
+            while before.last().is_some_and(|w| matches!(*w, "in" | "a" | "at" | "from" | "for" | "time" | "de" | "en" | "hora" | "hour" | "the")) { before.pop(); }
             while after.first().is_some_and(|w| matches!(*w, "time" | "timezone" | "tz" | "hours" | "hora")) { after.remove(0); }
             before.extend(after);
             // Only a place: the next morning there.

@@ -69,10 +69,17 @@ Try either with `ugot --demo`. The window tests for both are `crates/app/tests/s
 
 ## Accounts
 
-Accounts with a password only need the address and password, or an app password where the provider wants one.
+Type an address and Ugot finds the servers. It knows about 75 providers and says for each what to switch on and which password it wants, among them Gmail, Outlook, iCloud, Yahoo, Fastmail, Zoho, GMX, WEB.DE, T-Online, Orange, Free, La Poste, Libero, Seznam, WP, Yandex, UOL, Terra, QQ, NetEase 163 and 126, Aliyun, Naver, Daum, Kakao and Yahoo! Japan (`crates/mail/src/hosts.rs`). Any other works too if it offers IMAP, POP or JMAP.
+
+- **Proton Mail**: through Proton Mail Bridge, which Proton includes in its paid plans. Ugot finds a running Bridge by itself.
+- **Not possible**: Tuta and HEY, which let no other mail app in, and free plans without IMAP, such as those of mail.com and Zoho.
 
 - **Google**: an app password. Sign-in in the browser is optional and needs a registration: Google Cloud console, enable the Gmail API, create an OAuth client of type "Desktop app". While the project's publishing status is "Testing", Google ends each sign-in after 7 days.
 - **Microsoft**: "Sign in with Microsoft", nothing to register. A fork should use a registration of its own (`MICROSOFT_CLIENT` in `crates/mail/src/oauth.rs`). Some work accounts need their administrator to allow Ugot first. Mailboxes without SMTP send through Microsoft Graph.
+
+### Languages
+
+English, Spanish (Latin America and Spain), Brazilian Portuguese, French, German, Italian, Chinese (simplified and traditional), Japanese and Korean. Ugot follows the system; Settings > General has a choice of its own. Times can be typed in these languages too: "mañana 9", "金曜日 14:00". Corrections and new languages are welcome, see `crates/core/lang/README.md`.
 
 ### Names and groups
 
@@ -197,7 +204,7 @@ Off until you turn them on in Settings › Scripts. Programs in `~/Library/Appli
 
 ## Not there yet
 
-iPhone app, cold outreach, Proton, and Outlook's Focused/Other split.
+iPhone app, cold outreach, and Outlook's Focused/Other split.
 
 A paid hosted version is planned, for what a sleeping Mac cannot do: sending later, reminders, and the same state on several devices. The app stays free and open source.
 

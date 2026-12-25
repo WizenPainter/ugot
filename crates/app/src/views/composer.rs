@@ -403,7 +403,7 @@ impl Render for Composer {
         let (senders, accounts, now) = (cx.weak_entity(), self.accounts.clone(), now_ms());
         let (original, clocks, offered, reminder) = (self.original(cx), clock::line(&self.theirs, now, cx), self.offered(cx), self.reminder_line(now, cx));
         let root = super::snippets::keys(v_flex(), cx);
-        let mark = |id: &'static str, icon: IconName, tip: &'static str, key: &str, make: fn(&str, std::ops::Range<usize>, Option<String>) -> Option<Edit>| Button::new(id).ghost().xsmall().icon(icon).tooltip(crate::keys::tip(tip, key)).accessibility_label(tip)
+        let shape = |id: &'static str, icon: IconName, tip: &'static str, key: &str, make: fn(&str, std::ops::Range<usize>, Option<String>) -> Option<Edit>| Button::new(id).ghost().xsmall().icon(icon).tooltip(crate::keys::tip(tip, key)).accessibility_label(tip)
             .on_click(cx.listener(move |this, _, window, cx| { this.format(make, window, cx); }));
 
         root.size_full().key_context("Composer")
@@ -459,12 +459,12 @@ impl Render for Composer {
                     else { Button::new("write-ai").small().label(t!("Write")).on_click(cx.listener(|this, _, window, cx| this.write(window, cx))) })
                 .when(self.writing.is_none() && self.before.is_some(), |d| d.child(Button::new("undo-ai").small().ghost().label(t!("Undo")).on_click(cx.listener(|this, _, window, cx| this.restore(window, cx)))))))
             .child(h_flex().flex_none().px(px(18.)).pt_1().gap_1().border_t_1().border_color(c.border)
-                .child(mark("bold", IconName::Bold, t!("Bold"), "composer::Bold", |t, s, _| Some(marks::wrap(t, s, "**"))))
-                .child(mark("italic", IconName::Italic, t!("Italic"), "composer::Italic", |t, s, _| Some(marks::wrap(t, s, "_"))))
-                .child(mark("link", IconName::Link, t!("Link"), "composer::MakeLink", |t, s, c| Some(marks::link(t, s, c.as_deref()))))
-                .child(mark("bullets", IconName::List, t!("List"), "composer::Bullets", |t, s, _| Some(marks::lines(t, s, Line::Bullet))))
-                .child(mark("numbers", IconName::ListOrdered, t!("Numbered list"), "composer::Numbers", |t, s, _| Some(marks::lines(t, s, Line::Number(1)))))
-                .child(mark("quote-lines", IconName::TextQuote, t!("Quote"), "composer::QuoteLines", |t, s, _| Some(marks::lines(t, s, Line::Quote)))))
+                .child(shape("bold", IconName::Bold, t!("Bold"), "composer::Bold", |t, s, _| Some(marks::wrap(t, s, "**"))))
+                .child(shape("italic", IconName::Italic, t!("Italic"), "composer::Italic", |t, s, _| Some(marks::wrap(t, s, "_"))))
+                .child(shape("link", IconName::Link, t!("Link"), "composer::MakeLink", |t, s, c| Some(marks::link(t, s, c.as_deref()))))
+                .child(shape("bullets", IconName::List, t!("List"), "composer::Bullets", |t, s, _| Some(marks::lines(t, s, Line::Bullet))))
+                .child(shape("numbers", IconName::ListOrdered, t!("Numbered list"), "composer::Numbers", |t, s, _| Some(marks::lines(t, s, Line::Number(1)))))
+                .child(shape("quote-lines", IconName::TextQuote, t!("Quote"), "composer::QuoteLines", |t, s, _| Some(marks::lines(t, s, Line::Quote)))))
             .child(h_flex().flex_none().px_6().pt_1().pb_3().gap_2()
                 .child(Button::new("send").primary().small().icon(IconName::Send).label(t!("Send")).tooltip(send_tip()).disabled(self.accounts.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.send(None, false, cx))))
