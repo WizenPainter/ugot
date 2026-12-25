@@ -192,7 +192,7 @@ impl Ugot {
             Ok(undo) => {
                 let rest: HashSet<i64> = self.marked.iter().filter(|m| !ids.contains(m)).collect();
                 self.marked.retain(&rest);
-                let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {} conversations", ids.len()) };
+                let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
                 self.say(text, Some(Undoable::Mail(undo, ids.to_vec())), false, cx);
             }
             Err(e) => self.say(e.to_string(), None, true, cx),

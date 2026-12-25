@@ -32,7 +32,7 @@ impl Zone {
         Some(self.tz.to_ambiguous_timestamp(d).compatible().ok()?.as_millisecond())
     }
     /// "in Singapore", "at UTC+8".
-    pub fn place(&self) -> String { if self.id.is_empty() { format!("at {}", self.name) } else { format!("in {}", self.name) } }
+    pub fn place(&self) -> String { if self.id.is_empty() { t!("at {}||a time zone", self.name) } else { t!("in {}||a city", self.name) } }
 }
 
 fn city(id: &str) -> String { id.rsplit('/').next().unwrap_or(id).replace('_', " ") }
@@ -132,7 +132,7 @@ pub fn find(w: &str) -> Found {
             if !hit.is_empty() { return Found { zones: hit, ask: None } }
         }
     }
-    let ask = (zones.len() > 1).then(|| format!("“{}” can mean several places", if w.len() <= 4 { w.to_uppercase() } else { capital(w) }));
+    let ask = (zones.len() > 1).then(|| t!("“{}” can mean several places", if w.len() <= 4 { w.to_uppercase() } else { capital(w) }));
     Found { zones, ask }
 }
 /// Every city that the zone files name.
@@ -160,20 +160,23 @@ fn offset(w: &str) -> Option<Zone> {
 /// "14 h ahead", "5 h 30 min behind" or "the same time", for `there` seen from `here`, both in minutes east of UTC.
 pub fn difference(there: i32, here: i32) -> String {
     let d = there - here;
-    if d == 0 { return "the same time".into() }
+    if d == 0 { return t!("the same time").into() }
     let (h, m) = (d.abs() / 60, d.abs() % 60);
-    let long = match (h, m) { (0, m) => format!("{m} min"), (h, 0) => format!("{h} h"), (h, m) => format!("{h} h {m} min") };
-    format!("{long} {}", if d > 0 { "ahead" } else { "behind" })
+    let long = match (h, m) { (0, m) => t!("{m} min"), (h, 0) => t!("{h} h"), (h, m) => t!("{h} h {m} min") };
+    if d > 0 { t!("{long} ahead") } else { t!("{long} behind") }
 }
 pub fn here(at: i64) -> i32 { crate::format::local(at).offset().local_minus_utc() / 60 }
 
 /// "Tue 09:00", or with the date when it is further away.
-fn day(t: NaiveDateTime, today: NaiveDate) -> String { t.format(if (0..7).contains(&(t.date() - today).num_days()) { "%a %H:%M" } else { "%a %-d %b %H:%M" }).to_string() }
+fn day(t: NaiveDateTime, today: NaiveDate) -> String { crate::format::write_there(t, if (0..7).contains(&(t.date() - today).num_days()) { crate::format::WEEKDAY_AND_TIME } else { crate::format::WEEKDAY_DAY_AND_TIME }) }
 /// "Tue 09:00 in Singapore", "Mon 19:00 for you · they are 14 h ahead": as it is on that day, not today.
-pub fn both(at: i64, z: &Zone, now: i64) -> (String, String) {
+/// The third is the second in few words.
+pub fn both(at: i64, z: &Zone, now: i64) -> (String, String, String) {
     let (mine, today) = (crate::format::local(at).naive_local(), crate::format::local(now).date_naive());
-    let d = difference(z.offset(at), here(at));
-    (format!("{} {}", day(z.clock(at), today), z.place()), format!("{} for you · {}", day(mine, today), if d == "the same time" { d } else { format!("they are {d}") }))
+    let (there, here) = (z.offset(at), here(at));
+    let (d, mine) = (difference(there, here), day(mine, today));
+    let short = t!("{mine} for you · {d}");
+    (t!("{} {}||time, place", day(z.clock(at), today), z.place()), if there == here { short.clone() } else { t!("{mine} for you · they are {d}") }, short)
 }
 /// Few are awake.
 pub fn night(t: NaiveDateTime) -> bool { !(7..22).contains(&t.hour()) }
@@ -182,7 +185,7 @@ pub fn night(t: NaiveDateTime) -> bool { !(7..22).contains(&t.hour()) }
 pub fn of(store: &ugot_core::Store, email: &str) -> Option<(Zone, Option<String>)> {
     if let Some(z) = store.zone_of(email).ok().filter(|z| !z.is_empty()).and_then(|z| Zone::by_id(&z)) { return Some((z, None)) }
     let (minutes, at) = store.offset_of(email).ok()??;
-    Some((Zone::fixed(minutes)?, Some(format!("as of their last mail, {}", crate::format::short_date(at, ugot_core::now_ms())))))
+    Some((Zone::fixed(minutes)?, Some(t!("as of their last mail, {}", crate::format::short_date(at, ugot_core::now_ms())))))
 }
 
 #[cfg(test)]
@@ -197,7 +200,7 @@ pub mod tests {
         assert_eq!([(480, -360), (-360, 60), (330, 0), (345, 330), (60, 60)].map(|(a, b)| difference(a, b)), ["14 h ahead", "7 h behind", "5 h 30 min ahead", "15 min ahead", "the same time"]);
         let now = 1_797_438_600_000;
         let (z, at) = (Zone::by_id("Asia/Singapore").unwrap(), now + 3 * 86_400_000);
-        let (there, mine) = both(at, &z, now);
+        let (there, mine, _) = both(at, &z, now);
         assert!(there.ends_with(" in Singapore") && there.starts_with(&z.clock(at).format("%a %H:%M").to_string()));
         assert!(mine.contains(" for you · ") && mine.ends_with(&if here(at) == 480 { "the same time".to_string() } else { format!("they are {}", difference(480, here(at))) }));
         assert!(night(z.clock(1_797_438_600_000)) && !night(z.clock(1_797_438_600_000 + 10 * 3_600_000)));

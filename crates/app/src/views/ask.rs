@@ -90,7 +90,7 @@ fn words(p: &Prepared, store: &Store) -> (String, &'static str) {
         Prepared::Unsubscribe { threads } => {
             let who = store.newsletters(None, Some(threads), 1000).unwrap_or_default();
             let names: Vec<String> = who.iter().take(6).map(|n| shorten(if n.name.trim().is_empty() { &n.email } else { n.name.trim() }, 40)).collect();
-            (t!("Unsubscribe from {}{}", names.join(", "), if who.len() > names.len() { t!(" and {} more", who.len() - names.len()) } else { String::new() }), t!("Unsubscribe"))
+            (if who.len() > names.len() { t!("Unsubscribe from {} and {} more", names.join(", "), who.len() - names.len()) } else { t!("Unsubscribe from {}", names.join(", ")) }, t!("Unsubscribe"))
         }
         Prepared::Account { id, name, group } => {
             let a = store.account(*id).ok().flatten();
@@ -98,7 +98,7 @@ fn words(p: &Prepared, store: &Store) -> (String, &'static str) {
             let mut parts = vec![];
             if *name != old { parts.push(if name.is_empty() { t!("take its name away").into() } else { t!("call it {name}") }) }
             if *group != was { parts.push(if group.is_empty() { t!("take it out of its group").into() } else { t!("put it in the group {group}") }) }
-            (format!("{}: {}", account(*id), parts.join(" and ")), t!("Change account"))
+            (format!("{}: {}", account(*id), parts.join(t!(" and "))), t!("Change account"))
         }
         Prepared::Show { query } => (t!("Show “{query}” in the list"), t!("Show")),
     }

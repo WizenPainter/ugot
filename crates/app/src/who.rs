@@ -45,10 +45,10 @@ pub fn summary(m: &Message, accounts: &[Account], known: &Known) -> String {
     // To the user first: that is what they want to know.
     let me = !mine && all.iter().any(|a| is_me(&a.email, accounts));
     let others: Vec<String> = all.iter().filter(|a| !me || !is_me(&a.email, accounts)).map(|a| { let n = name(a, known); if a.name.is_empty() || n.contains('@') { n } else { n.split(' ').next().unwrap_or(&n).trim_end_matches(',').to_string() } }).collect();
-    let mut shown: Vec<String> = me.then(|| "me".into()).into_iter().chain(others).collect();
+    let mut shown: Vec<String> = me.then(|| t!("me").into()).into_iter().chain(others).collect();
     let more = shown.len().saturating_sub(2);
     shown.truncate(2);
-    format!("to {}{}", shown.join(", "), if more > 0 { format!(" +{more}") } else { String::new() })
+    t!("to {}{}", shown.join(", "), if more > 0 { format!(" +{more}") } else { String::new() })
 }
 
 /// An address someone put in their name.

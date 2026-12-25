@@ -150,7 +150,7 @@ impl Ugot {
                 match r { Ok(p) => last = Some(p), Err(e) => bad.push(format!("{}: {e}", shown(&a.filename))) }
             }
             let _ = this.update(cx, |this, cx| match (bad.first(), last) {
-                (None, Some(p)) => this.saved(t!("Saved {total} {}", if total == 1 { "file" } else { "files" }), p, cx),
+                (None, Some(p)) => this.saved(n!(total, "Saved {n} file", "Saved {n} files"), p, cx),
                 (Some(e), _) => this.say(t!("{} of {total} could not be saved. {e}", bad.len()), None, true, cx),
                 _ => {}
             });

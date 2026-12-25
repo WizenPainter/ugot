@@ -6,9 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// A message to be sent at a time that has passed longer ago than this only goes out if the user still wants it.
 pub const TOO_LATE: i64 = 3 * 3_600_000;
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-pub(crate) const LATE: &str = "Its time has passed, because Ugot was closed, the computer was asleep or the server did not answer. Nothing was sent. Should it still go out?";
+pub(crate) const LATE: &str = crate::lang::mark("Its time has passed, because Ugot was closed, the computer was asleep or the server did not answer. Nothing was sent. Should it still go out?");
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) const LATE: &str = "Its time has passed, because Ugot was closed, the Mac was asleep or the server did not answer. Nothing was sent. Should it still go out?";
+pub(crate) const LATE: &str = crate::lang::mark("Its time has passed, because Ugot was closed, the Mac was asleep or the server did not answer. Nothing was sent. Should it still go out?");
 
 /// The user wants to hear if nobody answers this.
 #[derive(Debug, Clone, PartialEq, Eq)]

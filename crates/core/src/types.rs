@@ -67,11 +67,11 @@ impl Category {
     }
     pub fn title(self) -> &'static str {
         match self {
-            Category::Primary => "Primary",
-            Category::Social => "Social",
-            Category::Promotions => "Promotions",
-            Category::Updates => "Updates",
-            Category::Forums => "Forums",
+            Category::Primary => t!("Primary"),
+            Category::Social => t!("Social"),
+            Category::Promotions => t!("Promotions"),
+            Category::Updates => t!("Updates"),
+            Category::Forums => t!("Forums"),
             Category::Other => "Other",
         }
     }

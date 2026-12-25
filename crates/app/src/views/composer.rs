@@ -282,7 +282,7 @@ impl Composer {
     fn reminder_line(&self, now: i64, cx: &mut Context<Self>) -> Option<Div> {
         let at = self.draft.remind_at?;
         let c = cx.theme().colors;
-        let text = match &self.remind { Some(t) if t.starts_with("in ") => t!("You will be reminded {t} if nobody replies"), _ => t!("You will be reminded {} if nobody replies", format::future_date(at, now)) };
+        let text = match &self.remind { Some(t) if t.starts_with("in ") && ugot_core::lang::is_english() => t!("You will be reminded {} if nobody replies", t), _ => t!("You will be reminded {} if nobody replies", format::future_date(at, now)) };
         Some(h_flex().mx_6().mb_2().gap_2().text_xs().text_color(c.muted_foreground).child(Icon::new(IconName::Bell).xsmall()).child(text)
             .child(Button::new("no-reminder").ghost().xsmall().icon(IconName::X).tooltip(t!("No reminder")).on_click(cx.listener(|this, _, _, cx| this.remind_at(None, "", cx)))))
     }

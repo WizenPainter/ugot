@@ -22,13 +22,13 @@ const MANY: usize = 1000;
 const KEPT: &str = "newsletters_kept";
 const LEFT: &str = "newsletters_left";
 
-fn mail(n: usize) -> String { format!("{n} {}", if n == 1 { "message" } else { "messages" }) }
+fn mail(n: usize) -> String { crate::words::messages(n) }
 use crate::words::conversations;
 fn name(n: &Newsletter) -> String { format::shorten(if n.name.trim().is_empty() { &n.email } else { n.name.trim() }, 40) }
 /// `A, B and 3 more`
 fn names(all: &[Newsletter], most: usize) -> String {
     let shown: Vec<String> = all.iter().take(most).map(name).collect();
-    match (all.len() - shown.len(), shown.split_last()) { (0, Some((last, rest))) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")), (0, _) => shown.concat(), (n, _) => t!("{} and {n} more", shown.join(", ")) }
+    match (all.len() - shown.len(), shown.split_last()) { (0, Some((last, rest))) if !rest.is_empty() => t!("{} and {last}", rest.join(", ")), (0, _) => shown.concat(), (n, _) => t!("{} and {n} more", shown.join(", ")) }
 }
 /// Nothing else a message names is opened.
 fn usable(link: &str) -> bool { is_mail(link) || link.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) }
@@ -98,7 +98,7 @@ impl Ugot {
             _ => {
                 let more = rest.clone();
                 offers.push((t!("Show them").into(), Rc::new(move |this, window, cx| { let s = by_hand(more.clone()); palette::show(this, s, window, cx) })));
-                t!("{}{} left to do by hand", if done.is_empty() { String::new() } else { t!("Unsubscribed from {} · ", names(&everyone, 2)) }, rest.len())
+                if done.is_empty() { t!("{} left to do by hand", rest.len()) } else { t!("Unsubscribed from {} · {} left to do by hand", names(&everyone, 2), rest.len()) }
             }
         };
         self.remember_left(&everyone, cx);
@@ -238,7 +238,7 @@ pub(super) fn ages(this: &Ugot) -> Step {
         this.check(r, cx);
         let s = ages(this);
         palette::show(this, s, window, cx)
-    }).hint(if on { "✓ stays" } else { t!("is archived too") });
+    }).hint(if on { t!("✓ stays") } else { t!("is archived too") });
     entries.push(toggle(t!("Starred mail"), keep.starred, Keep { starred: !keep.starred, ..keep }));
     entries.push(toggle(t!("Unread mail from people"), keep.people, Keep { people: !keep.people, ..keep }));
     Step { title: t!("Get to zero").into(), placeholder: t!("Archive what is in the inbox of {}…", this.whose()).into(), entries, at: 2, ..Default::default() }
@@ -251,7 +251,7 @@ pub(super) fn newsletters(this: &Ugot) -> Step {
     let now = now_ms();
     let mut entries: Vec<Entry> = all.into_iter().filter(|n| !kept.contains(&n.email)).take(200).map(|n| {
         let asked = left.get(&n.email).map(|t| t!(" · asked {}", format::short_date(*t, now))).unwrap_or_default();
-        let hint = format!("{} · {}% read{asked}", mail(n.count), n.read * 100 / n.count.max(1));
+        let hint = t!("{} · {}% read{asked}", mail(n.count), n.read * 100 / n.count.max(1));
         Entry::step(t!("Most mail first"), name(&n), { let n = n.clone(); move |_, _| newsletter(n.clone()) }).hint(hint).words(n.email.clone())
     }).collect();
     if !kept.is_empty() {

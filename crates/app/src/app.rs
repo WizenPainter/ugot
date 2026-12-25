@@ -354,7 +354,7 @@ impl Ugot {
         if ids.is_empty() { return }
         let was = self.order();
         let Some(undo) = self.check(self.store.act(action, &ids), cx) else { return };
-        let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {} conversations", ids.len()) };
+        let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
         self.marked.clear();
         self.pinned = self.pinned.filter(|p| !ids.contains(p));
         self.say(text, Some(Undoable::Mail(undo, ids.clone())), false, cx);

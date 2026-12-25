@@ -49,7 +49,9 @@ impl Render for Carried {
 #[derive(Clone, Copy, PartialEq)]
 pub enum For { Move, Label, Go }
 
-fn word(labels: bool) -> &'static str { if labels { "label" } else { "folder" } }
+fn new_one(labels: bool) -> &'static str { if labels { t!("New label") } else { t!("New folder") } }
+/// `inside` is an account or a folder.
+fn new_in(labels: bool, inside: &str) -> String { if labels { t!("New label in {inside}") } else { t!("New folder in {inside}") } }
 
 impl Ugot {
     /// The folder that is shown.
@@ -67,8 +69,7 @@ impl Ugot {
     pub(super) fn folder_toggle(&self, account: i64, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.has_folders(account) { return None }
         let open = self.folders.shown.0.contains(&account);
-        let what = if self.has_labels(account) { "labels" } else { "folders" };
-        Some(self.chevron(("folders", account as usize).into(), open, format!("{} {what}", if open { t!("Hide") } else { t!("Show") }), cx, move |this| &mut this.folders.shown.0, account))
+        Some(self.chevron(("folders", account as usize).into(), open, match (open, self.has_labels(account)) { (true, true) => t!("Hide labels"), (true, false) => t!("Hide folders"), (false, true) => t!("Show labels"), (false, false) => t!("Show folders") }.into(), cx, move |this| &mut this.folders.shown.0, account))
     }
     fn chevron(&self, id: ElementId, open: bool, label: String, cx: &mut Context<Self>, set: fn(&mut Self) -> &mut BTreeSet<i64>, key: i64) -> Stateful<Div> {
         let c = cx.theme().colors;
@@ -103,15 +104,15 @@ impl Ugot {
                 .when(on, |d| d.bg(c.sidebar_accent).text_color(c.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM)).hover(|s| s.bg(c.sidebar_accent))
                 .child(Icon::new(if labels { IconName::Tag } else { IconName::Folder }).xsmall().text_color(c.muted_foreground))
                 .child(div().flex_1().min_w_0().truncate().child(title))
-                .when(parent, |d| d.child(self.chevron(("inside", id as usize).into(), !closed, t!("{} what is in {}", if closed { t!("Show") } else { t!("Hide") }, f.leaf()), cx, |this| &mut this.folders.shown.1, id)))
+                .when(parent, |d| d.child(self.chevron(("inside", id as usize).into(), !closed, if closed { t!("Show what is in {}", f.leaf()) } else { t!("Hide what is in {}", f.leaf()) }, cx, |this| &mut this.folders.shown.1, id)))
                 .when(n > 0, |d| d.child(div().flex_none().text_xs().text_color(c.muted_foreground).child(n.to_string())))
                 .drag_over::<Carried>(move |s, _, _, _| s.bg(c.primary).text_color(c.primary_foreground))
                 .on_drop(cx.listener(move |this, d: &Carried, window, cx| { let ids = this.clicked(d.id); this.file_into(id, &ids, window, cx) }))
                 .on_click(cx.listener(move |this, _, window, cx| this.go(Place::Folder(id), Scope::Account(account), window, cx)))
                 .context_menu(folder_menu(f, labels, &me)));
         }
-        let new = h_flex().id(("new-folder", account as usize)).role(Role::Button).aria_label(t!("New {}", word(labels))).h(px(26.)).pl(px(indent + 12.)).pr_2().gap(px(5.)).rounded_md().cursor_pointer().text_color(c.muted_foreground).hover(|s| s.bg(c.sidebar_accent))
-            .child(Icon::new(IconName::Plus).xsmall()).child(t!("New {}", word(labels)))
+        let new = h_flex().id(("new-folder", account as usize)).role(Role::Button).aria_label(new_one(labels)).h(px(26.)).pl(px(indent + 12.)).pr_2().gap(px(5.)).rounded_md().cursor_pointer().text_color(c.muted_foreground).hover(|s| s.bg(c.sidebar_accent))
+            .child(Icon::new(IconName::Plus).xsmall()).child(new_one(labels))
             .on_click(cx.listener(move |this, _, window, cx| this.ask_name(account, Naming::New(String::new()), window, cx)));
         Some(v_flex().gap(px(1.)).pb_1().children(rows).child(new))
     }
@@ -138,7 +139,7 @@ impl Ugot {
         }
         if let Some(u) = undo {
             self.marked.clear();
-            let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {} conversations", ids.len()) };
+            let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
             self.say(text, Some(Undoable::Mail(u, ids.to_vec())), false, cx);
         }
         self.patch(ids, cx);
@@ -194,7 +195,7 @@ impl Ugot {
                 vec![Entry::new("", t!("Create “{name}”"), move |this, window, cx| match this.store.create_folder(a, &name) {
                     Ok(id) => { let _ = this.folders.load(&this.store); this.chosen(what, id, true, &of, window, cx) }
                     Err(e) => this.say(e.to_string(), None, true, cx),
-                }).hint(t!("New {}", word(labels)))]
+                }).hint(new_one(labels))]
             }) }),
             ..Default::default()
         })
@@ -221,8 +222,8 @@ impl Ugot {
         let labels = self.has_labels(account);
         let whose = self.accounts.iter().find(|a| a.id == account).map(|a| a.title().to_string()).unwrap_or_default();
         let (title, now, ok): (String, String, &str) = match &what {
-            Naming::New(inside) if inside.is_empty() => (t!("New {} in {whose}", word(labels)), String::new(), t!("Create")),
-            Naming::New(inside) => (t!("New {} in {inside}", word(labels)), String::new(), t!("Create")),
+            Naming::New(inside) if inside.is_empty() => (new_in(labels, &whose), String::new(), t!("Create")),
+            Naming::New(inside) => (new_in(labels, inside), String::new(), t!("Create")),
             Naming::Rename(f) => (t!("Rename {}", f.leaf()), f.leaf().to_string(), t!("Rename")),
         };
         let input = cx.new(|cx| { let mut s = InputState::new(window, cx).placeholder(t!("Name")); s.set_value(now, window, cx); s });

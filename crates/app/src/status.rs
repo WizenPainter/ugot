@@ -167,25 +167,25 @@ pub fn incident(i: &Incident, accounts: &[Account]) -> String {
     match (i.state, i.sending) { (State::Ok | State::Fetching, true) => t!("{name} can send again"), (State::Ok | State::Fetching, false) => t!("{name} gets mail again"), (s, sending) => says(name, s, sending) }
 }
 
-/// For whoever helps: servers, states and times. No addresses, no mail, no secrets.
+/// For whoever helps, so in English: servers, states and times. No addresses, no mail, no secrets.
 pub fn report(k: &Known, accounts: &[Account], facts: &HashMap<i64, Facts>, history: &[Incident], now: i64) -> String {
     let time = |t: i64| local(t).format("%Y-%m-%d %H:%M:%S").to_string();
     let maybe = |t: Option<i64>| t.map_or("never".into(), time);
-    let name = |id: i64| accounts.iter().position(|a| a.id == id).map_or(t!("A removed account").to_string(), |i| t!("Account {}", i + 1));
-    let mut s = t!("Ugot {} sync status, {} {}\n", env!("CARGO_PKG_VERSION"), time(now), local(now).format("%:z"));
-    if let Some(n) = k.network { s += &t!("{}: {} since {}\n", crate::words::here_big(), if n.online { "online" } else { "offline" }, time(n.since)); }
+    let name = |id: i64| accounts.iter().position(|a| a.id == id).map_or("A removed account".into(), |i| format!("Account {}", i + 1));
+    let mut s = format!("Ugot {} sync status, {} {}\n", env!("CARGO_PKG_VERSION"), time(now), local(now).format("%:z"));
+    if let Some(n) = k.network { s += &format!("{}: {} since {}\n", crate::words::here_big(), if n.online { "online" } else { "offline" }, time(n.since)); }
     for a in accounts {
         let (h, set, f) = (k.of(a.id), &a.settings, facts.get(&a.id).copied().unwrap_or_default());
-        let out = if set.protocol == Protocol::Jmap { String::new() } else { t!(", sending {}:{}", set.outgoing.host, set.outgoing.port) };
+        let out = if set.protocol == Protocol::Jmap { String::new() } else { format!(", sending {}:{}", set.outgoing.host, set.outgoing.port) };
         s += &format!("\n{} ({}): {:?} {}:{}{out}\n", name(a.id), a.provider.as_str(), set.protocol, set.incoming.host, set.incoming.port);
-        for (what, l) in [(t!("Receiving"), &h.receiving), (t!("Sending"), &h.sending)] {
-            s += &t!("  {what}: {}, last answer {}", l.state.as_str(), maybe(l.ok_at));
-            if let Some(t) = l.trouble { s += &t!(", trouble since {}, next try {}", time(t), maybe(l.next_try)); }
+        for (what, l) in [("Receiving", &h.receiving), ("Sending", &h.sending)] {
+            s += &format!("  {what}: {}, last answer {}", l.state.as_str(), maybe(l.ok_at));
+            if let Some(t) = l.trouble { s += &format!(", trouble since {}, next try {}", time(t), maybe(l.next_try)); }
             if let Some(d) = &l.detail { s += &format!("\n    {}", scrub(d)); }
             s.push('\n');
         }
         let mine = |bad: bool| k.out.iter().filter(|o| o.account_id == a.id && (o.status == SendStatus::Failed) == bad).count();
-        s += &t!("  Last mail received {}, last sent {}. Changes waiting: {}. Outbox: {} waiting, {} failed\n", maybe(f.received), maybe(h.sent_at), f.changes, mine(false), mine(true));
+        s += &format!("  Last mail received {}, last sent {}. Changes waiting: {}. Outbox: {} waiting, {} failed\n", maybe(f.received), maybe(h.sent_at), f.changes, mine(false), mine(true));
     }
     s += "\nRecent\n";
     for i in history.iter().take(50) {

@@ -1,8 +1,26 @@
 //! Dates, sizes and addresses as text. No UI, so all of it is tested.
 
+use ugot_core::lang::{self, mark};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Weekday};
 
 pub fn local(ms: i64) -> DateTime<Local> { Local.timestamp_millis_opt(ms).single().unwrap_or_default() }
+
+/// A date in the user's language. The pattern is one of those below, and each language has its own order.
+pub fn write<Z: TimeZone>(d: &DateTime<Z>, pattern: &'static str) -> String where Z::Offset: std::fmt::Display {
+    use chrono::Locale::*;
+    let locale = match lang::now().code { "es-419" => es_MX, "es-ES" => es_ES, "pt-BR" => pt_BR, "fr" => fr_FR, "de" => de_DE, "it" => it_IT, "zh-Hans" => zh_CN, "zh-Hant" => zh_TW, "ja" => ja_JP, "ko" => ko_KR, _ => en_US };
+    d.format_localized(lang::tr(pattern), locale).to_string()
+}
+/// The same for a clock somewhere else.
+pub fn write_there(t: chrono::NaiveDateTime, pattern: &'static str) -> String { write(&t.and_utc(), pattern) }
+pub const WEEKDAY: &str = mark("%a");
+pub const DAY: &str = mark("%-d %b");
+pub const DAY_AND_YEAR: &str = mark("%-d %b %Y");
+pub const LONG: &str = mark("%a %-d %b %Y, %H:%M");
+pub const FULL: &str = mark("%A %-d %B %Y, %H:%M:%S (UTC%:z)");
+pub const WEEKDAY_AND_TIME: &str = mark("%a %H:%M");
+pub const DAY_AND_TIME: &str = mark("%-d %b %H:%M");
+pub const WEEKDAY_DAY_AND_TIME: &str = mark("%a %-d %b %H:%M");
 
 /// Short, for the list: "14:05", "Tue", "3 Mar", "3 Mar 2024".
 pub fn short_date(ms: i64, now: i64) -> String {
@@ -10,24 +28,24 @@ pub fn short_date(ms: i64, now: i64) -> String {
     let days = (n.date_naive() - d.date_naive()).num_days();
     match days {
         0 => d.format("%H:%M").to_string(),
-        1..=6 => d.format("%a").to_string(),
-        _ if d.year() == n.year() => d.format("%-d %b").to_string(),
-        _ => d.format("%-d %b %Y").to_string(),
+        1..=6 => write(&d, WEEKDAY),
+        _ if d.year() == n.year() => write(&d, DAY),
+        _ => write(&d, DAY_AND_YEAR),
     }
 }
-pub fn long_date(ms: i64) -> String { local(ms).format("%a %-d %b %Y, %H:%M").to_string() }
+pub fn long_date(ms: i64) -> String { write(&local(ms), LONG) }
 
 /// To the second and with the time zone, for the details of a message.
-pub fn full_date(ms: i64) -> String { local(ms).format("%A %-d %B %Y, %H:%M:%S (UTC%:z)").to_string() }
+pub fn full_date(ms: i64) -> String { write(&local(ms), FULL) }
 
 /// For something ahead: "today 18:00", "Fri 08:00", "3 Mar 08:00".
 pub fn future_date(ms: i64, now: i64) -> String {
     let (d, n) = (local(ms), local(now));
     match (d.date_naive() - n.date_naive()).num_days() {
-        i64::MIN..=0 => format!("today {}", d.format("%H:%M")),
-        1 => format!("tomorrow {}", d.format("%H:%M")),
-        2..=6 => d.format("%a %H:%M").to_string(),
-        _ => d.format("%-d %b %H:%M").to_string(),
+        i64::MIN..=0 => t!("today {}", d.format("%H:%M")),
+        1 => t!("tomorrow {}", d.format("%H:%M")),
+        2..=6 => write(&d, WEEKDAY_AND_TIME),
+        _ => write(&d, DAY_AND_TIME),
     }
 }
 

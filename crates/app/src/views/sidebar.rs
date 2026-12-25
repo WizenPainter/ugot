@@ -49,7 +49,7 @@ impl Ugot {
         let dot = |n: usize| (n > 0).then(|| div().absolute().top(px(5.)).left_1_2().ml(px(7.)).size(px(6.)).rounded_full().bg(theme.primary));
         let with = |name: &str, n: usize, key: String| [name.to_string(), if n > 0 { n.to_string() } else { String::new() }, key].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
         let (place, me, unsent) = (self.place, cx.weak_entity(), self.status.known.failed());
-        let toggle = Button::new("toggle-sidebar").ghost().small().icon(IconName::PanelLeft).tooltip(format!("{} sidebar  {}", if rail { t!("Show") } else { t!("Shrink") }, key_label(Cmd::Sidebar)))
+        let toggle = Button::new("toggle-sidebar").ghost().small().icon(IconName::PanelLeft).tooltip(format!("{}  {}", if rail { t!("Show sidebar") } else { t!("Shrink sidebar") }, key_label(Cmd::Sidebar)))
             .accessibility_label(if rail { t!("Show sidebar") } else { t!("Shrink sidebar") }).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Sidebar, window, cx)));
         // Written out, because nobody finds a key that is not shown.
         let key = key_label(Cmd::Palette);
@@ -126,7 +126,7 @@ impl Ugot {
                 (Some(a), _) => d.child(div().flex_none().size(px(8.)).rounded_full().bg(tint(a.id))),
                 (_, Some(g)) => {
                     let (id, shut) = (g.id, g.collapsed);
-                    let turn = div().id("turn").flex_none().role(Role::Button).aria_label(format!("{} {name}", if shut { t!("Expand") } else { t!("Collapse") })).flex().items_center().justify_center().h_full().w(px(16.)).text_color(theme.muted_foreground)
+                    let turn = div().id("turn").flex_none().role(Role::Button).aria_label(if shut { t!("Expand {name}") } else { t!("Collapse {name}") }).flex().items_center().justify_center().h_full().w(px(16.)).text_color(theme.muted_foreground)
                         .hover(|s| s.text_color(theme.sidebar_foreground)).child(Icon::new(if shut { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(12.)))
                         .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.collapse(id, !shut, cx) }));
                     if rail { d.child(div().absolute().left(px(-9.)).h_full().child(turn)).child(Icon::new(IconName::Folder).small()) } else { d.gap_1().child(turn).child(Icon::new(IconName::Folder).small()) }

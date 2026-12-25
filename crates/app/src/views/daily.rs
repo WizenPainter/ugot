@@ -222,7 +222,7 @@ impl Ugot {
         let was = self.order();
         // Only what is spam: the rest of the conversation may be real mail.
         match self.store.discarded(View::Spam, None, Some(ids)).and_then(|(m, _)| self.store.trash_messages(&m)) {
-            Ok(u) => { self.marked.clear(); self.say(if ids.len() == 1 { t!("Deleted").to_string() } else { t!("Deleted · {} conversations", ids.len()) }, Some(Undoable::Mail(u, ids.to_vec())), false, cx) }
+            Ok(u) => { self.marked.clear(); self.say(if ids.len() == 1 { t!("Deleted").to_string() } else { format!("{} · {}", t!("Deleted"), crate::words::conversations(ids.len())) }, Some(Undoable::Mail(u, ids.to_vec())), false, cx) }
             Err(e) => self.say(e.to_string(), None, true, cx),
         }
         self.reload(cx);
@@ -236,19 +236,19 @@ impl Ugot {
         let accounts = self.ids(&self.scope);
         let (ids, _) = match self.store.discarded(view, accounts.as_deref().filter(|_| threads.is_none()), threads.as_deref()) { Ok(x) => x, Err(e) => return self.say(e.to_string(), None, true, cx) };
         if ids.is_empty() { return self.say(t!("{name} is empty"), None, false, cx) }
-        let title = match (&threads, ids.len()) { (Some(_), 1) => t!("Delete this message forever?").into(), (Some(_), n) => t!("Delete {n} messages forever?"), (None, 1) => t!("Delete the message in {name} forever?"), (None, n) => t!("Delete the {n} messages in {name} forever?") };
+        let title = if threads.is_some() { n!(ids.len(), "Delete this message forever?", "Delete {n} messages forever?") } else { n!(ids.len(), "Delete the message in {name} forever?", "Delete the {n} messages in {name} forever?") };
         self.erase_messages(ids, title, window, cx)
     }
     /// Exactly what was counted, even if more arrives while the question is open.
     fn erase_messages(&mut self, ids: Vec<i64>, title: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm(title, t!("They are deleted on the mail server too. This cannot be undone.").replace("They are", if ids.len() == 1 { t!("It is") } else { t!("They are") }), t!("Delete forever"), move |this, window, cx| {
+        self.confirm(title, n!(ids.len(), "It is deleted on the mail server too. This cannot be undone.", "They are deleted on the mail server too. This cannot be undone."), t!("Delete forever"), move |this, window, cx| {
             let was = this.order();
             match this.store.purge(&ids) {
                 Ok(n) => {
                     // Older steps may be about mail that is gone now.
                     this.undo.retain(|u| !matches!(u.1, Undoable::Mail(..)));
                     this.marked.clear();
-                    this.say(t!("{n} {} deleted forever", if n == 1 { "message" } else { "messages" }), None, false, cx)
+                    this.say(n!(n, "{n} message deleted forever", "{n} messages deleted forever"), None, false, cx)
                 }
                 Err(e) => this.say(e.to_string(), None, true, cx),
             }

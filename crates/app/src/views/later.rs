@@ -34,14 +34,14 @@ struct Ask { title: &'static str, /// Where the last choice is kept.
 
 fn line(w: &When, typed: &str, label: Option<&str>, theirs: Option<&(String, Zone)>, now: i64, pick: &Pick) -> Entry {
     let (first, second) = match (&w.zone, theirs) {
-        (Some(z), _) => zones::both(w.at, z, now),
+        (Some(z), _) => { let (there, mine, short) = zones::both(w.at, z, now); (there, if label.is_some() { short } else { mine }) }
         // Said in the user's own time: what that is for them.
-        (None, Some((name, z))) => { let mine = format::future_date(w.at, now); (mine, t!("{} for {name} · {}", z.clock(w.at).format("%a %H:%M"), zones::difference(z.offset(w.at), zones::here(w.at)))) }
+        (None, Some((name, z))) => { let mine = format::future_date(w.at, now); (mine, t!("{} for {name} · {}", format::write_there(z.clock(w.at), format::WEEKDAY_AND_TIME), zones::difference(z.offset(w.at), zones::here(w.at)))) }
         (None, None) => (format::future_date(w.at, now), if label.is_some() { String::new() } else { format::long_date(w.at) }),
     };
     let (at, typed, pick) = (w.at, typed.to_string(), pick.clone());
     let run = move |this: &mut Ugot, window: &mut Window, cx: &mut Context<Ugot>| if at <= now_ms() { this.say(t!("That time has just passed"), None, true, cx) } else { pick(this, at, &typed, window, cx) };
-    let e = match label { Some(l) => Entry::new("", l.to_string(), run).hint(if second.is_empty() { first } else { format!("{first} · {}", second.replace("they are ", "")) }), None => Entry::new("", first, run).hint(second) };
+    let e = match label { Some(l) => Entry::new("", l.to_string(), run).hint(if second.is_empty() { first } else { format!("{first} · {second}") }), None => Entry::new("", first, run).hint(second) };
     Entry { section: w.ask.clone().unwrap_or_default().into(), ..e }
 }
 
@@ -75,7 +75,7 @@ const REMINDING: &[(&str, &str)] = &[(mark("In 3 days"), "in 3 days"), (mark("To
 const REMINDER: &str = mark("It comes back to the top of the inbox if nobody but you has written by then. Out-of-office notes do not count as a reply. Nothing is sent by itself.");
 
 /// "since Mon", or with the date when that is longer ago.
-fn since(r: &Reminder, now: i64) -> String { let d = format::short_date(r.since, now); if d.contains(':') { format!("since {d}") } else { format!("since {}", if (now - r.since) < 6 * 86_400_000 { d } else { format::local(r.since).format("%-d %b").to_string() }) } }
+fn since(r: &Reminder, now: i64) -> String { let d = format::short_date(r.since, now); t!("since {}", if d.contains(':') || (now - r.since) < 6 * 86_400_000 { d } else { format::write(&format::local(r.since), format::DAY) }) }
 fn state(r: &Reminder, now: i64) -> String {
     if r.bounced { t!("It could not be delivered").into() } else if r.due { t!("No reply {}", since(r, now)) }
     else if r.due_at <= now { t!("Checking for a reply first").into() } else { t!("Until {}", format::future_date(r.due_at, now)) }
@@ -192,7 +192,7 @@ impl Ugot {
     /// "Thu 09:00 for Wei · 14 h ahead", as it is at that moment. Nothing when their clocks show the user's time.
     pub(crate) fn for_them(&self, to: &[String], at: i64) -> Option<String> {
         let all = super::clock::theirs(&self.store, &self.store.names_of(to).ok()?, at);
-        (!all.is_empty()).then(|| all.iter().take(3).map(|t| t!("{} for {} · {}", t.zone.clock(at).format("%a %H:%M"), t.names[0], zones::difference(t.zone.offset(at), zones::here(at)))).collect::<Vec<_>>().join("  ·  "))
+        (!all.is_empty()).then(|| all.iter().take(3).map(|t| t!("{} for {} · {}", format::write_there(t.zone.clock(at), format::WEEKDAY_AND_TIME), t.names[0], zones::difference(t.zone.offset(at), zones::here(at)))).collect::<Vec<_>>().join("  ·  "))
     }
     /// Another time for a message in the outbox.
     pub(super) fn change_time(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {

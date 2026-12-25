@@ -91,8 +91,8 @@ fn header(o: &mut String, m: &Message, x: &Around) {
     line(o, t!("To"), m.id, 't', &m.to, x.known);
     line(o, t!("Cc"), m.id, 'c', &m.cc, x.known);
     line(o, t!("Bcc"), m.id, 'b', m.bcc.as_deref().unwrap_or_default(), x.known);
-    if x.unsure.contains(&m.id) { o.push_str("<dt>Bcc</dt><dd class=\"m\">Not known. The copy on the server does not say whether there was one.</dd>") }
-    let _ = write!(o, "<dt>Date</dt><dd>{}</dd>", escape(&format::full_date(m.date)));
+    if x.unsure.contains(&m.id) { o.push_str(&format!("<dt>{}</dt><dd class=\"m\">{}</dd>", t!("Bcc"), escape(t!("Not known. The copy on the server does not say whether there was one.")))) }
+    let _ = write!(o, "<dt>{}</dt><dd>{}</dd>", t!("Date"), escape(&format::full_date(m.date)));
     if let Some(a) = x.accounts.iter().find(|a| a.id == m.account_id) {
         let title = if a.title() == a.email { escape(&a.email) } else { format!("{} <span>&lt;{}&gt;</span>", escape(a.title()), escape(&a.email)) };
         let _ = write!(o, "<dt>{}</dt><dd>{title}</dd>", if who::is_mine(m, x.accounts) { t!("Sent with") } else { t!("Arrived in") });
@@ -121,7 +121,7 @@ summary{{cursor:default;list-style:none}} summary::-webkit-details-marker{{displ
 .snip{{color:{muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}} .msg[open]>summary .snip{{display:none}}
 time{{margin-left:auto;flex:none;color:{muted};font-size:12px;white-space:nowrap}}
 .more{{margin:-13px 0 12px 42px;color:{muted};font-size:12px}} .more>summary{{display:flex;gap:8px}} .more>summary:hover b{{text-decoration:underline}}
-.more>summary b{{flex:none;font-weight:500;color:{accent}}} .more>summary b::before{{content:"Details"}} .more[open]>summary b::before{{content:"Hide details"}} .more[open] .to{{display:none}}
+.more>summary b{{flex:none;font-weight:500;color:{accent}}} .more>summary b::before{{content:"{details}"}} .more[open]>summary b::before{{content:"{hide}"}} .more[open] .to{{display:none}}
 .to{{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 dl{{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:6px 0 0;padding:9px 12px;border-radius:8px;background:{chip}}} dt{{text-align:right}} dd{{margin:0;min-width:0;color:{text};user-select:text}} dd.m,dd span{{color:{muted}}}
 .p{{display:block;color:{text}!important;text-decoration:none}}
@@ -131,7 +131,7 @@ iframe{{display:block;width:100%;height:120px;border:0;border-radius:8px;backgro
 .files{{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:18px}}
 .files a{{padding:6px 11px;border-radius:7px;background:{chip};color:{text};text-decoration:none}} .files span{{color:{muted}}}
 @media(max-width:520px){{.one{{flex-wrap:wrap;gap:0 8px}} .from{{flex:1 1 0}} .mail{{order:1;flex:0 0 100%}} .more{{margin-top:1px}}}}
-</style></head><body>"#, text = c.text, muted = c.muted, border = c.border, accent = c.accent, chip = c.chip);
+</style></head><body>"#, text = c.text, muted = c.muted, border = c.border, accent = c.accent, chip = c.chip, details = t!("Details"), hide = t!("Hide details"));
     let last = messages.len().saturating_sub(1);
     for (i, m) in messages.iter().enumerate() {
         // Read mail is folded away; the newest message is always open.

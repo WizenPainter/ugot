@@ -214,7 +214,8 @@ impl Ugot {
     }
     /// What the outbox says about a message, whether that is a problem, and the server's own words.
     pub(super) fn sending_state(&self, o: &OutboxItem, now: i64) -> (Level, String, Option<String>) {
-        let error = o.error.clone();
+        // The store writes some of these itself, in English.
+        let error = o.error.as_deref().map(ugot_core::lang::any);
         match o.status {
             SendStatus::Sending => (Level::Working, if error.is_some() { t!("Trying again…") } else { t!("Sending…") }.into(), None),
             SendStatus::Failed if o.is_late() => (Level::Act, o.planned.map_or(t!("Not sent").into(), |t| t!("Was to be sent {}", crate::format::long_date(t))), error),

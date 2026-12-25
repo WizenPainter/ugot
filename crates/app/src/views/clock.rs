@@ -19,7 +19,15 @@ pub fn bind(cx: &mut App) { cx.bind_keys([KeyBinding::new("escape", Shut, Some("
 fn shows(z: &Zone, now: i64) -> String {
     let t = z.clock(now);
     let d = zones::difference(z.offset(now), zones::here(now));
-    format!("{}, {}{}", t.format("%H:%M"), if d == "the same time" { t!("the same as yours") } else { &d }, if zones::night(t) { t!(" · it is night there") } else { "" })
+    let (clock, d) = (t.format("%H:%M"), if z.offset(now) == zones::here(now) { t!("the same as yours").into() } else { d });
+    if zones::night(t) { t!("{clock}, {d} · it is night there") } else { t!("{clock}, {d}") }
+}
+
+/// The same in few words.
+fn shows_briefly(z: &Zone, now: i64) -> String {
+    let (t, d) = (z.clock(now), zones::difference(z.offset(now), zones::here(now)));
+    let clock = t.format("%H:%M");
+    if zones::night(t) { t!("{clock}, {d} (night)") } else { t!("{clock}, {d}") }
 }
 
 /// Recipients whose clocks show the same.
@@ -47,7 +55,7 @@ pub fn line(all: &[Theirs], now: i64, cx: &mut Context<Composer>) -> Option<Div>
                 if let Some(w) = when::find("9:00 their time", now_ms(), zone.as_ref(), when::AT_WORK).first() { this.send_at(w.at, cx) }
             }))),
         // One piece each, so that they wrap.
-        many => row.children(many.iter().map(|t| { let (n, more) = (t.names[..t.names.len().min(2)].join(", "), t.names.len().saturating_sub(2)); div().child(format!("{n}{}: {}", if more > 0 { format!(" +{more}") } else { String::new() }, shows(&t.zone, now).replace(" · it is night there", " (night)"))) }))
+        many => row.children(many.iter().map(|t| { let (n, more) = (t.names[..t.names.len().min(2)].join(", "), t.names.len().saturating_sub(2)); div().child(format!("{n}{}: {}", if more > 0 { format!(" +{more}") } else { String::new() }, shows_briefly(&t.zone, now))) }))
             .child(Button::new("at-time").ghost().xsmall().label(t!("Send later…")).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::SendLater))))),
     })
 }

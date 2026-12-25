@@ -199,7 +199,7 @@ impl Ugot {
             let id = o.id;
             let (level, state, why) = self.sending_state(o, now);
             let (stuck, idle) = (level >= crate::status::Level::Trouble, o.status != SendStatus::Sending);
-            let again = if o.is_late() { t!("Send now") } else if o.error.as_ref().is_some_and(|e| e.contains("may have been sent")) { t!("Send again") } else { t!("Retry now") };
+            let again = if o.is_late() { t!("Send now") } else if o.status == SendStatus::Failed { t!("Send again") } else { t!("Retry now") };
             let planned = o.planned.is_some();
             v_flex().id(("out", id as usize)).px_3().py_2().gap_1().border_b_1().border_color(c.border)
                 .child(div().truncate().child(o.draft.to.join(", ")))

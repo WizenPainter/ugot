@@ -285,7 +285,7 @@ impl Store {
     }
     /// At startup: a send cut off by a crash may have gone out, so say so rather than risk sending twice.
     pub fn recover_outbox(&self) -> Result<()> {
-        self.write().execute("UPDATE outbox SET status = 'failed', error = 'Interrupted while sending. It may have been sent, so check Sent before trying again.' WHERE status = 'sending'", [])?;
+        self.write().execute("UPDATE outbox SET status = 'failed', error = ?1 WHERE status = 'sending'", [crate::lang::mark("Interrupted while sending. It may have been sent, so check Sent before trying again.")])?;
         Ok(())
     }
 }

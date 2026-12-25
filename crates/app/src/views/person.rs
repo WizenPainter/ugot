@@ -258,7 +258,7 @@ impl Ugot {
             Cmd::CopyPeople => {
                 let all = who::everyone(&t.messages, &self.accounts);
                 let text = all.iter().map(|a| who::full(&a.name, &a.email)).collect::<Vec<_>>().join(", ");
-                self.copy_text(text, if all.len() == 1 { t!("1 address copied").to_string() } else { t!("{} addresses copied", all.len()) }, cx)
+                self.copy_text(text, n!(all.len(), "{n} address copied", "{n} addresses copied"), cx)
             }
             Cmd::CopySubject => { let s = t.summary.subject.clone(); self.copy_text(s, t!("Subject copied"), cx) }
             _ => {}

@@ -138,7 +138,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
     let unread = this.only_unread.is_some();
     Step {
         placeholder: t!("Do something, or find mail and people…").into(), entries: on_mail,
-        typed: Some(Rc::new(move |typed| { let q = typed.to_string(); let timings = typed.trim().to_lowercase(); let timings = (timings.len() > 3 && t!("show timings").contains(&timings)).then(|| Entry::new("Ugot", t!("Show timings"), |this, window, cx| this.run(Cmd::Timings, window, cx))); timings.into_iter().chain([Entry::new(t!("Search"), t!("Search {}mail for “{}”", if unread { "unread " } else { "" }, format::shorten(typed, 60)), move |this, window, cx| this.search_for(&q, window, cx)).hint(key_label(Cmd::Search))]).collect() })),
+        typed: Some(Rc::new(move |typed| { let q = typed.to_string(); let timings = typed.trim().to_lowercase(); let timings = (timings.len() > 3 && (t!("Show timings").to_lowercase().contains(&timings) || "show timings".contains(&timings))).then(|| Entry::new("Ugot", t!("Show timings"), |this, window, cx| this.run(Cmd::Timings, window, cx))); timings.into_iter().chain([Entry::new(t!("Search"), t!("Search {}mail for “{}”", if unread { "unread " } else { "" }, format::shorten(typed, 60)), move |this, window, cx| this.search_for(&q, window, cx)).hint(key_label(Cmd::Search))]).collect() })),
         find: Some((this.store.clone(), this.ids(&this.scope), Rc::new(found))),
         ..Default::default()
     }
@@ -155,7 +155,7 @@ fn found(typed: &str, mail: Vec<ThreadSummary>, people: Vec<Address>) -> Vec<Ent
         let (card, address) = (p.email.clone(), p.email.clone());
         out.push(Entry::new(t!("People"), t!("About {name}"), move |this, window, cx| this.show_person(&card, None, window, cx)).hint(p.email.clone()));
         // Only for the likeliest one, or the list is all people.
-        if i == 0 { out.push(Entry::new(t!("People"), t!("Copy address of {name}"), move |this, _, cx| this.copy_text(address.clone(), format!("{address} copied"), cx)).hint(p.email)) }
+        if i == 0 { out.push(Entry::new(t!("People"), t!("Copy address of {name}"), move |this, _, cx| this.copy_text(address.clone(), t!("{address} copied"), cx)).hint(p.email)) }
     }
     out.extend(mail.into_iter().map(|t| {
         let (q, id) = (typed.to_string(), t.id);

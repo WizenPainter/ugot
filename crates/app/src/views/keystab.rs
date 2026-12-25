@@ -165,8 +165,8 @@ impl Settings {
             .child(Button::new("keys-export").small().ghost().label(t!("Export…")).on_click(cx.listener(|this, _, _, cx| this.export_keys(cx))));
         let whole = if let Some(Question::All { title, yes, to, bare, changes }) = &k.question {
             let (to, bare) = (to.clone(), bare.clone());
-            Some(boxed().child(div().font_weight(FontWeight::MEDIUM).child(format!("{title}, {}", match changes.len() { 0 => t!("nothing changes").to_string(), 1 => t!("one command changes:").into(), n => t!("{n} commands change:") })))
-                .when(bare.is_some(), |d| d.child(muted(if own == 1 { t!("The key you changed yourself stays as it is.").into() } else { t!("The {own} commands you changed yourself stay as they are.") })))
+            Some(boxed().child(div().font_weight(FontWeight::MEDIUM).child(format!("{title}, {}", if changes.is_empty() { t!("nothing changes").to_string() } else { n!(changes.len(), "one command changes:", "{n} commands change:") })))
+                .when(bare.is_some(), |d| d.child(muted(n!(own, "The key you changed yourself stays as it is.", "The {n} commands you changed yourself stay as they are."))))
                 .child(h_flex().flex_wrap().gap_2().child(Button::new("keys-use").small().primary().label(yes.clone()).on_click(cx.listener(move |this, _, _, cx| this.use_keys(to.clone(), cx))))
                     .when_some(bare, |d, b| d.child(Button::new("keys-use-bare").small().label(t!("Drop my changes too")).on_click(cx.listener(move |this, _, _, cx| this.use_keys(b.clone(), cx))))).child(cancel(cx)))
                 .child(v_flex().id("key-changes").max_h(px(240.)).overflow_y_scroll().children(changes.iter().map(|(id, from, then)| h_flex().gap_2().child(div().flex_1().min_w_0().truncate().child(self.key_name(id, cx))).child(muted(shown(from))).child(Icon::new(IconName::ChevronRight).xsmall()).child(shown(then))))))

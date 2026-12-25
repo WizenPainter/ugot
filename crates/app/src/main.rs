@@ -241,19 +241,19 @@ fn bind_all(cx: &mut App) {
 fn menus(cx: &mut App) {
     use gpui_kit::component::input;
     use commands::{Cmd, Do};
-    let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| c.label), Do(cmd));
+    let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| ugot_core::lang::tr(c.label)), Do(cmd));
     cx.set_menus([
-        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action("Hide Ugot", commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
-        Menu::new("File").items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action("Close Window", commands::CloseWindow)]),
-        Menu::new("Edit").items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action("Cut", input::Cut, OsAction::Cut), MenuItem::os_action("Copy", input::Copy, OsAction::Copy), MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),
-        Menu::new("Message").items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), MenuItem::separator(),
+        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action(t!("Hide Ugot"), commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action(t!("Quit Ugot"), commands::Quit)]),
+        Menu::new(t!("File||a menu")).items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action(t!("Close Window"), commands::CloseWindow)]),
+        Menu::new(t!("Edit||a menu")).items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action(t!("Cut"), input::Cut, OsAction::Cut), MenuItem::os_action(t!("Copy"), input::Copy, OsAction::Copy), MenuItem::os_action(t!("Paste"), input::Paste, OsAction::Paste),
+            MenuItem::os_action(t!("Select All"), input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),
+        Menu::new(t!("Message||a menu")).items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), MenuItem::separator(),
             item(Cmd::Archive), item(Cmd::Trash), item(Cmd::Snooze), item(Cmd::ToggleStar), item(Cmd::ToggleRead), MenuItem::separator(),
             item(Cmd::MoveToInbox), item(Cmd::MoveTo), item(Cmd::Label), MenuItem::separator(), item(Cmd::Spam), item(Cmd::Block), item(Cmd::Mute), item(Cmd::DeleteMessage), MenuItem::separator(),
             item(Cmd::Look), item(Cmd::Source), MenuItem::separator(), item(Cmd::Unsubscribe), item(Cmd::Newsletters), item(Cmd::Zero), MenuItem::separator(), item(Cmd::ReadAll), item(Cmd::EmptySpam), item(Cmd::EmptyTrash)]),
-        Menu::new("View").items([item(Cmd::Palette), item(Cmd::Unread), item(Cmd::WithFiles), item(Cmd::Refresh), MenuItem::separator(), item(Cmd::Sidebar), item(Cmd::NewGroup), MenuItem::separator(), item(Cmd::Larger), item(Cmd::Smaller), item(Cmd::NormalSize), MenuItem::separator(), item(Cmd::ToggleTheme)]),
-        Menu::new("Window").items([MenuItem::action("Minimise", commands::Minimize), MenuItem::action("Zoom", commands::Zoom), MenuItem::action("Full Screen", commands::FullScreen)]),
-        Menu::new("Help").items([MenuItem::action("Do anything by its name…", Do(Cmd::Palette)), item(Cmd::Shortcuts), MenuItem::action("Change shortcuts…", keys::DoEntry("Settings: Shortcuts".into()))]),
+        Menu::new(t!("View||a menu")).items([item(Cmd::Palette), item(Cmd::Unread), item(Cmd::WithFiles), item(Cmd::Refresh), MenuItem::separator(), item(Cmd::Sidebar), item(Cmd::NewGroup), MenuItem::separator(), item(Cmd::Larger), item(Cmd::Smaller), item(Cmd::NormalSize), MenuItem::separator(), item(Cmd::ToggleTheme)]),
+        Menu::new(t!("Window||a menu")).items([MenuItem::action(t!("Minimise"), commands::Minimize), MenuItem::action(t!("Zoom"), commands::Zoom), MenuItem::action(t!("Full Screen"), commands::FullScreen)]),
+        Menu::new(t!("Help||a menu")).items([MenuItem::action(t!("Do anything by its name…"), Do(Cmd::Palette)), item(Cmd::Shortcuts), MenuItem::action(t!("Change shortcuts…"), keys::DoEntry("Settings: Shortcuts".into()))]),
     ]);
 }
 
