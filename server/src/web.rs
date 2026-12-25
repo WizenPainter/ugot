@@ -241,7 +241,7 @@ async fn dashboard(web: &Web, csrf: &str, new_password: Option<(&str, &str)>) ->
     }
     let c = &web.config;
     out += &format!("<table><tr><th>Incoming (IMAP)</th><td>{0}, port {1}, TLS</td></tr><tr><th>Outgoing (SMTP)</th><td>{0}, port {2}, TLS</td></tr><tr><th>User name</th><td>the Proton address</td></tr><tr><th>Password</th><td>one for each device, made here</td></tr></table>", esc(&c.host), c.imap, c.smtp);
-    if let Some(f) = &web.fingerprint { out += &format!("<p class=\"sub\">This server made its own certificate, so apps ask whether to trust it. Say yes only if they show this SHA-256:<br><code>{f}</code></p>") }
+    if let Some(f) = &web.fingerprint { out += &format!("<p class=\"sub\">This server made its own certificate, which Ugot accepts only from a server on the same computer. Say yes only if it shows this SHA-256:<br><code>{f}</code></p>") }
     for d in web.state.devices() {
         let used = d.used.map_or("never used".into(), |u| match unix_now().saturating_sub(u) / 86400 { 0 => "used today".to_string(), 1 => "last used yesterday".into(), n => format!("last used {n} days ago") });
         out += &format!("<div class=\"row\"><span><b>{}</b> <span class=\"sub\">{}…, {used}</span></span>{}</div>", esc(&d.name), d.id, form("/devices/remove", &format!("<input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"quiet\">Remove</button>", d.id)));
