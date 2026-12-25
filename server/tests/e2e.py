@@ -22,10 +22,11 @@ def free():
 class Server:
     def __init__(self, dir, **more):
         self.dir, self.log = dir, []
-        self.imap, self.smtp, self.web = free(), free(), free()
+        self.imap, self.smtp, self.web, self.health = free(), free(), free(), free()
         env = {"PATH": os.environ["PATH"], "UGOT_HOST": "localhost", "UGOT_SETUP_URL": f"https://localhost:{self.web}", "UGOT_DATA": f"{dir}/data", "UGOT_KEYS": f"{dir}/keys",
                "UGOT_LISTEN_IMAP": f"127.0.0.1:{self.imap}", "UGOT_LISTEN_SMTP": f"127.0.0.1:{self.smtp}", "UGOT_LISTEN_WEB": f"127.0.0.1:{self.web}",
-               "UGOT_BRIDGE": str(OUT / "examples/fake_bridge"), "UGOT_TEST_NO_KEYCHAIN": "1", **more}
+               "UGOT_LISTEN_HEALTH": f"127.0.0.1:{self.health}", "UGOT_BRIDGE": str(OUT / "examples/fake_bridge"), "UGOT_TEST_NO_KEYCHAIN": "1", **more}
+        self.env = env
         self.p = subprocess.Popen([OUT / "ugot-server"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         atexit.register(self.p.terminate)
         threading.Thread(target=lambda: [self.log.append(l) for l in self.p.stdout], daemon=True).start()
@@ -96,6 +97,7 @@ def main():
 
     # Before the setup
     assert b.get("/healthz") == 200 and json.loads(b.page) == {"ok": True, "bridge": "running"}
+    assert subprocess.run([OUT / "ugot-server", "health"], env=s.env).returncode == 0
     assert b.get("/.well-known/ugot-server.json") == 200
     assert json.loads(b.page) == {"ugot_server": 1, "imap": {"host": "localhost", "port": 993}, "smtp": {"host": "localhost", "port": 465}, "setup": f"https://localhost:{s.web}"}
     assert b.get() == 200 and "can read this mail" in b.page and "Setup code" in b.page
@@ -249,6 +251,13 @@ def main():
     assert b.ask("POST", "/setup", {**good, "code": s.code()}, X_Forwarded_For="192.0.2.7") == 429
     assert b.ask("POST", "/setup", {**good, "code": s.code()}, X_Forwarded_For="192.0.2.8") == 303
     logs += "".join(s.log)
+    s.stop()
+    assert subprocess.run([OUT / "ugot-server", "health"], env=s.env, stderr=subprocess.DEVNULL).returncode != 0
+
+    # A forgotten admin password
+    assert subprocess.run([OUT / "ugot-server", "reset-admin"], env=s.env, stdout=subprocess.DEVNULL).returncode == 0
+    s = Server(dir)
+    assert s.code()
     s.stop()
 
     for secret in SECRETS + [phone, laptop, phone.replace("-", ""), laptop.replace("-", "")]:

@@ -98,7 +98,7 @@ pub fn router(web: App) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("style.css")) }))
-        .route("/healthz", get(healthz))
+        .route("/healthz", get(healthz).with_state(web.bridge.clone()))
         .route("/.well-known/ugot-server.json", get(well_known))
         .route("/setup", post(setup))
         .route("/login", post(login))
@@ -140,8 +140,14 @@ fn same_origin(h: &HeaderMap) -> bool {
     origin.split_once("://").is_some_and(|(_, o)| o.eq_ignore_ascii_case(host))
 }
 
-async fn healthz(Ax(web): Ax<App>) -> Response {
-    let s = web.bridge.status();
+/// For the container's own health check, on loopback, where no certificate is in the way.
+pub async fn health(bridge: Arc<Bridge>, l: TcpListener) {
+    let app = Router::new().route("/healthz", get(healthz)).with_state(bridge);
+    if let Err(e) = axum::serve(l, app).await { say!("health: {e}"); }
+}
+
+async fn healthz(Ax(bridge): Ax<Arc<Bridge>>) -> Response {
+    let s = bridge.status();
     let ok = s.up && !s.no_keychain;
     let code = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (code, axum_json(&serde_json::json!({ "ok": ok, "bridge": if s.up { "running" } else { "starting" } }))).into_response()

@@ -21,6 +21,8 @@ pub struct Config {
     pub listen_imap: SocketAddr,
     pub listen_smtp: SocketAddr,
     pub listen_web: SocketAddr,
+    /// Only for the health check of the container.
+    pub listen_health: SocketAddr,
     pub certificates: Certificates,
     /// The setup page is plain HTTP because a proxy in front of it does TLS.
     pub web_plain: bool,
@@ -65,6 +67,7 @@ impl Config {
             listen_imap: parsed("UGOT_LISTEN_IMAP", "0.0.0.0:1993")?,
             listen_smtp: parsed("UGOT_LISTEN_SMTP", "0.0.0.0:1465")?,
             listen_web: parsed("UGOT_LISTEN_WEB", "0.0.0.0:8443")?,
+            listen_health: parsed("UGOT_LISTEN_HEALTH", "127.0.0.1:8081")?,
             certificates,
             web_plain,
             proxy: yes("UGOT_TRUST_PROXY"),

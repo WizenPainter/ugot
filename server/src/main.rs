@@ -1,6 +1,7 @@
 use std::{fs, path::Path, sync::Arc};
 use tokio::{
-    net::TcpListener,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
     signal::unix::{signal, SignalKind},
     sync::watch,
 };
@@ -33,6 +34,17 @@ fn empty(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+async fn health(at: std::net::SocketAddr) -> Result<()> {
+    let mut answer = String::new();
+    let ask = async {
+        let mut s = TcpStream::connect(at).await?;
+        s.write_all(b"GET /healthz HTTP/1.0\r\n\r\n").await?;
+        s.read_to_string(&mut answer).await
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), ask).await??;
+    if answer.split(' ').nth(1) == Some("200") { Ok(()) } else { Err("not healthy".into()) }
+}
+
 async fn run() -> Result<()> {
     let config = Config::from_env()?;
     let file = config.data.join("state.json");
@@ -43,8 +55,9 @@ async fn run() -> Result<()> {
             say!("The admin password is gone. Restart the server, then look for the new setup code in its log.");
             return Ok(());
         }
+        Some("health") => return health(config.listen_health).await,
         Some("--version") => { say!("ugot-server {}", env!("CARGO_PKG_VERSION")); return Ok(()) }
-        Some(a) => return Err(format!("{a} is not known. There is only reset-admin").into()),
+        Some(a) => return Err(format!("{a} is not known. There are reset-admin and health").into()),
     }
     private_dir(&config.data)?;
     private_dir(&config.keys)?;
@@ -56,6 +69,7 @@ async fn run() -> Result<()> {
 
     let (imap, smtp, page) = (TcpListener::bind(config.listen_imap).await?, TcpListener::bind(config.listen_smtp).await?, TcpListener::bind(config.listen_web).await?);
     say!("ugot-server {} for {}", env!("CARGO_PKG_VERSION"), config.host);
+    tokio::spawn(web::health(bridge.clone(), TcpListener::bind(config.listen_health).await?));
     let (data, keys, host, plain) = (config.data.clone(), config.keys.clone(), config.host.clone(), config.web_plain);
     let (quit, quitting) = watch::channel(false);
     let running = tokio::spawn(bridge.clone().run(quitting));
