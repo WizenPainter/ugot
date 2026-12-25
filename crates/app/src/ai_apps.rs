@@ -11,7 +11,7 @@ pub enum AiApp { ClaudeCode, Codex, ClaudeDesktop }
 
 impl AiApp {
     pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::ClaudeDesktop];
-    pub fn name(self) -> &'static str { match self { Self::ClaudeCode => "Claude Code", Self::Codex => "Codex", Self::ClaudeDesktop => "Claude desktop app" } }
+    pub fn name(self) -> &'static str { match self { Self::ClaudeCode => "Claude Code", Self::Codex => "Codex", Self::ClaudeDesktop => t!("Claude desktop app") } }
 }
 
 const PATIENCE: Duration = Duration::from_secs(45);

@@ -31,7 +31,7 @@ impl Timings {
     }
 }
 
-fn label(cmd: Cmd) -> &'static str { COMMANDS.iter().find(|c| c.cmd == cmd).map_or(t!("Switch account"), |c| c.label) }
+fn label(cmd: Cmd) -> &'static str { COMMANDS.iter().find(|c| c.cmd == cmd).map_or(t!("Switch account"), |c| ugot_core::lang::tr(c.label)) }
 /// The key under way does this.
 pub fn name(cmd: Cmd) { T.with_borrow_mut(|t| if let Some(n) = &mut t.now { if n.1 == TYPING { n.1 = label(cmd) } }) }
 /// Something that comes a moment after its key.
@@ -63,9 +63,9 @@ pub fn show(window: &mut Window, cx: &mut Context<Ugot>) {
         };
         let part = |title: &'static str, v: &[(&'static str, f32)]| v_flex().gap(px(3.)).child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(title)).children(v.iter().map(line));
         dialog.w(px(520.)).title("Timings").child(v_flex().id("timings").max_h(window.viewport_size().height - px(130.)).overflow_y_scroll().text_size(px(13.))
-            .child(div().child(if n == 0 { t!("No key has been pressed yet.").to_string() } else { format!("The last {n} keys: half took under {half:.0} ms, 95 of 100 under {most:.0} ms.") }))
+            .child(div().child(if n == 0 { t!("No key has been pressed yet.").to_string() } else { t!("The last {n} keys: half took under {half:.0} ms, 95 of 100 under {most:.0} ms.") }))
             .child(div().text_xs().text_color(c.muted_foreground).child(t!("From the key press until the window is drawn. Only on {here}, and only until Ugot quits.", here = crate::words::here())))
-            .child(part("Slowest", &slow)).child(part("Last", &last)))
+            .child(part(t!("Slowest"), &slow)).child(part(t!("Last"), &last)))
     });
 }
 

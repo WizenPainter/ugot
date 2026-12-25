@@ -72,7 +72,7 @@ impl Category {
             Category::Promotions => t!("Promotions"),
             Category::Updates => t!("Updates"),
             Category::Forums => t!("Forums"),
-            Category::Other => "Other",
+            Category::Other => t!("Other||mail of no other kind"),
         }
     }
 }

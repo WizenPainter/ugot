@@ -159,7 +159,7 @@ impl Store {
                         unread: false, starred: false, has_attachments: false, snoozed_until: r.get(10)?, muted: r.get(12)?, category: r.get(11)?, folders: vec![] }),
                 };
                 let name: String = r.get(5)?;
-                let who = if role == Role::Sent { "Me".into() } else if name.is_empty() { email.clone() } else { name };
+                let who = if role == Role::Sent { t!("Me").into() } else if name.is_empty() { email.clone() } else { name };
                 if !t.senders.contains(&who) { t.senders.push(who); }
                 if role != Role::Sent { t.from_email = email; t.category = r.get(11)?; }
                 t.unread |= !r.get::<_, bool>(2)?;

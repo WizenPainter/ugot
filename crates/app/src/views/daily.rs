@@ -459,7 +459,7 @@ pub(super) fn block(this: &Ugot, email: String) -> Step {
         }).hint(hint).id(label)
     };
     let goes = now.map(|b| b.goes_to);
-    let mut entries = vec![line(t!("Send new mail to Trash"), if goes == Some(ugot_core::Role::Trash) { "now" } else { "" }, Some(ugot_core::Role::Trash)), line(t!("Send new mail to Spam"), if goes == Some(ugot_core::Role::Spam) { "now" } else { "" }, Some(ugot_core::Role::Spam))];
+    let mut entries = vec![line(t!("Send new mail to Trash"), if goes == Some(ugot_core::Role::Trash) { t!("now||what is chosen") } else { "" }, Some(ugot_core::Role::Trash)), line(t!("Send new mail to Spam"), if goes == Some(ugot_core::Role::Spam) { t!("now||what is chosen") } else { "" }, Some(ugot_core::Role::Spam))];
     if goes.is_some() { entries.insert(0, line(t!("Unblock"), "", None)) }
     Step { title: t!("Block sender").into(), placeholder: email.into(), entries, ..Default::default() }
 }

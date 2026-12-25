@@ -181,7 +181,7 @@ pub fn database_key(secrets: &dyn SecretStore, database_exists: bool) -> Result<
         return bytes.try_into().map_err(|_| Error::Secret(t!("the database key is damaged").into()));
     }
     if database_exists {
-        return Err(Error::Secret(t!("the key for the existing mail database is missing from {}", if cfg!(windows) { "Windows Credential Manager" } else { "the keychain" })));
+        return Err(Error::Secret(t!("the key for the existing mail database is missing from {}", if cfg!(windows) { "Windows Credential Manager" } else { t!("the keychain") })));
     }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|e| Error::Secret(e.to_string()))?;

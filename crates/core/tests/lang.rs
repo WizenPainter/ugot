@@ -41,7 +41,9 @@ fn texts() -> BTreeMap<String, (bool, String)> {
         for (mark, commands) in [("t!(", false), ("mark(", false), ("key!(", false), ("n!(", false), (" c(Cmd::", true)] {
             for (i, _) in s.match_indices(mark) {
                 if !commands && s[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') { continue }
-                if s[s[..i].rfind('\n').map_or(0, |n| n + 1)..i].contains("//") { continue }
+                // Not what stands in a comment. "https://" is none.
+                let line = s[s[..i].rfind('\n').map_or(0, |n| n + 1)..i].trim_start();
+                if line.starts_with("//") || line.contains(" // ") { continue }
                 let rest = &s[i + mark.len()..];
                 if commands { if let Some((t, _)) = second(rest).and_then(literal) { add(t, false) } }
                 else if mark == "n!(" { let Some((_, r)) = second(rest).and_then(literal) else { continue }; add(literal(r.trim_start().strip_prefix(',').unwrap()).unwrap().0, true) }
@@ -84,6 +86,8 @@ fn every_language_says_everything() {
                 // For one, the number may be left out: "Delete this message?"
                 let fine = a == b || *many && i == 0 && forms == 2 && b.iter().all(|h| a.contains(h)) && a.iter().all(|h| h == "n" || b.contains(h));
                 if !fine { wrong.push(format!("{f}: {k:?} has {a:?}, its translation {b:?}")) }
+                // Dates are written by chrono, which stops the app at a pattern that it does not know.
+                if k.starts_with('%') && chrono::format::StrftimeItems::new(s).any(|i| matches!(i, chrono::format::Item::Error)) { wrong.push(format!("{f}: no date pattern: {s:?}")) }
                 if s.trim().is_empty() || k.starts_with(' ') != s.starts_with(' ') && forms == 2 || s.contains("||") { wrong.push(format!("{f}: {k:?} → {s:?}")) }
             }
         }

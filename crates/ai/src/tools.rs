@@ -28,16 +28,16 @@ impl MailTools<'_> {
     /// What to show the user while [`MailTools::run`] works.
     pub fn label(&self, c: &Call) -> String {
         match c.name.as_str() {
-            "search_mail" => format!("Searching for {}", mail::line(c.args["query"].as_str().unwrap_or("mail"), 60)),
+            "search_mail" => t!("Searching for {}", mail::line(c.args["query"].as_str().unwrap_or("mail"), 60)),
             "read_thread" => match self.thread(&c.args) {
-                Ok(t) if !t.summary.subject.is_empty() => format!("Reading {}", mail::line(&t.summary.subject, 60)),
-                _ => "Reading a conversation".into(),
+                Ok(t) if !t.summary.subject.is_empty() => t!("Reading {}", mail::line(&t.summary.subject, 60)),
+                _ => t!("Reading a conversation").into(),
             },
-            "list_inbox" => "Looking at your inbox".into(),
-            "list_folders" => "Looking at your folders".into(),
-            "list_senders" => "Looking at who writes to you".into(),
-            _ if self.may_prepare => "Preparing".into(),
-            _ => "Thinking".into(),
+            "list_inbox" => t!("Looking at your inbox").into(),
+            "list_folders" => t!("Looking at your folders").into(),
+            "list_senders" => t!("Looking at who writes to you").into(),
+            _ if self.may_prepare => t!("Preparing").into(),
+            _ => t!("Thinking").into(),
         }
     }
 

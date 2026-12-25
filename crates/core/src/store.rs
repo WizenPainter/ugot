@@ -290,6 +290,19 @@ mod tests {
         assert_eq!(s.read().query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
     #[test]
+    fn mail_in_chinese_is_found_after_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("mail.db"), [7; 32]);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; {} PRAGMA user_version = 10;", "07".repeat(32), STEPS[..10].concat())).unwrap();
+            c.execute("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (1, '明天的会议安排', 'ana@people.dev', '', '请查收'), (2, 'Lunch', 'bo@people.dev', '', 'See you')", []).unwrap();
+        }
+        let s = Store::open(&path, &key).unwrap();
+        let found = |q: &str| s.read().query_row("SELECT count(*) FROM fts WHERE fts MATCH ?1", [q], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((found("\"会 议\""), found("\"议 会\""), found("lunch"), found("ana")), (1, 0, 1, 1));
+    }
+    #[test]
     fn a_database_from_version_1_keeps_its_mail() {
         let dir = tempfile::tempdir().unwrap();
         let (path, key) = (dir.path().join("mail.db"), [7; 32]);

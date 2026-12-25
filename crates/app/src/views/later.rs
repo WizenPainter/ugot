@@ -23,7 +23,7 @@ const UNDO: &str = "undo_send";
 pub fn undo_seconds(store: &Store) -> u64 { store.setting(UNDO).ok().flatten().unwrap_or(10).min(60) }
 pub(super) fn undo_choices(store: &Store, cx: &mut Context<Settings>) -> Vec<Button> {
     let now = undo_seconds(store);
-    [(0, t!("Off")), (5, "5 seconds"), (10, "10 seconds"), (20, "20 seconds"), (30, "30 seconds")].map(|(s, label)| Button::new(("undo-send", s as usize)).small().label(label).selected(now == s)
+    [(0, t!("Off")), (5, t!("5 seconds")), (10, t!("10 seconds")), (20, t!("20 seconds")), (30, t!("30 seconds"))].map(|(s, label)| Button::new(("undo-send", s as usize)).small().label(label).selected(now == s)
         .on_click(cx.listener(move |this, _, _, cx| { if let Err(e) = this.services.store.set_setting(UNDO, &s) { this.fail(e, cx) } cx.notify() }))).into()
 }
 
@@ -221,7 +221,7 @@ impl Ugot {
         let thanks = |a: &Address| crate::snippets::Snippet { body: "{first_name}".into(), ..Default::default() }.fill(&a.name, "").body;
         let known = |s: String| if s.starts_with('{') { String::new() } else { format!(" {s}") };
         let names: Vec<String> = others.iter().map(|a| thanks(a)).filter(|n| !n.starts_with('{')).collect();
-        let body = t!("Thank you{} for the introduction, moving you to Bcc.\n\nHi{}, nice to meet you.", known(thanks(&m.from)), if names.is_empty() { String::new() } else { format!(" {}", names.join(" and ")) });
+        let body = t!("Thank you{} for the introduction, moving you to Bcc.\n\nHi{}, nice to meet you.", known(thanks(&m.from)), if names.is_empty() { String::new() } else { format!(" {}", names.join(t!(" and "))) });
         Some(Draft { account_id: m.account_id, source_id: Some(m.id), mode: ReplyMode::Reply, subject: format::prefixed(t!("Re:"), &m.subject), to: others.iter().map(|a| a.email.clone()).collect(), bcc: vec![m.from.email.clone()], body, ..Default::default() })
     }
 }

@@ -6,7 +6,7 @@ use super::*;
 const DAYS: i64 = 30;
 pub(super) const MOST: usize = 200;
 const EVERY: Duration = Duration::from_secs(100);
-pub(super) const HIDDEN_SPAM: &str = "Gmail hides its Spam folder from mail apps. In Gmail’s settings, under Labels, switch on “Show in IMAP” for Spam";
+pub(super) const HIDDEN_SPAM: &str = ugot_core::lang::mark("Gmail hides its Spam folder from mail apps. In Gmail’s settings, under Labels, switch on “Show in IMAP” for Spam");
 
 pub(super) fn since() -> i64 { now_ms() - DAYS * 86_400_000 }
 pub(super) fn is_bin(r: Role) -> bool { matches!(r, Role::Trash | Role::Spam) }

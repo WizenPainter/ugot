@@ -248,8 +248,8 @@ impl Worker<'_> {
             let to = if role == Role::Folder { filed.first().and_then(|f| self.own.get(f.0)).cloned() } else { folders.iter().find(|f| f.role == role).cloned() };
             let Some(from) = from else { self.own.look_again(); continue };
             if role == Role::Gone { self.erase(imap, folders, &from, &all).await?; continue; }
-            if to.is_none() && role == Role::Spam { self.put_back(if imap.has("X-GM-EXT-1") { bins::HIDDEN_SPAM } else { "it has no junk folder" }, &from, &all)?; continue; }
-            let Some(to) = to else { self.put_back("the folder is gone", &from, &all)?; continue };
+            if to.is_none() && role == Role::Spam { self.put_back(if imap.has("X-GM-EXT-1") { ugot_core::lang::tr(bins::HIDDEN_SPAM) } else { t!("it has no junk folder") }, &from, &all)?; continue; }
+            let Some(to) = to else { self.put_back(t!("the folder is gone"), &from, &all)?; continue };
             for batch in all.chunks(200) { self.push_batch(imap, &from, &to, (seen, flagged), &filed, batch).await?; }
         }
         self.push_folders(imap, true).await
@@ -658,5 +658,13 @@ mod tests {
         assert_eq!(new_folder_path(&list, Role::Archive), "Archive");
         assert_eq!(new_folder_path(&[entry("INBOX", &[]), entry("INBOX.Drafts", &[])], Role::Archive), "INBOX.Archive");
         assert_eq!(imap_date(1_770_000_000_000), "2-Feb-2026");
+    }
+    #[test]
+    fn folders_in_other_languages() {
+        for (sent, spam, trash) in [("已发送", "垃圾邮件", "已删除"), ("보낸편지함", "스팸메일함", "휴지통"), ("送信済みアイテム", "迷惑メール", "ごみ箱"), ("Éléments envoyés", "Courrier indésirable", "Corbeille"), ("Gesendet", "Spamverdacht", "Papierkorb"), ("Enviados", "Correo no deseado", "Papelera"), ("Отправленные", "Спам", "Корзина")] {
+            // As servers write them.
+            let list = [sent, spam, trash].map(|n| entry(&ugot_core::folders::encode(n), &[]));
+            for (i, role) in [Role::Sent, Role::Spam, Role::Trash].into_iter().enumerate() { assert_eq!(find_folder(&list, role, &[]).as_ref(), Some(&list[i].path), "{sent} {i}") }
+        }
     }
 }

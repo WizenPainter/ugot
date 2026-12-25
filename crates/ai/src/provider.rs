@@ -66,15 +66,15 @@ pub(crate) struct Provider { pub preset: &'static Preset, pub base: Url, pub mod
 
 impl Provider {
     pub fn new(c: &ProviderConfig) -> Result<Self> {
-        let preset = PRESETS.iter().find(|p| p.id == c.preset).ok_or_else(|| Error::Invalid(format!("Unknown AI provider \"{}\".", c.preset)))?;
+        let preset = PRESETS.iter().find(|p| p.id == c.preset).ok_or_else(|| Error::Invalid(t!("Unknown AI provider \"{}\".", c.preset)))?;
         let typed = c.base_url.trim().trim_end_matches('/');
         let typed = if typed.is_empty() { preset.base_url } else { typed };
-        if typed.is_empty() { return Err(Error::Invalid("Enter the server's address, such as http://127.0.0.1:8000/v1.".into())); }
-        let bad = |why: &str| Error::Invalid(format!("That server address cannot be used: {why}."));
-        let base = Url::parse(typed).map_err(|_| bad("it should look like https://example.com/v1"))?;
-        if base.host().is_none() || !matches!(base.scheme(), "http" | "https") { return Err(bad("it should start with https://")); }
-        if !base.username().is_empty() || base.password().is_some() || base.query().is_some() || base.fragment().is_some() { return Err(bad("it must not contain a password, ? or #")); }
-        if base.scheme() == "http" && !on_own_network(&base) { return Err(bad(if cfg!(any(target_os = "macos", target_os = "ios")) { "http is only allowed for this Mac or your own network, use https" } else { "http is only allowed for this computer or your own network, use https" })); }
+        if typed.is_empty() { return Err(Error::Invalid(t!("Enter the server's address, such as http://127.0.0.1:8000/v1.").into())); }
+        let bad = |why: &str| Error::Invalid(t!("That server address cannot be used: {why}."));
+        let base = Url::parse(typed).map_err(|_| bad(t!("it should look like https://example.com/v1")))?;
+        if base.host().is_none() || !matches!(base.scheme(), "http" | "https") { return Err(bad(t!("it should start with https://"))); }
+        if !base.username().is_empty() || base.password().is_some() || base.query().is_some() || base.fragment().is_some() { return Err(bad(t!("it must not contain a password, ? or #"))); }
+        if base.scheme() == "http" && !on_own_network(&base) { return Err(bad(if cfg!(any(target_os = "macos", target_os = "ios")) { t!("http is only allowed for this Mac or your own network, use https") } else { t!("http is only allowed for this computer or your own network, use https") })); }
         Ok(Self { preset, base, model: c.model.trim().trim_start_matches("models/").to_string() })
     }
 
@@ -146,6 +146,6 @@ pub(crate) fn save_key(secrets: &dyn SecretStore, p: &Provider, key: Option<Stri
 
 pub(crate) fn check_key(key: &str) -> Result<Option<String>> {
     let key = key.trim();
-    if !key.chars().all(|c| c.is_ascii_graphic()) { return Err(Error::Invalid("That does not look like an API key. Copy it again.".into())); }
+    if !key.chars().all(|c| c.is_ascii_graphic()) { return Err(Error::Invalid(t!("That does not look like an API key. Copy it again.").into())); }
     Ok((!key.is_empty()).then(|| key.to_string()))
 }

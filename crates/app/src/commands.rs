@@ -161,7 +161,7 @@ pub fn key_label(cmd: Cmd) -> String { crate::keys::label(&crate::keys::id(cmd))
 
 /// The sheet behind "?".
 pub const SHEET: &[(&str, &[Cmd])] = &[
-    (mark("Move"), &[Cmd::Next, Cmd::Previous, Cmd::NextUnread, Cmd::First, Cmd::Last, Cmd::Open, Cmd::PageDown, Cmd::PageUp, Cmd::NextTab, Cmd::PreviousTab, Cmd::Unread, Cmd::Back]),
+    (mark("Move||through the list"), &[Cmd::Next, Cmd::Previous, Cmd::NextUnread, Cmd::First, Cmd::Last, Cmd::Open, Cmd::PageDown, Cmd::PageUp, Cmd::NextTab, Cmd::PreviousTab, Cmd::Unread, Cmd::Back]),
     (mark("Go to"), &[Cmd::Switch, Cmd::GoInbox, Cmd::GoStarred, Cmd::GoSnoozed, Cmd::GoReminders, Cmd::GoDrafts, Cmd::GoSent, Cmd::GoArchive, Cmd::GoSpam, Cmd::GoTrash, Cmd::GoFolder, Cmd::Newsletters]),
     (mark("Handle"), &[Cmd::Archive, Cmd::Trash, Cmd::Snooze, Cmd::ToggleStar, Cmd::ToggleRead, Cmd::MoveToInbox, Cmd::MoveTo, Cmd::Label, Cmd::Categorize, Cmd::Spam, Cmd::Mute, Cmd::Unsubscribe, Cmd::Zero, Cmd::ShowImages, Cmd::Undo]),
     (mark("People"), &[Cmd::Person, Cmd::Details, Cmd::CopySender]),

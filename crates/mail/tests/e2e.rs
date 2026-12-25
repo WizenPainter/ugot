@@ -238,6 +238,17 @@ fn downloads_and_forwards_an_attachment() {
     assert!(r["inReplyTo"].is_null() && !r["raw"].as_str().unwrap().contains("\nX-Evil"));
 }
 
+/// NetEase closes the mailbox to programs that do not say who they are, and others do not know the question.
+#[test]
+fn the_server_is_told_which_program_this_is() {
+    let is_id = |l: &String| l.contains(" ID (\"name\" \"Ugot\"");
+    let log = start(FULL, &usual()).server.log();
+    let id = log.iter().position(is_id).expect("an ID");
+    assert!(id < log.iter().position(|l| l.contains(" SELECT ") || l.contains(" EXAMINE ")).unwrap());
+    let without: Vec<&str> = FULL.iter().copied().filter(|p| *p != "ID").collect();
+    assert!(!start(&without, &usual()).server.log().iter().any(is_id));
+}
+
 #[test]
 fn read_star_archive_and_undo_reach_the_server() {
     let a = start(FULL, &usual());

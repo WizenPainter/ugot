@@ -7,25 +7,42 @@ const FR: &[(&str, &str)] = &[("apres-demain", "overmorrow"), ("apres demain", "
     ("dans", "in"), ("une", "an"), ("un", "an"), ("a", "at"), ("heures", "hours"), ("heure", "hour"), ("jours", "days"), ("jour", "day"), ("semaines", "weeks"), ("semaine", "week"), ("mois", "months"), ("prochain", "LAST"), ("le", "")];
 const DE: &[(&str, &str)] = &[("ubermorgen", "overmorrow"), ("morgen fruh", "tomorrow morning"), ("morgen", "tomorrow"), ("heute abend", "tonight"), ("heute", "today"), ("nachste woche", "next week"), ("nachsten", "next"), ("nachster", "next"), ("am wochenende", "weekend"), ("wochenende", "weekend"),
     ("vormittag", "morning"), ("vormittags", "morning"), ("fruh", "morning"), ("nachmittag", "afternoon"), ("nachmittags", "afternoon"), ("abend", "evening"), ("abends", "evening"), ("mittag", "noon"), ("mittags", "noon"), ("montag", "monday"), ("dienstag", "tuesday"), ("mittwoch", "wednesday"), ("donnerstag", "thursday"), ("freitag", "friday"), ("samstag", "saturday"), ("sonnabend", "saturday"), ("sonntag", "sunday"),
-    ("mo", "monday"), ("di", "tuesday"), ("mi", "wednesday"), ("do", "thursday"), ("fr", "friday"), ("sa", "saturday"), ("so", "sunday"),
-    ("januar", "january"), ("februar", "february"), ("marz", "march"), ("mai", "may"), ("juni", "june"), ("juli", "july"), ("oktober", "october"), ("dezember", "december"), ("dez", "december"), ("okt", "october"),
+   
+    ("januar", "january"), ("februar", "february"), ("marz", "march"), ("mai", "may"), ("juni", "june"), ("juli", "july"), ("oktober", "october"), ("dezember", "december"),
     ("um", "at"), ("am", ""), ("einer", "an"), ("einem", "an"), ("eine", "an"), ("stunden", "hours"), ("stunde", "hour"), ("std", "hours"), ("minuten", "minutes"), ("tagen", "days"), ("tage", "days"), ("tag", "day"), ("wochen", "weeks"), ("woche", "week"), ("monaten", "months"), ("monate", "months"), ("monat", "month"), ("uhr", "O'CLOCK")];
 const PT: &[(&str, &str)] = &[("depois de amanha", "overmorrow"), ("amanha", "tomorrow"), ("hoje a noite", "tonight"), ("hoje", "today"), ("esta noite", "tonight"), ("na proxima semana", "next week"), ("proxima semana", "next week"), ("semana que vem", "next week"), ("fim de semana", "weekend"), ("proxima", "next"), ("proximo", "next"),
     ("da manha", "am"), ("da tarde", "pm"), ("da noite", "pm"), ("de manha", "morning"), ("pela manha", "morning"), ("manha", "morning"), ("a tarde", "afternoon"), ("de tarde", "afternoon"), ("a noite", "evening"), ("de noite", "evening"), ("ao meio-dia", "noon"), ("meio-dia", "noon"),
     ("segunda-feira", "monday"), ("terca-feira", "tuesday"), ("quarta-feira", "wednesday"), ("quinta-feira", "thursday"), ("sexta-feira", "friday"), ("segunda", "monday"), ("terca", "tuesday"), ("quarta", "wednesday"), ("quinta", "thursday"), ("sexta", "friday"), ("sabado", "saturday"), ("domingo", "sunday"),
-    ("seg", "monday"), ("ter", "tuesday"), ("qua", "wednesday"), ("qui", "thursday"), ("sex", "friday"), ("sab", "saturday"), ("dom", "sunday"), ("janeiro", "january"), ("fevereiro", "february"), ("marco", "march"), ("abril", "april"), ("maio", "may"), ("junho", "june"), ("julho", "july"), ("agosto", "august"), ("setembro", "september"), ("outubro", "october"), ("novembro", "november"), ("dezembro", "december"), ("dez", "december"),
+    ("janeiro", "january"), ("fevereiro", "february"), ("marco", "march"), ("abril", "april"), ("maio", "may"), ("junho", "june"), ("julho", "july"), ("agosto", "august"), ("setembro", "september"), ("outubro", "october"), ("novembro", "november"), ("dezembro", "december"),
     ("daqui a", "in"), ("dentro de", "in"), ("em", "in"), ("as", "at"), ("uma", "an"), ("um", "an"), ("horas", "hours"), ("hora", "hour"), ("minutos", "minutes"), ("dias", "days"), ("dia", "day"), ("semanas", "weeks"), ("semana", "week"), ("meses", "months"), ("mes", "month"), ("de", ""), ("na", ""), ("no", "")];
 const IT: &[(&str, &str)] = &[("dopodomani", "overmorrow"), ("domani mattina", "tomorrow morning"), ("domattina", "tomorrow morning"), ("domani", "tomorrow"), ("oggi", "today"), ("stasera", "tonight"), ("la prossima settimana", "next week"), ("prossima settimana", "next week"), ("settimana prossima", "next week"), ("fine settimana", "weekend"), ("prossimo", "LAST"), ("prossima", "LAST"),
     ("di mattina", "am"), ("del mattino", "am"), ("di sera", "pm"), ("mattina", "morning"), ("mattino", "morning"), ("pomeriggio", "afternoon"), ("sera", "evening"), ("mezzogiorno", "noon"), ("lunedi", "monday"), ("martedi", "tuesday"), ("mercoledi", "wednesday"), ("giovedi", "thursday"), ("venerdi", "friday"), ("sabato", "saturday"), ("domenica", "sunday"),
-    ("lun", "monday"), ("mar", "tuesday"), ("mer", "wednesday"), ("gio", "thursday"), ("ven", "friday"), ("sab", "saturday"), ("dom", "sunday"), ("gennaio", "january"), ("febbraio", "february"), ("marzo", "march"), ("aprile", "april"), ("maggio", "may"), ("giugno", "june"), ("luglio", "july"), ("agosto", "august"), ("settembre", "september"), ("ottobre", "october"), ("novembre", "november"), ("dicembre", "december"), ("dic", "december"),
+    ("gennaio", "january"), ("febbraio", "february"), ("marzo", "march"), ("aprile", "april"), ("maggio", "may"), ("giugno", "june"), ("luglio", "july"), ("agosto", "august"), ("settembre", "september"), ("ottobre", "october"), ("novembre", "november"), ("dicembre", "december"),
     ("alle ore", "at"), ("alle", "at"), ("tra", "in"), ("fra", "in"), ("un'ora", "an hour"), ("un’ora", "an hour"), ("una", "an"), ("un", "an"), ("ore", "hours"), ("ora", "hour"), ("minuti", "minutes"), ("giorni", "days"), ("giorno", "day"), ("settimane", "weeks"), ("settimana", "week"), ("mesi", "months"), ("mese", "month"), ("di", ""), ("il", "")];
+
+/// The short forms, which are also what the app shows: days from Monday, then months.
+const SHORT: &[(&str, &str, &str)] = &[("es", "lun mar mie jue vie sab dom", "ene feb mar abr may jun jul ago sep oct nov dic"), ("fr", "lun mar mer jeu ven sam dim", "janv fevr mars avr mai juin juil aout sept oct nov dec"),
+    ("de", "mo di mi do fr sa so", "jan feb mrz apr mai jun jul aug sep okt nov dez"), ("pt-BR", "seg ter qua qui sex sab dom", "jan fev mar abr mai jun jul ago set out nov dez"), ("it", "lun mar mer gio ven sab dom", "gen feb mar apr mag giu lug ago set ott nov dic")];
+fn spelled_out(t: &str, code: &str) -> String {
+    let Some((_, days, months)) = SHORT.iter().find(|s| code.starts_with(s.0)) else { return t.into() };
+    let w: Vec<&str> = t.split_whitespace().collect();
+    let number = |i: Option<usize>| i.and_then(|i| w.get(i)).is_some_and(|x| x.trim_end_matches('.').parse::<u32>().is_ok());
+    let out: Vec<&str> = w.iter().enumerate().map(|(i, x)| {
+        let short = x.trim_end_matches('.');
+        let (day, month) = (days.split(' ').position(|d| d == short), months.split(' ').position(|m| m == short));
+        // "mar" is a Tuesday, but "24 mar" is in March.
+        match (day, month) { (_, Some(m)) if number(i.checked_sub(1)) || day.is_none() => MONTHS[m], (Some(d), _) => DAYS[d], _ => x }
+    }).collect();
+    format!(" {} ", out.join(" "))
+}
 
 fn is_clock(w: &str) -> bool { !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') }
 
 /// `t`: small letters without accents, with a space on both sides.
 pub fn european(t: &str, code: &str) -> String {
+    let t = &spelled_out(&t.replace(',', " "), code);
     let words = match code { "fr" => FR, "de" => DE, "pt-BR" => PT, "it" => IT, _ => return t.into() };
-    let mut t = t.replace(',', " ").replace("  ", " ");
+    let mut t = t.replace("  ", " ");
     for (from, to) in words { t = t.replace(&format!(" {from} "), &format!(" {to} ")).replace("  ", " ") }
     let mut out: Vec<String> = vec![];
     for w in t.split_whitespace() {
@@ -79,6 +96,7 @@ pub fn eastern(typed: &str) -> String {
     let settle = |half: &mut Option<&str>, out: &mut Vec<String>| if let Some(h) = half.take() { out.push(match h { "AM" => "morning", "PM" => "afternoon", h => h.trim_start_matches("PM ") }.into()) };
     while !s.is_empty() {
         if let Some(r) = first(s, &[" ", ",", "，", "、", "的", "の", "に", "へ", "에 ", "在", "于"]) { s = r; continue }
+        if let Some(len) = crate::zones::at_the_start(s) { settle(&mut half, &mut out); out.push(s[..len].into()); s = first(&s[len..], &["时间", "時間", " 시간", "시간"]).unwrap_or(&s[len..]); continue }
         if let Some((d, r)) = first(s, NEXT).and_then(|r| weekday(r).or_else(|| first(r, &["週の", "週", "주 ", "주"]).and_then(weekday))) { settle(&mut half, &mut out); out.push(format!("next {}", DAYS[d])); s = r; continue }
         if let Some(r) = first(s, &["下周末", "下週末"]) { out.push("next saturday".into()); s = r; continue }
         if let Some(r) = first(s, NEXT).and_then(|r| first(r, &["星期", "周", "週", "주"])) { out.push("next week".into()); s = r; continue }
@@ -123,11 +141,11 @@ mod tests {
     fn east_asian_times() {
         for (typed, want) in [("明天9点", "tomorrow 09:00"), ("明天下午3点半", "tomorrow 3:30pm"), ("后天上午十点", "overmorrow 10:00am"), ("下周一 14:00", "next monday 14:00"), ("周五 14:00", "friday 14:00"), ("3小时后", "in 3 hours"), ("两个小时后", "in 2 hours"), ("12月24日 14:00", "24 december 14:00"), ("下週", "next week"), ("明天早上", "tomorrow morning"), ("三天後", "in 3 days"), ("今晚", "tonight"), ("週五下午", "friday afternoon"), ("星期日", "sunday"),
             ("明日9時", "tomorrow 09:00"), ("明日の午後3時", "tomorrow 3:00pm"), ("金曜日 14:00", "friday 14:00"), ("来週の月曜日", "next monday"), ("3時間後", "in 3 hours"), ("12月24日15時30分", "24 december 15:30"), ("2週間後", "in 2 weeks"), ("明日の朝", "tomorrow morning"),
-            ("내일 9시", "tomorrow 09:00"), ("내일 오후 3시 30분", "tomorrow 3:30pm"), ("금요일 14:00", "friday 14:00"), ("다음 주 월요일", "next monday"), ("다음 주", "next week"), ("3시간 후", "in 3 hours"), ("12월 24일 오전 9시", "24 december 9:00am"), ("내일 아침", "tomorrow morning"), ("tomorrow 9", "tomorrow 9")] { assert_eq!(eastern(typed), want, "{typed}") }
+            ("내일 9시", "tomorrow 09:00"), ("내일 오후 3시 30분", "tomorrow 3:30pm"), ("금요일 14:00", "friday 14:00"), ("다음 주 월요일", "next monday"), ("다음 주", "next week"), ("3시간 후", "in 3 hours"), ("12월 24일 오전 9시", "24 december 9:00am"), ("내일 아침", "tomorrow morning"), ("明天早上新加坡时间", "tomorrow morning 新加坡"), ("明日の朝シンガポール時間", "tomorrow morning シンガポール"), ("내일 아침 싱가포르 시간", "tomorrow morning 싱가포르"), ("tomorrow 9", "tomorrow 9")] { assert_eq!(eastern(typed), want, "{typed}") }
     }
     #[test]
     fn european_times() {
-        for (code, typed, want) in [("fr", "demain a 9h", "tomorrow at 9:00"), ("fr", "ven. 14h30", "ven. 14:30"), ("fr", "vendredi 14h30", "friday 14:30"), ("fr", "dans 3 heures", "in 3 hours"), ("fr", "lundi prochain", "next monday"), ("fr", "24 decembre 14:00", "24 december 14:00"), ("de", "morgen 9 uhr", "tomorrow 9:00"), ("de", "morgen fruh", "tomorrow morning"), ("de", "am freitag um 14:00", "friday at 14:00"), ("de", "in einer stunde", "in an hour"), ("de", "nachsten montag", "next monday"),
+        for (code, typed, want) in [("fr", "demain a 9h", "tomorrow at 9:00"), ("fr", "ven. 14h30", "friday 14:30"), ("fr", "24 mars", "24 march"), ("it", "mar 9:00", "tuesday 9:00"), ("it", "24 mar", "24 march"), ("es-419", "vie 14:00", "friday 14:00"), ("de", "24. dez. 14:00", "24. december 14:00"), ("fr", "vendredi 14h30", "friday 14:30"), ("fr", "dans 3 heures", "in 3 hours"), ("fr", "lundi prochain", "next monday"), ("fr", "24 decembre 14:00", "24 december 14:00"), ("de", "morgen 9 uhr", "tomorrow 9:00"), ("de", "morgen fruh", "tomorrow morning"), ("de", "am freitag um 14:00", "friday at 14:00"), ("de", "in einer stunde", "in an hour"), ("de", "nachsten montag", "next monday"),
             ("pt-BR", "amanha as 9h", "tomorrow at 9:00"), ("pt-BR", "sexta-feira 14:00", "friday 14:00"), ("pt-BR", "em 3 horas", "in 3 hours"), ("pt-BR", "24 de dezembro", "24 december"), ("it", "domani alle 9", "tomorrow at 9"), ("it", "venerdi 14:00", "friday 14:00"), ("it", "tra 3 ore", "in 3 hours"), ("it", "lunedi prossimo", "next monday"), ("en", "fri 9", "fri 9")] { assert_eq!(european(&format!(" {typed} "), code).trim(), want, "{typed}") }
     }
 }

@@ -28,7 +28,7 @@ impl Ugot {
         let rail = self.side.rail;
         let mut places = vec![
             (Place::Mail(View::Inbox), t!("Inbox"), IconName::Inbox, self.unread_in(&self.scope, None)),
-            (Place::Mail(View::Starred), t!("Starred"), IconName::Star, 0),
+            (Place::Mail(View::Starred), t!("Starred||the folder"), IconName::Star, 0),
             (Place::Mail(View::Snoozed), t!("Snoozed"), IconName::Clock, 0),
             (Place::Drafts, t!("Drafts"), IconName::Pencil, self.drafts.len()),
         ];
@@ -36,7 +36,7 @@ impl Ugot {
         if !self.waiting.is_empty() { places.push((Place::Reminders, t!("Waiting for a reply"), IconName::Bell, self.waiting.iter().filter(|r| r.due).count())) }
         places.extend([
             (Place::Mail(View::Sent), t!("Sent"), IconName::Forward, 0),
-            (Place::Mail(View::Archive), t!("Archive"), IconName::Archive, 0),
+            (Place::Mail(View::Archive), t!("Archive||the folder"), IconName::Archive, 0),
             (Place::Mail(View::Spam), t!("Spam"), IconName::ShieldAlert, 0),
             (Place::Mail(View::Trash), t!("Trash"), IconName::Trash, 0),
         ]);

@@ -6,7 +6,7 @@ use windows::Win32::{Foundation::*, Storage::FileSystem::*, System::{DataExchang
 
 /// What Windows calls this app: on the taskbar, for notifications and among the default apps.
 pub const APP: &str = "co.ugotmai.app";
-const KIND: &str = ugot_core::lang::mark("Ugot.mailto");
+const KIND: &str = "Ugot.mailto";
 
 fn folder(id: *const windows::core::GUID, var: &str) -> PathBuf {
     // SAFETY: a known id; the text that comes back is ours to give back.

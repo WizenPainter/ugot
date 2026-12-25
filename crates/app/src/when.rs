@@ -32,7 +32,7 @@ pub fn find(typed: &str, now: i64, theirs: Option<&Zone>, morning: u32) -> Vec<W
             };
             if found.zones.is_empty() { continue }
             let (mut before, mut after) = (w[..start].to_vec(), w[start + len..].to_vec());
-            while before.last().is_some_and(|w| matches!(*w, "in" | "at" | "from" | "for" | "time" | "de" | "en" | "hora" | "the")) { before.pop(); }
+            while before.last().is_some_and(|w| matches!(*w, "in" | "a" | "at" | "from" | "for" | "time" | "de" | "en" | "hora" | "the")) { before.pop(); }
             while after.first().is_some_and(|w| matches!(*w, "time" | "timezone" | "tz" | "hours" | "hora")) { after.remove(0); }
             before.extend(after);
             // Only a place: the next morning there.
@@ -55,16 +55,16 @@ fn at_home(w: &[&str], now: i64, morning: u32) -> Option<i64> {
 }
 
 /// Small letters without accents, one form for "9 a.m.", and the few Spanish words that times are made of.
-fn english(typed: &str) -> String {
-    let code = ugot_core::lang::now().code;
+fn english(typed: &str) -> String { english_from(typed, ugot_core::lang::now().code) }
+fn english_from(typed: &str, code: &str) -> String {
     let mut t = format!(" {} ", zones::plain(&words::eastern(typed)));
     // What English says goes everywhere, but "am" is no morning in German, nor "mar" a March in Italian.
     if !code.starts_with("en") { t = words::european(&t, code) }
     for (from, to) in [(" a.m. ", " am "), (" p.m. ", " pm "), ("a.m. ", "am "), ("p.m. ", "pm "), (" de la manana ", " am "), (" de la tarde ", " pm "), (" de la noche ", " pm "), (" por la manana ", " morning "), (" por la tarde ", " afternoon "), (" por la noche ", " evening "),
-        (" the day after tomorrow ", " overmorrow "), (" day after tomorrow ", " overmorrow "), (" pasado manana ", " overmorrow "), (" manana ", " tomorrow "), (" hoy ", " today "), (" esta tarde ", " today afternoon "), (" esta noche ", " tonight "), (" mediodia ", " noon "), (" dentro de ", " in "), (" a las ", " at "), (" a la una ", " at 1 "), (" hora de ", " in "),
+        (" the day after tomorrow ", " overmorrow "), (" day after tomorrow ", " overmorrow "), (" pasado manana ", " overmorrow "), (" manana ", " tomorrow "), (" hoy ", " today "), (" esta tarde ", " today afternoon "), (" esta noche ", " tonight "), (" mediodia ", " noon "), (" dentro de ", " in "), (" en ", " in "), (" el fin de semana ", " weekend "), (" fin de semana ", " weekend "), (" a las ", " at "), (" a la una ", " at 1 "), (" hora de ", " in "),
         (" lunes ", " monday "), (" martes ", " tuesday "), (" miercoles ", " wednesday "), (" jueves ", " thursday "), (" viernes ", " friday "), (" sabado ", " saturday "), (" domingo ", " sunday "), (" el proximo ", " next "), (" proximo ", " next "), (" la proxima semana ", " next week "), (" proxima semana ", " next week "),
         (" enero ", " january "), (" febrero ", " february "), (" marzo ", " march "), (" abril ", " april "), (" mayo ", " may "), (" junio ", " june "), (" julio ", " july "), (" agosto ", " august "), (" septiembre ", " september "), (" octubre ", " october "), (" noviembre ", " november "), (" diciembre ", " december "),
-        (" horas ", " hours "), (" hora ", " hour "), (" minutos ", " minutes "), (" dias ", " days "), (" semanas ", " weeks "), (" una hour ", " an hour "), (" utc +", " utc+"), (" utc -", " utc-"), (" gmt +", " gmt+"), (" gmt -", " gmt-"), ("+ ", "+")] { t = t.replace(from, to) }
+        (" horas ", " hours "), (" hora ", " hour "), (" minutos ", " minutes "), (" dias ", " days "), (" semanas ", " weeks "), (" semana ", " week "), (" meses ", " months "), (" mes ", " month "), (" dia ", " day "), (" minuto ", " minute "), (" in un ", " in a "), (" in una ", " in a "), (" una hour ", " an hour "), (" utc +", " utc+"), (" utc -", " utc-"), (" gmt +", " gmt+"), (" gmt -", " gmt-"), ("+ ", "+")] { t = t.replace(from, to) }
     for d in ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "next"] { t = t.replace(&format!(" el {d} "), &format!(" {d} ")) }
     for m in ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"] { t = t.replace(&format!(" de {m} "), &format!(" {m} ")) }
     // Only right after a number, or "9 amsterdam" would be one too.
@@ -170,6 +170,28 @@ fn date(a: &str, b: &str, today: NaiveDate) -> Option<(NaiveDate, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// What the app gives as examples has to work when it is typed.
+    #[test]
+    fn the_examples_of_every_language() {
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 10, 30, 0).unwrap().timestamp_millis();
+        let hour = |code: &str, typed: &str, theirs| { let text = english_from(typed, code); let r = find(&text, now, theirs, EARLY); assert!(!r.is_empty(), "{code}: {typed:?} is {text:?}"); r[0].at };
+        for (code, file) in [("es-419", include_str!("../../core/lang/es.json")), ("pt-BR", include_str!("../../core/lang/pt-BR.json")), ("fr", include_str!("../../core/lang/fr.json")), ("de", include_str!("../../core/lang/de.json")), ("it", include_str!("../../core/lang/it.json")),
+            ("zh-Hans", include_str!("../../core/lang/zh-Hans.json")), ("zh-Hant", include_str!("../../core/lang/zh-Hant.json")), ("ja", include_str!("../../core/lang/ja.json")), ("ko", include_str!("../../core/lang/ko.json"))] {
+            let all: serde_json::Value = serde_json::from_str(file).unwrap();
+            let said = |k: &str| all[k].as_str().unwrap_or_else(|| panic!("{code} lacks {k:?}")).to_string();
+            let split = |s: &str| s.trim_end_matches('…').split([',', '、', '，', '·']).map(|x| x.trim().to_string()).collect::<Vec<_>>();
+            let typed = said("Or type a time: tomorrow 9, fri 14:00, in 3 hours…");
+            // The first is after the colon, which is also in "14:00".
+            let (_, list) = typed.split_once([':', '：']).unwrap();
+            let same: Vec<i64> = split(list).iter().map(|t| hour(code, t, None)).collect();
+            assert_eq!(same, ["tomorrow 9", "fri 14:00", "in 3 hours"].map(|t| hour("en", t, None)), "{code}: {typed}");
+            for (k, english) in [("tomorrow morning Singapore time, fri 9am PST, in 2 hours…", ["tomorrow morning singapore time", "fri 9am pst", "in 2 hours"]), ("mon 8:30 madrid · 24 dec 14:00 · 9:00 UTC+5:30", ["mon 8:30 madrid", "24 dec 14:00", "9:00 utc+5:30"])] {
+                assert_eq!(split(&said(k)).iter().map(|t| hour(code, t, None)).collect::<Vec<_>>(), english.map(|t| hour("en", t, None)), "{code}: {}", said(k));
+            }
+            // Also the presets that can have a key of their own.
+            for k in ["in 1 hour", "in 3 hours", "tonight", "tomorrow", "tomorrow 14:00", "weekend", "monday", "next week", "in 1 month"] { assert_eq!(hour(code, &said(k), None), hour("en", k, None), "{code}: {}", said(k)) }
+        }
+    }
     #[test]
     fn times_as_typed() {
         // A Wednesday.

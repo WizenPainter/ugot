@@ -2,6 +2,8 @@
 //! offsets as people write them. What can mean several places gives all of
 //! them, for the user to choose. The rules come from the system's zone files.
 
+mod names;
+pub use names::at_the_start;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use jiff::{civil, tz::{Offset, TimeZone}, Timestamp};
 
@@ -123,6 +125,7 @@ pub fn find(w: &str) -> Found {
         // The place first, as it is what tells whether it was understood.
         Zone::named(id, &if full.is_empty() { capital(w) } else if full.contains(',') || plain(full) == plain(&city) { full.to_string() } else { format!("{city} ({full})") })
     }).collect();
+    if zones.is_empty() { zones.extend(names::NAMES.iter().filter(|p| names(p.0, w)).filter_map(|p| Zone::named(p.1, &capital(w)))) }
     if zones.is_empty() { zones.extend(from_files(w)) }
     // "guadalajara mexico", "portland maine": the city, if it is there.
     if zones.is_empty() {

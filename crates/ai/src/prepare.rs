@@ -267,7 +267,7 @@ impl MailTools<'_> {
         lead += new;
         lead += &left;
         if matches!(change_is, "trash" | "spam") {
-            let (starred, answered) = (rows.iter().filter(|t| t.starred).count(), rows.iter().filter(|t| t.senders.iter().any(|s| s == "Me")).count());
+            let (starred, answered) = (rows.iter().filter(|t| t.starred).count(), rows.iter().filter(|t| t.senders.iter().any(|s| s == t!("Me"))).count());
             if starred + answered > 0 { lead += &format!(" Among them the user starred {starred} and wrote in {answered}; mention that.") }
         }
         if rows.len() > 10 { lead += " These are the first 10:" }

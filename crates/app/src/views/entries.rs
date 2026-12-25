@@ -102,7 +102,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
         };
         let cmd = c.cmd;
         if mail { on_mail.push(on(&ids, &about, label, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label)); continue }
-        let section = match (group, cmd) { (_, Cmd::Compose | Cmd::Undo | Cmd::ReadAll | Cmd::EmptyTrash | Cmd::EmptySpam | Cmd::WithFiles | Cmd::Unread | Cmd::Search | Cmd::Refresh | Cmd::Ask) => t!("Mail"), ("Go to", _) => t!("Go to"), ("Move" | "Select", _) => t!("In the list"), _ => "Ugot" };
+        let section = match (group, cmd) { (_, Cmd::Compose | Cmd::Undo | Cmd::ReadAll | Cmd::EmptyTrash | Cmd::EmptySpam | Cmd::WithFiles | Cmd::Unread | Cmd::Search | Cmd::Refresh | Cmd::Ask) => t!("Mail"), ("Go to", _) => t!("Go to"), ("Move||through the list" | "Select", _) => t!("In the list"), _ => "Ugot" };
         entries.push(Entry::new(section, label, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label));
     }
     if let Some(t) = one {
@@ -138,7 +138,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
     let unread = this.only_unread.is_some();
     Step {
         placeholder: t!("Do something, or find mail and people…").into(), entries: on_mail,
-        typed: Some(Rc::new(move |typed| { let q = typed.to_string(); let timings = typed.trim().to_lowercase(); let timings = (timings.len() > 3 && (t!("Show timings").to_lowercase().contains(&timings) || "show timings".contains(&timings))).then(|| Entry::new("Ugot", t!("Show timings"), |this, window, cx| this.run(Cmd::Timings, window, cx))); timings.into_iter().chain([Entry::new(t!("Search"), t!("Search {}mail for “{}”", if unread { "unread " } else { "" }, format::shorten(typed, 60)), move |this, window, cx| this.search_for(&q, window, cx)).hint(key_label(Cmd::Search))]).collect() })),
+        typed: Some(Rc::new(move |typed| { let q = typed.to_string(); let timings = typed.trim().to_lowercase(); let timings = (timings.len() > 3 && (t!("Show timings").to_lowercase().contains(&timings) || "show timings".contains(&timings))).then(|| Entry::new("Ugot", t!("Show timings"), |this, window, cx| this.run(Cmd::Timings, window, cx))); timings.into_iter().chain([Entry::new(t!("Search"), if unread { t!("Search unread mail for “{}”", format::shorten(typed, 60)) } else { t!("Search mail for “{}”", format::shorten(typed, 60)) }, move |this, window, cx| this.search_for(&q, window, cx)).hint(key_label(Cmd::Search))]).collect() })),
         find: Some((this.store.clone(), this.ids(&this.scope), Rc::new(found))),
         ..Default::default()
     }
@@ -216,7 +216,7 @@ fn themes(cx: &App) -> Step {
         Some(Entry { preview: Some(look), ..Entry::new(if side { t!("Dark") } else { t!("Light") }, name, move |this, _, cx| {
             theme::change(cx, |l| l.choose(name));
             if theme::dark_now(cx) != side { this.say(t!("{name} is used when {} is {}", crate::words::system(), if side { t!("dark") } else { t!("light") }), None, false, cx) }
-        }).hint(if name == used { "now" } else { "" }).words(if side { t!("dark") } else { t!("light") }) })
+        }).hint(if name == used { t!("now||what is chosen") } else { "" }).words(if side { t!("dark") } else { t!("light") }) })
     }).collect();
     Step { title: t!("Theme").into(), placeholder: t!("Move through them to try them on…").into(), at: entries.iter().position(|e| e.label == used).unwrap_or(0), entries, ..Default::default() }
 }
@@ -231,12 +231,14 @@ pub fn with_keys(store: &Store, cx: &App) -> Vec<keys::Row> {
     }) }
     if accounts.len() > 1 { out.insert(0, keys::Row::entry("scope All", t!("Accounts and groups"), t!("Go to all accounts"))) }
     for f in store.user_folders().unwrap_or_default() { let of = accounts.iter().find(|a| a.id == f.account_id).filter(|_| accounts.len() > 1).map_or(String::new(), |a| format!(" · {}", a.title())); out.push(keys::Row::entry(format!("folder {}", f.id), t!("Folders and labels"), t!("Go to {}{of}", f.name))) }
-    for t in ["in 1 hour", "in 3 hours", "tonight", "tomorrow", "tomorrow 14:00", "weekend", "monday", "next week", "in 1 month"] { out.push(snooze_row(t)) }
+    for t in TIMES { out.push(snooze_row(t)) }
     out.extend(crate::scripts::offered(store, cx).into_iter().map(|s| keys::Row::entry(format!("script {}", s.name), t!("Your scripts"), s.name)));
     for (id, label) in [("from-sender", t!("Show only mail from this sender")), ("theme", t!("Change theme…")), ("Add account", ""), ("Settings: AI provider", ""), ("Settings: AI apps", ""), ("Settings: Appearance", ""), ("Settings: Scripts", ""), ("Settings: Snippets", ""), ("Settings: General", ""), ("Settings: Mail", ""), ("Settings: Shortcuts", "")] { if crate::STORE && id == "Settings: Scripts" { continue } out.push(keys::Row::entry(id, t!("More commands"), if label.is_empty() { tr(id) } else { label })) }
     out
 }
-pub fn snooze_row(when: &str) -> keys::Row { keys::Row::entry(format!("snooze {when}"), t!("Snooze at once"), t!("Snooze: {when}")) }
+/// Offered for a key of their own. In English in the saved shortcuts, whatever the language.
+const TIMES: [&str; 9] = [mark("in 1 hour"), mark("in 3 hours"), mark("tonight"), mark("tomorrow"), mark("tomorrow 14:00"), mark("weekend"), mark("monday"), mark("next week"), mark("in 1 month")];
+pub fn snooze_row(when: &str) -> keys::Row { keys::Row::entry(format!("snooze {when}"), t!("Snooze at once"), t!("Snooze: {when}", when = ugot_core::lang::any(when))) }
 
 /// Done by a key of its own.
 pub fn run(this: &mut Ugot, id: &str, window: &mut Window, cx: &mut Context<Ugot>) {
