@@ -33,7 +33,7 @@ pub struct Conn {
 async fn timed<T>(limit: Duration, f: impl std::future::Future<Output = std::io::Result<T>>) -> Result<T> {
     match timeout(limit, f).await {
         Ok(r) => r.map_err(|e| Error::Network(e.to_string())),
-        Err(_) => Err(Error::Network("the server stopped answering".into())),
+        Err(_) => Err(Error::Network(t!("the server stopped answering").into())),
     }
 }
 
@@ -42,10 +42,10 @@ impl Conn {
     /// [`Security::StartTls`] the caller must get to [`Conn::upgrade`] before sending anything private.
     pub async fn open(ep: &Endpoint) -> Result<Self> {
         let host = ep.host.trim().trim_end_matches('.').to_string();
-        let unreachable = |e: String| Error::Network(format!("could not reach {host}: {e}"));
+        let unreachable = |e: String| Error::Network(t!("could not reach {host}: {e}"));
         let addrs: Vec<_> = timed(connect(), tokio::net::lookup_host((host.as_str(), ep.port))).await.map_err(|e| unreachable(e.to_string()))?.collect();
         if ep.security == Security::None && !addrs.iter().all(|a| a.ip().is_loopback()) {
-            return Err(Error::Server(format!("{host} is another computer, so the connection must be encrypted")));
+            return Err(Error::Server(t!("{host} is another computer, so the connection must be encrypted")));
         }
         // The first failure tells the most; IPv6 often fails after it for lack of a route.
         let mut why = None;
@@ -65,14 +65,14 @@ impl Conn {
 
     pub async fn upgrade(self) -> Result<Self> {
         // Anything already here was sent in the clear and could have been injected.
-        if !self.io.buffer().is_empty() { return Err(Error::Server("the server spoke out of turn before encryption".into())); }
-        let name = ServerName::try_from(self.host.clone()).map_err(|_| Error::Server(format!("{} is not a valid server name", self.host)))?;
+        if !self.io.buffer().is_empty() { return Err(Error::Server(t!("the server spoke out of turn before encryption").into())); }
+        let name = ServerName::try_from(self.host.clone()).map_err(|_| Error::Server(t!("{} is not a valid server name", self.host)))?;
         let judge = Judge::new(&self.host, self.trusted.as_deref())?;
         let tls = TlsConnector::from(Arc::new(judge.config()?)).connect(name, self.io.into_inner());
         let tls = match timeout(connect(), tls).await {
             Ok(Ok(s)) => s,
-            Ok(Err(e)) => return Err(judge.objection().unwrap_or_else(|| Error::Server(format!("no secure connection to {}: {e}", self.host)))),
-            Err(_) => return Err(Error::Network(format!("{} did not finish the secure handshake", self.host))),
+            Ok(Err(e)) => return Err(judge.objection().unwrap_or_else(|| Error::Server(t!("no secure connection to {}: {e}", self.host)))),
+            Err(_) => return Err(Error::Network(t!("{} did not finish the secure handshake", self.host))),
         };
         Ok(Self { io: BufReader::with_capacity(32 * 1024, Box::new(tls)), host: self.host, trusted: self.trusted })
     }
@@ -125,5 +125,5 @@ impl Conn {
 
 /// Oversized answers are skipped up to here; beyond it the connection is dropped.
 pub const HARD_LIMIT: usize = 64 << 20;
-fn closed() -> Error { Error::Network("the server closed the connection".into()) }
-fn too_much() -> Error { Error::Server("the server sent more than Ugot accepts".into()) }
+fn closed() -> Error { Error::Network(t!("the server closed the connection").into()) }
+fn too_much() -> Error { Error::Server(t!("the server sent more than Ugot accepts").into()) }

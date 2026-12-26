@@ -1,0 +1,1 @@
+-- The search index takes Chinese, Japanese and Korean apart from here on: `reindex` in store.rs does it for the mail that is there.

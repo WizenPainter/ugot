@@ -27,56 +27,57 @@ impl Ugot {
         let theme = cx.theme().colors;
         let rail = self.side.rail;
         let mut places = vec![
-            (Place::Mail(View::Inbox), "Inbox", IconName::Inbox, self.unread_in(&self.scope, None)),
-            (Place::Mail(View::Starred), "Starred", IconName::Star, 0),
-            (Place::Mail(View::Snoozed), "Snoozed", IconName::Clock, 0),
-            (Place::Drafts, "Drafts", IconName::Pencil, self.drafts.len()),
+            (Place::Mail(View::Inbox), t!("Inbox"), IconName::Inbox, self.unread_in(&self.scope, None)),
+            (Place::Mail(View::Starred), t!("Starred||the folder"), IconName::Star, 0),
+            (Place::Mail(View::Snoozed), t!("Snoozed"), IconName::Clock, 0),
+            (Place::Drafts, t!("Drafts"), IconName::Pencil, self.drafts.len()),
         ];
-        if !self.outbox.is_empty() { places.push((Place::Outbox, "Outbox", IconName::Send, self.outbox.len())) }
-        if !self.waiting.is_empty() { places.push((Place::Reminders, "Waiting for a reply", IconName::Bell, self.waiting.iter().filter(|r| r.due).count())) }
+        if !self.outbox.is_empty() { places.push((Place::Outbox, t!("Outbox"), IconName::Send, self.outbox.len())) }
+        if !self.waiting.is_empty() { places.push((Place::Reminders, t!("Waiting for a reply"), IconName::Bell, self.waiting.iter().filter(|r| r.due).count())) }
         places.extend([
-            (Place::Mail(View::Sent), "Sent", IconName::Forward, 0),
-            (Place::Mail(View::Archive), "Archive", IconName::Archive, 0),
-            (Place::Mail(View::Spam), "Spam", IconName::ShieldAlert, 0),
-            (Place::Mail(View::Trash), "Trash", IconName::Trash, 0),
+            (Place::Mail(View::Sent), t!("Sent"), IconName::Forward, 0),
+            (Place::Mail(View::Archive), t!("Archive||the folder"), IconName::Archive, 0),
+            (Place::Mail(View::Spam), t!("Spam"), IconName::ShieldAlert, 0),
+            (Place::Mail(View::Trash), t!("Trash"), IconName::Trash, 0),
         ]);
         let row = |id: ElementId, name: &str, on: bool| h_flex().id(id).role(Role::Button).aria_label(name.to_string()).aria_selected(on).h(px(30.)).flex_none().relative().px_2().gap_2().rounded_md().cursor_pointer()
             .when(rail, |d| d.justify_center().px_0())
             .when(on, |d| d.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM))
-            .hover(|s| s.bg(theme.sidebar_accent));
-        let count = |n: usize| div().text_xs().text_color(theme.muted_foreground).when(n > 0, |d| d.child(n.to_string()));
+            .hover(|s| s.bg(theme.sidebar_accent)).test_support();
+        let count = |n: usize| div().flex_none().text_xs().text_color(theme.muted_foreground).when(n > 0, |d| d.child(n.to_string()));
         // On the rail a dot stands for the number, which is in the tooltip.
         let dot = |n: usize| (n > 0).then(|| div().absolute().top(px(5.)).left_1_2().ml(px(7.)).size(px(6.)).rounded_full().bg(theme.primary));
         let with = |name: &str, n: usize, key: String| [name.to_string(), if n > 0 { n.to_string() } else { String::new() }, key].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
         let (place, me, unsent) = (self.place, cx.weak_entity(), self.status.known.failed());
-        let toggle = Button::new("toggle-sidebar").ghost().small().icon(IconName::PanelLeft).tooltip(format!("{} sidebar  {}", if rail { "Show" } else { "Shrink" }, key_label(Cmd::Sidebar)))
-            .accessibility_label(if rail { "Show sidebar" } else { "Shrink sidebar" }).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Sidebar, window, cx)));
+        let toggle = Button::new("toggle-sidebar").ghost().small().icon(IconName::PanelLeft).tooltip(format!("{}  {}", if rail { t!("Show sidebar") } else { t!("Shrink sidebar") }, key_label(Cmd::Sidebar)))
+            .accessibility_label(if rail { t!("Show sidebar") } else { t!("Shrink sidebar") }).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Sidebar, window, cx)));
         // Written out, because nobody finds a key that is not shown.
         let key = key_label(Cmd::Palette);
-        let palette = Button::new("palette").small().accessibility_label("Command palette").tooltip(with("Do anything by typing its name", 0, key.clone())).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Palette, window, cx)));
+        let palette = Button::new("palette").small().accessibility_label(t!("Command palette")).tooltip(with(t!("Do anything by typing its name"), 0, key.clone())).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Palette, window, cx)));
         let palette = if rail || key.is_empty() || key.chars().count() > if cfg!(target_os = "macos") { 5 } else { 8 } { palette.ghost().icon(IconName::Search) } else { palette.outline().label(key) };
         let (right, below) = if rail { (None, Some(v_flex().items_center().gap_2().child(toggle).child(palette))) } else { (Some(h_flex().gap_1().child(palette).child(toggle)), None) };
         let compose = Button::new("compose").primary().icon(IconName::Pencil).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Compose, window, cx)));
-        let foot = |id: &'static str, name: &'static str, icon: IconName, on: bool, cmd: Cmd, cx: &mut Context<Self>| row(id.into(), name, on).child(Icon::new(icon).small())
-            .map(|d| if rail { d.tooltip(tip(with(name, 0, key_label(cmd)))) } else { d.child(name) }).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
-        let (ask, settings) = (foot("ask", "Ask your mail", IconName::Sparkles, self.asking, Cmd::Ask, cx), foot("settings", "Settings", IconName::Settings, self.settings.is_some(), Cmd::Settings, cx));
+        let foot = |id: &'static str, name: &'static str, icon: IconName, on: bool, cmd: Cmd, cx: &mut Context<Self>| row(id.into(), name, on).child(Icon::new(icon).small().flex_none())
+            .when(!rail, |d| d.child(div().flex_1().min_w_0().truncate().child(name))).tooltip(tip(with(name, 0, key_label(cmd)))).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
+        let (ask, settings) = (foot("ask", t!("Ask your mail"), IconName::Sparkles, self.asking, Cmd::Ask, cx), foot("settings", t!("Settings"), IconName::Settings, self.settings.is_some(), Cmd::Settings, cx));
 
-        v_flex().w(if rail { RAIL } else { crate::theme::column(212.) }).flex_none().h_full().bg(theme.sidebar).text_color(theme.sidebar_foreground)
+        v_flex().id("sidebar").test_support().w(if rail { RAIL } else { crate::theme::column(212.) }).flex_none().h_full().bg(theme.sidebar).text_color(theme.sidebar_foreground)
             // Room for the window buttons; also where the window is dragged from.
             .child(h_flex().h(if rail && cfg!(not(target_os = "macos")) { px(12.) } else { px(44.).max(gpui_kit::px(36.)) }).flex_none().px_3().justify_end().map(crate::window::strip).children(right))
             .child(v_flex().flex_none().items_center().gap_2().px_3().pb_3().children(below)
-                .child(if rail { compose.tooltip(with("New message", 0, key_label(Cmd::Compose))).accessibility_label("New message") } else { compose.w_full().label("New message") }))
+                .child(if rail { compose.tooltip(with(t!("New message"), 0, key_label(Cmd::Compose))).accessibility_label(t!("New message")) } else { compose.w_full().label(t!("New message")).tooltip(with(t!("New message"), 0, key_label(Cmd::Compose))) }))
             // Folders and accounts scroll together: in a small window the accounts would have no room of their own.
             .child(v_flex().id("sidebar-body").flex_1().min_h_0().overflow_y_scroll()
                 .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Carried>, _, _| this.drag_area(e.bounds)))
                 .child(v_flex().flex_none().px_3().gap(px(1.)).children(places.into_iter().map(|(p, label, icon, n)| {
-                    row(ElementId::Name(label.into()), label, p == place).child(Icon::new(icon).small())
-                        .map(|d| if rail { d.children(dot(if p == Place::Drafts { 0 } else { n }).map(|d| if p == Place::Outbox && unsent > 0 { d.bg(theme.danger) } else { d })).tooltip(tip(with(label, n, String::new()))) } else { d.child(div().flex_1().child(label)).map(|d| if p == Place::Outbox && unsent > 0 { d.child(Icon::new(IconName::CircleAlert).small().text_color(theme.danger)) } else { d }).child(count(n)) })
+                    row(ElementId::Name(label.into()), label, p == place).child(Icon::new(icon).small().flex_none())
+                        .map(|d| if rail { d.children(dot(if p == Place::Drafts { 0 } else { n }).map(|d| if p == Place::Outbox && unsent > 0 { d.bg(theme.danger) } else { d }))} else { d.child(div().flex_1().min_w_0().truncate().child(label)).map(|d| if p == Place::Outbox && unsent > 0 { d.child(Icon::new(IconName::CircleAlert).small().text_color(theme.danger)) } else { d }).child(count(n)) })
+                        .tooltip(tip(with(label, n, String::new())))
                         .on_click(cx.listener(move |this, _, window, cx| this.go(p, this.scope.clone(), window, cx)))
                         .context_menu(menu::place(p, &me))
                 })))
-                .child(h_flex().flex_none().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).map(|d| if rail { d.justify_center() } else { d.pl_5().pr_3().child(div().flex_1().child("Accounts")) })
-                    .child(Button::new("add").ghost().xsmall().icon(IconName::Plus).tooltip("Add an account or group").accessibility_label("Add account or group").dropdown_menu(menu::add(&me))))
+                .child(h_flex().flex_none().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).map(|d| if rail { d.justify_center() } else { d.pl_5().pr_3().child(div().flex_1().min_w_0().truncate().child(t!("Accounts"))) })
+                    .child(Button::new("add").ghost().xsmall().icon(IconName::Plus).tooltip(t!("Add an account or group")).accessibility_label(t!("Add account or group")).dropdown_menu(menu::add(&me))))
                 .child(self.account_list(cx)))
             .child(v_flex().flex_none().px_3().py_3().gap(px(1.)).children(self.update_line(rail, cx)).children(self.status_line(cx)).child(ask).child(settings))
     }
@@ -102,11 +103,11 @@ impl Ugot {
         let scope = match line.map(|l| l.item) { None => Scope::All, Some(Item::Group(id)) => Scope::Group(id), Some(Item::Account(id)) => Scope::Account(id) };
         let account = if let Scope::Account(id) = scope { self.accounts.iter().find(|a| a.id == id) } else { None };
         let group = if let Scope::Group(id) = scope { self.group(id) } else { None };
-        let name: SharedString = line.map_or("All accounts".into(), |l| self.item_name(l.item).into());
+        let name: SharedString = line.map_or(t!("All accounts").into(), |l| self.item_name(l.item).into());
         let (n, on, key) = (self.unread_in(&scope, None), self.scope == scope, key_label(Cmd::Scope(i)));
         let bad = account.and_then(|a| Some((a.clone(), self.account_problem(a)?)));
         let tone = bad.as_ref().map_or(theme.danger, |b| Self::level_color(b.1.0, cx));
-        let hint = match account { Some(a) if !a.label.is_empty() && rail => format!("{name}  {}", a.email), Some(a) if !a.label.is_empty() => a.email.clone(), _ => name.to_string() };
+        let hint = match account { Some(a) if !a.label.is_empty() => format!("{name}  {}", a.email), _ => name.to_string() };
         let hint = if rail && n > 0 { format!("{hint}  {n}  {key}") } else { format!("{hint}  {key}") };
         let naming = self.side.naming.as_ref().filter(|x| line.is_some_and(|l| l.item == x.item)).map(|x| x.input.clone());
         let mark = self.drop_mark(cx).filter(|_| line.is_some());
@@ -115,7 +116,7 @@ impl Ugot {
         let depth = line.map_or(0, |l| l.depth);
 
         let row = h_flex().id(ElementId::Name(match &scope { Scope::All => "scope-all".into(), Scope::Group(id) => format!("scope-group-{id}").into(), Scope::Account(id) => format!("scope-account-{id}").into() }))
-            .role(Role::Button).aria_label(name.clone()).aria_selected(on).h(px(30.)).w_full().relative().gap_2().rounded_md().cursor_pointer()
+            .role(Role::Button).aria_label(name.clone()).aria_selected(on).test_support().h(px(30.)).w_full().relative().gap_2().rounded_md().cursor_pointer()
             .map(|d| if rail { d.justify_center() } else { d.pr_2().pl(px(if group.is_some() { 4. } else { 8. } + 14. * depth as f32)) })
             .when(on, |d| d.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM))
             .hover(|s| s.bg(theme.sidebar_accent))
@@ -126,17 +127,17 @@ impl Ugot {
                 (Some(a), _) => d.child(div().flex_none().size(px(8.)).rounded_full().bg(tint(a.id))),
                 (_, Some(g)) => {
                     let (id, shut) = (g.id, g.collapsed);
-                    let turn = div().id("turn").flex_none().role(Role::Button).aria_label(format!("{} {name}", if shut { "Expand" } else { "Collapse" })).flex().items_center().justify_center().h_full().w(px(16.)).text_color(theme.muted_foreground)
+                    let turn = div().id("turn").flex_none().role(Role::Button).aria_label(if shut { t!("Expand {name}") } else { t!("Collapse {name}") }).flex().items_center().justify_center().h_full().w(px(16.)).text_color(theme.muted_foreground)
                         .hover(|s| s.text_color(theme.sidebar_foreground)).child(Icon::new(if shut { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(12.)))
                         .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.collapse(id, !shut, cx) }));
-                    if rail { d.child(div().absolute().left(px(-9.)).h_full().child(turn)).child(Icon::new(IconName::Folder).small()) } else { d.gap_1().child(turn).child(Icon::new(IconName::Folder).small()) }
+                    if rail { d.child(div().absolute().left(px(-9.)).h_full().child(turn)).child(Icon::new(IconName::Folder).small()) } else { d.gap_1().child(turn).child(Icon::new(IconName::Folder).small().flex_none()) }
                 }
                 _ if rail => d.child(Icon::new(IconName::Mail).small()),
                 _ => d,
             });
         if let Some(input) = naming {
             return div().key_context("Naming").on_action(cx.listener(|this, _: &Cancel, window, cx| { this.finish_naming(false, cx); this.focus.focus(window, cx) }))
-                .child(row.child(Input::new(&input).xsmall().flex_1().aria_label("Name"))).into_any_element();
+                .child(row.child(Input::new(&input).xsmall().flex_1().aria_label(t!("Name")))).into_any_element();
         }
         let (go, item) = (scope.clone(), line.map(|l| l.item));
         let row = row.map(|d| if rail {
@@ -144,7 +145,7 @@ impl Ugot {
                     .when(bad.is_some(), |d| d.child(div().absolute().bottom(px(2.)).left_1_2().ml(px(6.)).child(Icon::new(IconName::CircleAlert).xsmall().text_color(tone))))
             } else {
                 d.child(div().flex_1().min_w_0().truncate().child(name.clone())).children(account.and_then(|a| self.folder_toggle(a.id, cx)))
-                    .map(|d| if bad.is_some() { d.child(Icon::new(IconName::CircleAlert).small().text_color(tone)) } else { d.child(div().flex_none().text_xs().text_color(theme.muted_foreground).when(n > 0, |d| d.child(n.to_string()))) })
+                    .map(|d| if bad.is_some() { d.child(Icon::new(IconName::CircleAlert).small().flex_none().text_color(tone)) } else { d.child(div().flex_none().text_xs().text_color(theme.muted_foreground).when(n > 0, |d| d.child(n.to_string()))) })
             })
             .tooltip(tip(hint))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match item {

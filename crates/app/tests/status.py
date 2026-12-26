@@ -1,5 +1,6 @@
 """Takes the mail server away and back while the window is open, and reads what the window says.
-Build first: ./check.sh build --features driver.   Usage: status.py [SCREENSHOT_DIR]"""
+Then asks for a check of six accounts, every one with a server of its own.
+Build first: ./check.sh build --features driver.   Usage: status.py [SCREENSHOT_DIR [LANGUAGE …]]"""
 import json, os, subprocess, sys, tempfile, time
 from email.utils import formatdate
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
@@ -8,19 +9,24 @@ raw = lambda id: f"From: Dan <dan@people.dev>\r\nTo: me@test.dev\r\nSubject: {id
 box = lambda use: {"special-use": use, "messages": []}
 storage = {"INBOX": {"messages": [{"raw": raw("first"), "internaldate": formatdate()}]}, "": {"separator": "/", "folders": {"Sent": box("\\Sent"), "Trash": box("\\Trash"), "Archive": box("\\Archive"), "Drafts": box("\\Drafts")}}}
 plugins = ["AUTH-PLAIN", "SASL-IR", "SPECIAL-USE", "MOVE", "UIDPLUS", "IDLE", "UNSELECT", "ID", "NAMESPACE", "LITERALPLUS"]
-srv = subprocess.Popen(["node", ROOT + "/crates/mail/tests/fixture/server.mjs", json.dumps({"plugins": plugins, "storage": storage, "smtp": ""})], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-ports = json.loads(srv.stdout.readline())
-def ask(op, **k):
-    srv.stdin.write(json.dumps({"op": op, **k}) + "\n"); srv.stdin.flush()
-    r = json.loads(srv.stdout.readline())
+def server(**more):
+    p = subprocess.Popen(["node", ROOT + "/crates/mail/tests/fixture/server.mjs", json.dumps({"plugins": plugins, "storage": storage, "smtp": "", **more})], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    return p, json.loads(p.stdout.readline())
+srv, ports = server()
+def ask(op, of=None, **k):
+    p = of or srv
+    p.stdin.write(json.dumps({"op": op, **k}) + "\n"); p.stdin.flush()
+    r = json.loads(p.stdout.readline())
     if "error" in r: raise SystemExit(r["error"])
     return r["ok"]
 gate = lambda what, mode: ask("gate", what=what, mode=mode)
 
 # This file stands for the Mac's network connection.
 net = os.path.join(tempfile.mkdtemp(), "network"); open(net, "w").close()
-app = subprocess.Popen([ROOT + "/target/app/debug/ugot", "--test-server", str(ports["imap"]), str(ports["smtp"])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL, text=True, env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": "1320x840", "UGOT_TEST_NETWORK": net})
+def start(ports, **env):
+    return subprocess.Popen([ROOT + "/target/app/debug/ugot", "--test-server", str(ports["imap"]), str(ports["smtp"])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": "1320x840", "UGOT_TEST_NETWORK": net, **env})
+app = start(ports)
 def do(line):
     app.stdin.write(line + "\n"); app.stdin.flush()
     while not (r := app.stdout.readline()).startswith('{"ok"'):
@@ -30,7 +36,7 @@ def labels():
     """Everything the window offers to a screen reader."""
     do("frame 2")
     # The error names only the first twenty things, the buttons come in full.
-    return do('click label:"no such thing"').get("error", "") + " " + ", ".join(e["label"] or "" for e in do("find role:button")["elements"] if e["visible"])
+    return do('click label:"no such thing"').get("error", "") + " " + ", ".join(e["label"] or "" for role in ("button", "label") for e in do(f"find role:{role}")["elements"] if e["visible"])
 def shot(name):
     if SHOTS: do("frame 3"); do(f"screenshot {SHOTS}/{name}.png")
 failed = 0
@@ -89,4 +95,90 @@ finally:
     try: do("quit"); app.wait(6)
     except (OSError, SystemExit, subprocess.TimeoutExpired): app.kill()
     srv.stdin.close(); srv.wait(5)
+
+def checks(lang, dark):
+    """Six accounts are checked: all well, some not, offline, and one alone."""
+    global app
+    said = {} if lang == "en" else json.load(open(f"{ROOT}/crates/core/lang/{lang}.json"))
+    # Without a country it is the Spanish of Spain.
+    if lang == "es": said |= json.load(open(f"{ROOT}/crates/core/lang/es-ES.json"))
+    def t(key, **k):
+        s = said.get(key, key)
+        s = s if isinstance(s, str) else s[1]
+        for a, b in k.items(): s = s.replace("{%s}" % a, str(b))
+        return s
+    part = lambda key, **k: t(key, **k).split("{")[0]
+    names = ["Studio", "Family", "Office", "Club", "Bridge"]
+    extra = {"Office": {"pop": [raw("one")]}, "Club": {"jmap": [raw("two")], "me": "club@test.dev"}}
+    # The server of Family tells nobody of new mail by itself.
+    all = {n: server(**extra.get(n, {}), **({"plugins": [p for p in plugins if p != "IDLE"]} if n == "Family" else {})) for n in names}
+    kind = {"Office": "pop", "Club": "jmap"}
+    more = [{"name": n, "smtp": all[n][1]["smtp"], kind.get(n, "imap"): all[n][1][kind.get(n, "imap")], "bridge": n == "Bridge"} for n in names]
+    first, ports = server()
+    app = start(ports, UGOT_TEST_MORE=json.dumps(more), UGOT_TEST_LANG=lang, UGOT_TEST_THEME="dark" if dark else "light")
+    of = lambda n: all[n][0]
+    gate = lambda n, mode: ask("gate", of(n), what=kind.get(n, "imap"), mode=mode)
+    look = "dark" if dark else "light"
+    snap = lambda name: shot(f"check-{name}-{lang}-{look}")
+    def palette(words): do("key cmd-k"); do("type " + words); do("frame 3"); do("key enter"); do("frame 3")
+    says = lambda *words: lambda: (lambda l: [w for w in words if w not in l] == [])(labels())
+    try:
+        palette(t("Sync status"))
+        check(f"{lang} {look}: six accounts", says(t("Check all"), t("Check {} now").replace("{}", "Studio")), 20)
+        fine = part("All {n} accounts are up to date, checked at {time}", n=6)
+        for n in names: gate(n, "slow")
+        click(t("Check all"))
+        check("the press shows at once", says(t("Checking {n} accounts for new mail and changes", n=6), t("Checking…")), 0)
+        check("and cannot be repeated", lambda: t("Check all") not in labels(), 0)
+        read = set()
+        def watch():
+            l = labels()
+            read.update(w for w in ["Inbox", "Sent", "Archive"] if t("Checking {folder}…", folder=t(w)) in l)
+            return read and part("Checking {n} accounts for new mail and changes, {done} done", n=6) in l
+        check("it tells the folder and how many are done", watch)
+        snap("running")
+        ask("append", of("Family"), path="INBOX", raw=raw(f"news-{lang}"))
+        check("in the end all are up to date", says(fine), 30)
+        check("nothing is left turning", lambda: t("Checking…") not in labels(), 0)
+        for n in names: gate(n, "ok")
+        do("wait 1500")
+        check("the summary stays", says(fine), 0)
+        gate("Family", "slow"); click(t("Check all")); ask("append", of("Family"), path="INBOX", raw=raw(f"more-{lang}"))
+        check("new mail is counted", says(t("Up to date, {n} new messages", n=1) if isinstance(said.get("Up to date, {n} new messages"), str) else (said.get("Up to date, {n} new messages") or ["Up to date, 1 new message"])[0].replace("{n}", "1"), fine), 30)
+        snap("fine"); gate("Family", "ok")
+
+        gate("Family", "hang"); ask("refuse", of("Studio"), command="AUTHENTICATE", answer="NO [AUTHENTICATIONFAILED] Invalid credentials")
+        gate("Studio", "down"); gate("Studio", "ok"); gate("Bridge", "down"); ask("gate", of("Bridge"), what="smtp", mode="down")
+        do("wait 1000"); began = time.time(); click(t("Check all")); seen = labels(); took = time.time() - began
+        # The app gives up on a silent server after 1.5 s here, so a slow computer may look too late.
+        if took < 1.4: check("one that hangs is still being checked", lambda: t("Checking…") in seen, 0)
+        check("what failed is named", says(part("{fine} of {n} accounts are up to date, checked at {time}", fine=3, n=6), t("{name} could not be checked. Sign in again to get its mail.", name="Studio"),
+              t("{name} could not be checked, because its server does not answer. Ugot keeps trying.", name="Family"), t("Proton Mail Bridge is not running. Start it on this computer, then check again."), t("Sign in to {}").replace("{}", "Studio")), 40)
+        snap("trouble")
+        if lang == "en" and not dark:
+            click("Close"); do("wait 9000"); palette("Sync now")
+            check("without the page a notice tells what came of it", says("3 of 6 accounts are up to date", "Details"), 40)
+            shot("check-notice-en-light")
+            click("Details")
+            check("and leads to the page", says("Copy report"))
+        ask("refuse", of("Studio")); gate("Family", "ok"); gate("Bridge", "ok"); ask("gate", of("Bridge"), what="smtp", mode="ok")
+        click(t("Check {} now").replace("{}", "Studio"))
+        check("one account alone", says(part("{name} is up to date, checked at {time}", name="Studio")), 20)
+        snap("one")
+        os.remove(net)
+        for n in names: gate(n, "down")
+        ask("gate", first, what="", mode="down")
+        do("wait 1500"); click(t("Check all"))
+        check("offline is said once", says(t("You are offline. Ugot checks again as soon as you are back."), part("None of the {n} accounts is up to date, checked at {time}", n=6)), 40)
+        snap("offline")
+        open(net, "w").close(); ask("gate", first, what="", mode="ok")
+        for n in names: gate(n, "ok")
+        check("and it is made good when all are back", says(fine), 40)
+    finally:
+        open(net, "w").close()
+        try: do("quit"); app.wait(6)
+        except (OSError, SystemExit, subprocess.TimeoutExpired): app.kill()
+        for p in [first] + [p for p, _ in all.values()]: p.stdin.close(); p.wait(5)
+for lang in sys.argv[2:] or ["en"]:
+    for dark in [False, True] if SHOTS else [False]: checks(lang, dark)
 sys.exit(1 if failed else 0)

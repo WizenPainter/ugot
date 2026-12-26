@@ -1,4 +1,5 @@
 // Real IMAP, SMTP and token servers for one Rust test, driven by JSON lines on stdin.
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import http from 'node:http'
 import fs from 'node:fs'
@@ -14,18 +15,23 @@ const hoodiecrow = createRequire(import.meta.url)('hoodiecrow-imap')
 const opt = JSON.parse(process.argv[2].startsWith('@') ? fs.readFileSync(process.argv[2].slice(1), 'utf8') : process.argv[2], (k, v) => (k === 'internaldate' ? new Date(v) : v))
 const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)))
 
-// In front of every server, so that it can break the way real ones do: gone, silent with the line still open, or busy.
+// In front of every server, so that it can break the way real ones do: gone, silent with the line still open, busy, or slow.
 const gates = {}
 const gate = async (name, port, busy) => {
   const g = (gates[name] = { mode: 'ok', lines: new Set(), tries: 0 })
   g.server = net.createServer((c) => {
     g.tries++
     c.on('error', () => {})
-    if (g.mode === 'busy') { c.resume(); return c.end(busy, () => setTimeout(() => c.destroy(), 100)) }
+    if (g.mode === 'busy') {
+      const no = () => c.end(busy, () => setTimeout(() => c.destroy(), 100))
+      // Over HTTP nobody listens before the question is asked.
+      if (busy.startsWith('HTTP')) c.once('data', no); else no()
+      return c.resume()
+    }
     const s = net.connect(port, '127.0.0.1'), line = { c, s }
     g.lines.add(line)
     for (const [a, b] of [[c, s], [s, c]]) {
-      a.on('data', (d) => { if (g.mode !== 'hang') b.write(d) })
+      a.on('data', (d) => { if (g.mode === 'slow') setTimeout(() => { if (!b.destroyed) b.write(d) }, 150); else if (g.mode !== 'hang') b.write(d) })
       a.on('end', () => { if (g.mode !== 'hang') b.end() })
       a.on('error', () => {})
       a.on('close', () => { b.destroy(); g.lines.delete(line) })
@@ -60,22 +66,59 @@ const imap = hoodiecrow({
   storage: opt.storage,
   users: Object.fromEntries(['testuser', 'me@test.dev'].map((u) => [u, { password: 'testpass', xoauth2: { accessToken: 'testtoken', sessionTimeout: 3600_000 } }])),
 })
-const realPort = await new Promise((r) => imap.listen(0, () => r((imap.server ?? imap).address().port)))
+// With the address, or another test's server can get the same port there.
+const realPort = await new Promise((r) => imap.listen(0, '127.0.0.1', () => r((imap.server ?? imap).address().port)))
+
+// Where Proton Mail Bridge (gluon) answers unlike others: it looks for no numbers in an empty folder, `n:*` never means an
+// older message, new folders go into "Folders" or "Labels", and one that exists is refused without a code.
+const asBridge = (line, open) => {
+  const [, tag, from] = line.match(/^(\S+) UID SEARCH UID (\d+):\*$/) ?? []
+  if (tag) {
+    const all = imap.getMailbox(open)?.messages ?? []
+    if (!all.length) return `${tag} NO no such message\r\n`
+    if (all.every((m) => m.uid < from)) return `* SEARCH\r\n${tag} OK SEARCH\r\n`
+  }
+  const [, read, low] = line.match(/^(\S+) UID FETCH (\d+):\* /) ?? []
+  if (read && (imap.getMailbox(open)?.messages ?? []).every((m) => m.uid < low)) return `${read} OK FETCH\r\n`
+  // What is erased in Trash is gone, unless it has a star or a label. From anywhere else it only leaves that folder.
+  const [, , set] = line.match(/^(\S+) UID EXPUNGE (\S+)$/) ?? []
+  if (set && open === 'Trash') {
+    const chosen = (u) => set.split(',').some((r) => { const [a, b = a] = r.split(':').map(Number); return u >= a && u <= b })
+    const id = (m) => m.raw.toString().match(/^Message-ID: (.*?)\r?$/im)?.[1]
+    const labelled = new Set(Object.values(imap.folderCache ?? {}).filter((f) => f.path.startsWith('Labels/')).flatMap((f) => f.messages.map(id)))
+    const gone = new Set(imap.getMailbox(open).messages.filter((m) => chosen(m.uid) && m.flags.includes('\\Deleted') && !m.flags.includes('\\Flagged')).map(id).filter((i) => !labelled.has(i)))
+    const all = imap.getMailbox('All Mail')
+    all.messages = all.messages.filter((m) => !gone.has(id(m)))
+  }
+  const [, made, path] = line.match(/^(\S+) CREATE "(.*)"$/) ?? []
+  if (made && !/^(Folders|Labels)\/./.test(path)) return `${made} NO invalid mailbox name: operation not allowed\r\n`
+  if (made && imap.getMailbox(path)) return `${made} NO a mailbox with that name already exists\r\n`
+}
 
 // Sits in front of the server to record what the client says and to cut its line.
 let log = []
-let refuse = null // [command, answer]
+let refuse = null // [command, answer, only in this folder]
 const sockets = new Set()
 const front = net.createServer((c) => {
   const s = net.connect(realPort, '127.0.0.1')
   sockets.add(c)
   log.push('CONNECT')
-  let rest = ''
+  let rest = '', open = ''
   c.on('data', (d) => { const lines = (rest + d.toString('latin1')).split('\r\n'); rest = lines.pop(); log.push(...lines)
-    const no = refuse && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
+    for (const l of lines) open = l.match(/^\S+ (?:SELECT|EXAMINE) "(.*)"$/)?.[1] ?? open
+    const own = opt.bridge && lines.map((l) => asBridge(l, open)).find(Boolean)
+    if (own) return c.write(own)
+    const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
+    // The line drops when this is asked, before or after the server does it. With CUT DOWN there is no other line until the gate opens.
+    if (no && refuse[1].startsWith('CUT')) { const after = refuse[1] === 'CUT AFTER'; if (refuse[1] === 'CUT DOWN') setGate({ what: 'imap', mode: 'down' }); refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(() => c.destroy(), 100) } return c.destroy() }
+    // An answer of its own.
+    if (no && refuse[1].startsWith('* ')) return c.write(`${refuse[1]}\r\n${no.split(' ')[0]} OK FETCH\r\n`)
     no ? c.write(`${no.split(' ')[0]} ${refuse[1]}\r\n`) : s.write(d)
   })
-  c.on('end', () => s.end()); s.pipe(c)
+  c.on('end', () => s.end())
+  // Bridge says what it is before anything else.
+  if (opt.bridge) s.once('data', (d) => { c.write(d.toString('latin1').replace('Hoodiecrow ready for rumble', 'Proton Mail Bridge 03.23.01 - gluon session ID 1'), 'latin1'); s.pipe(c) })
+  else s.pipe(c)
   for (const [a, b] of [[c, s], [s, c]]) { a.on('error', () => b.destroy()); a.on('close', () => { b.destroy(); sockets.delete(c) }) }
 })
 const imapPort = await gate('imap', await listen(front), '* BYE Too many connections, try again later\r\n')
@@ -130,7 +173,7 @@ const servePop = (c, secure = false) => {
   c.on('close', () => { if (pop.busy === c) pop.busy = false })
 }
 
-const jmap = makeJmap(opt.jmap ?? [])
+const jmap = makeJmap(opt.jmap ?? [], opt.me)
 await jmap.ready
 const jmapPort = await gate('jmap', await listen(jmap.server), 'HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')
 
@@ -155,8 +198,29 @@ const smtp = new SMTPServer({
 smtp.on('error', () => {}) // clients that reject our certificate
 const smtpPort = await gate('smtp', await listen(smtp.server), '421 4.7.0 Try again later\r\n')
 
-const tokens = { requests: [], mode: 'ok', graph: 202, access: 'testtoken', scope: 'openid https://mail.google.com/' }
+const asked = [], challenges = {}
+const tokens = { requests: [], mode: 'ok', auth: 'ok', graph: 202, access: 'testtoken', scope: 'openid https://mail.google.com/' }
 const web = http.createServer((req, res) => {
+  // What a server that runs Bridge says about itself. It goes out without the address of whoever asks.
+  if (req.url === '/.well-known/ugot-server.json') {
+    cards.push(`${req.method} ${JSON.stringify(req.headers)}`)
+    return res.end(JSON.stringify({ ugot_server: 1, imap: { host: '127.0.0.1', port: ports.imaps }, smtp: { host: '127.0.0.1', port: ports.smtps }, setup: 'https://127.0.0.1/setup' }))
+  }
+  // Google's page, where the user has already said yes. Whatever Google keeps on its own page never sends the browser back.
+  const at = new URL(req.url, 'http://127.0.0.1')
+  if (at.pathname === '/auth') {
+    const q = Object.fromEntries(at.searchParams)
+    asked.push(q)
+    const wrong = q.response_type !== 'code' || q.code_challenge_method !== 'S256' || !q.code_challenge || !/^http:\/\/127\.0\.0\.1:\d+$/.test(q.redirect_uri) || !q.scope?.split(' ').includes('https://mail.google.com/')
+    if (wrong || tokens.auth === 'page') { res.statusCode = wrong ? 400 : 403; return res.end('Access blocked') }
+    const back = new URL(q.redirect_uri)
+    back.searchParams.set('state', q.state)
+    if (tokens.auth !== 'ok') back.searchParams.set('error', tokens.auth)
+    else { const code = `4/${asked.length}`; challenges[code] = q; back.searchParams.set('code', code); back.searchParams.set('scope', tokens.scope) }
+    res.statusCode = 302
+    res.setHeader('location', back.href)
+    return res.end()
+  }
   let body = ''
   req.on('data', (c) => (body += c))
   req.on('end', () => {
@@ -171,6 +235,9 @@ const web = http.createServer((req, res) => {
     tokens.requests.push(q)
     res.setHeader('content-type', 'application/json')
     if (tokens.mode === 'revoked') { res.statusCode = 400; return res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been revoked.' })) }
+    if (tokens.mode !== 'ok') { res.statusCode = 400; return res.end(JSON.stringify({ error: tokens.mode, error_description: 'No.' })) }
+    const given = challenges[q.code]
+    if (given && (given.client_id !== q.client_id || given.redirect_uri !== q.redirect_uri || given.code_challenge !== createHash('sha256').update(q.code_verifier ?? '').digest('base64url'))) { res.statusCode = 400; return res.end(JSON.stringify({ error: 'invalid_grant' })) }
     const claims = { aud: q.client_id, email: 'Me@Test.dev', name: 'Jay', ...tokens.claims }
     res.end(JSON.stringify({
       access_token: tokens.access, expires_in: 3600, scope: tokens.scope, refresh_token: q.grant_type === 'authorization_code' ? 'refresh-1' : 'refresh-2',
@@ -178,6 +245,7 @@ const web = http.createServer((req, res) => {
     }))
   })
 })
+const cards = [], ports = {}
 const webPort = await listen(web)
 
 /** What a different mail app would do. */
@@ -186,6 +254,7 @@ const other = async (path, f) => {
   await c.connect()
   try { if (path) await c.mailboxOpen(path); return await f(c) } finally { await c.logout() }
 }
+const emptied = {}
 const byId = (id) => ({ header: { 'message-id': id } })
 const ops = {
   append: ({ path, raw }) => other(null, async (c) => { await c.append(path, Buffer.from(raw, 'latin1')) }),
@@ -212,10 +281,41 @@ const ops = {
     box.uidnext = 101 + box.messages.length
     for (const s of sockets) s.destroy()
   },
+  // The same, with numbers from 1, so that an old number now means another message.
+  shuffle: ({ path }) => {
+    const box = imap.getMailbox(path)
+    box.uidvalidity += 1
+    box.messages.reverse()
+    box.messages.forEach((m, i) => { m.uid = 1 + i })
+    box.uidnext = 1 + box.messages.length
+    for (const s of sockets) s.destroy()
+  },
+  // An empty server again, for the next round of a test.
+  clear: () => {
+    refuse = null; log = []
+    for (const box of Object.values(imap.folderCache)) if (box.messages) { box.messages = []; box.uidvalidity += 1; box.uidnext = 1 }
+    for (const s of sockets) s.destroy()
+    jmap.ops.jmapClear()
+  },
+  // Every message in every folder.
+  everything: () => Object.values(imap.folderCache).flatMap((f) => (f.messages ?? []).map((m) => [[f.path], m.raw.toString()])),
+  // What another app does to one message, known by what is in it. Tells whether it was there.
+  shift: ({ path, has, to }) => other(path, async (c) => {
+    const uid = imap.getMailbox(path).messages.find((m) => m.raw.toString().includes(has))?.uid
+    return uid ? !!(await c.messageMove(`${uid}`, to, { uid: true })) && imap.getMailbox(to).messages.some((m) => m.raw.toString().includes(has)) : false
+  }),
+  raws: ({ path }) => imap.getMailbox(path)?.messages.map((m) => m.raw.toString()) ?? null,
+  // Everything is numbered anew, and comes back bit by bit: `n` more messages, the latest first. As Bridge does after it lost its cache.
+  rebuild: ({ path }) => { const box = imap.getMailbox(path); emptied[path] = box.messages; box.messages = []; box.uidvalidity += 1; box.uidnext = 1; for (const s of sockets) s.destroy() },
+  refill: ({ path, n }) => {
+    const box = imap.getMailbox(path)
+    emptied[path].sort((a, b) => new Date(a.internaldate) - new Date(b.internaldate))
+    for (const m of emptied[path].splice(-n).reverse()) { m.uid = box.uidnext++; box.messages.push(m) }
+  },
   drop: () => { for (const s of sockets) s.destroy() },
   gate: setGate,
   tries: ({ what }) => gates[what].tries,
-  refuse: ({ command, answer }) => { refuse = command ? [command, answer] : null },
+  refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
   cert: ({ name }) => { for (const t of encrypted) t.setSecureContext(cert(name)); smtp.updateSecureContext(cert(name)) },
   ...jmap.ops,
   popAdd: ({ id, raw }) => { pop.box.push({ id, raw }) },
@@ -223,11 +323,14 @@ const ops = {
   popRename: () => { pop.box = pop.box.map((m) => ({ ...m, id: 'new-' + m.id })) },
   popLog: () => { const l = pop.log; pop.log = []; return { log: l, refused: pop.refused, left: pop.box.map((m) => m.id) } },
   log: () => { const l = log; log = []; return l },
+  cards: () => cards,
+  asked: () => asked,
   received: () => Promise.all(received.map(async (r) => { const p = await simpleParser(Buffer.from(r.raw, 'latin1')); return { ...r, subject: p.subject, text: p.text, html: p.html, inReplyTo: p.inReplyTo, references: [p.references ?? []].flat(), files: p.attachments.map((a) => ({ name: a.filename, type: a.contentType, data: a.content.toString('latin1') })) } })),
   smtp: ({ mode }) => { smtpMode = mode },
   tokens: (o) => { Object.assign(tokens, o.set ?? {}); return tokens },
 }
-process.stdout.write(JSON.stringify({ imap: imapPort, smtp: smtpPort, web: webPort, imaps: await encrypt(imapPort), smtps: await encrypt(smtpPort), pop: popPort, pops: await encrypt(popPort), jmap: jmapPort, jmaps: await encrypt(jmapPort) }) + '\n')
+Object.assign(ports, { imap: imapPort, smtp: smtpPort, web: webPort, imaps: await encrypt(imapPort), smtps: await encrypt(smtpPort), pop: popPort, pops: await encrypt(popPort), jmap: jmapPort, jmaps: await encrypt(jmapPort) })
+process.stdout.write(JSON.stringify(ports) + '\n')
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const cmd = JSON.parse(line)
   let out

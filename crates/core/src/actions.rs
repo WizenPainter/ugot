@@ -16,11 +16,17 @@ pub enum Action { Archive, MoveToInbox, Trash, MarkRead, MarkUnread, Star, Unsta
     Restore,
     /// New replies skip the inbox.
     Mute, Unmute,
-    /// Into this folder. With labels: give it the label and archive it.
+    /// Into this folder. A label: give it the label and archive it.
     Move(i64), Label(i64), Unlabel(i64) }
 
 /// Counts a change the server has to hear about. With POP there is nobody to tell.
 pub(crate) const DIRTY: &str = "dirty = dirty + (SELECT json_extract(settings, '$.protocol') IS NOT 'pop' FROM accounts a WHERE a.id = account_id)";
+
+/// Of a message that got its place by its id alone.
+pub(crate) const FOUND: &str = "traced = CASE WHEN erasing THEN 2 ELSE 1 END";
+
+/// Of a message that somebody decides about anew. What came of an earlier erasure no longer matters.
+pub(crate) const ANEW: &str = "erasing = 0, traced = MIN(traced, 1)";
 
 /// Exactly how things were before, so undo restores that and nothing else.
 #[derive(Debug, Clone, Default)]
@@ -30,7 +36,11 @@ pub(crate) type Before = (i64, Role, bool, bool, BTreeSet<i64>);
 /// A message whose local state the server does not have yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirtyMessage { /// The user's folders it is in, and with labels: 1 for one added here, -1 for one taken away.
-    pub filed: Vec<(i64, i64)>, pub id: i64, pub folder_id: Option<i64>, pub uid: Option<u32>, pub message_id: String, pub role: Role, pub seen: bool, pub flagged: bool, pub version: i64 }
+    pub filed: Vec<(i64, i64)>, pub id: i64, pub folder_id: Option<i64>, pub uid: Option<u32>, /// The UIDVALIDITY that `uid` belongs to. Without it a number proves nothing.
+    pub validity: Option<u32>, /// The message at `uid` was only found by its id, so it may be another with the same.
+    pub traced: bool, /// Found that way after an erasure was sent, so it may well be the other one.
+    pub doubtful: bool, /// The server was asked to erase it, and the answer never came.
+    pub erasing: bool, pub message_id: String, pub role: Role, pub seen: bool, pub flagged: bool, pub version: i64 }
 
 /// A stored message at a known place on the server, for comparing flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,8 +155,8 @@ impl Store {
 
     pub fn dirty(&self, account_id: i64) -> Result<Vec<DirtyMessage>> {
         let c = self.write();
-        let mut s = c.prepare_cached("SELECT id, folder_id, uid, message_id, role, seen, flagged, dirty FROM messages WHERE account_id = ? AND dirty != 0")?;
-        let mut v: Vec<DirtyMessage> = s.query_map([account_id], |r| Ok(DirtyMessage { filed: vec![], id: r.get(0)?, folder_id: r.get(1)?, uid: r.get(2)?, message_id: r.get(3)?, role: r.get(4)?, seen: r.get(5)?, flagged: r.get(6)?, version: r.get(7)? }))?.collect::<rusqlite::Result<_>>()?;
+        let mut s = c.prepare_cached("SELECT id, folder_id, uid, message_id, role, seen, flagged, dirty, COALESCE((SELECT uid_validity FROM folders f WHERE f.id = folder_id), validity), traced, erasing FROM messages WHERE account_id = ? AND dirty != 0")?;
+        let mut v: Vec<DirtyMessage> = s.query_map([account_id], |r| Ok(DirtyMessage { filed: vec![], id: r.get(0)?, folder_id: r.get(1)?, uid: r.get(2)?, message_id: r.get(3)?, role: r.get(4)?, seen: r.get(5)?, flagged: r.get(6)?, version: r.get(7)?, validity: r.get(8)?, traced: r.get::<_, i64>(9)? > 0, doubtful: r.get::<_, i64>(9)? > 1, erasing: r.get(10)? }))?.collect::<rusqlite::Result<_>>()?;
         let mut s = c.prepare_cached("SELECT folder_id, change FROM filed WHERE message_id = ? ORDER BY 1")?;
         for m in &mut v { m.filed = s.query_map([m.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; }
         Ok(v)
@@ -162,7 +172,34 @@ impl Store {
     }
     /// Record where a message is after moving it. `uid` is `None` while the new number is unknown.
     pub fn set_position(&self, id: i64, folder_id: i64, uid: Option<u32>) -> Result<()> {
-        self.write().execute("UPDATE messages SET folder_id = ?, uid = ? WHERE id = ?", params![folder_id, uid, id])?;
+        self.set_place(id, folder_id, uid, None)
+    }
+    /// The same with the UIDVALIDITY of the folder, which is the only record of it for one that is never read, like the bin.
+    pub fn set_place(&self, id: i64, folder_id: i64, uid: Option<u32>, validity: Option<u32>) -> Result<()> {
+        self.write().execute("UPDATE messages SET folder_id = ?, uid = ?, validity = ? WHERE id = ?", params![folder_id, uid, validity, id])?;
+        Ok(())
+    }
+    /// The same for one that was found by its id, and only that.
+    pub fn set_found(&self, id: i64, folder_id: i64, uid: u32, validity: Option<u32>) -> Result<()> {
+        self.write().execute(&format!("UPDATE messages SET folder_id = ?, uid = ?, validity = ?, {FOUND} WHERE id = ?"), params![folder_id, uid, validity, id])?;
+        Ok(())
+    }
+    /// Before the server is asked to erase these for good, so that this is known even if the answer never comes.
+    pub fn erasing(&self, ids: &[i64], on: bool) -> Result<()> {
+        self.transact(|c| { for id in ids { c.prepare_cached("UPDATE messages SET erasing = ? WHERE id = ?")?.execute(params![on, id])?; } Ok(()) })
+    }
+    /// About to be deleted for good, but found where nobody deletes it. So it stays, is shown there, and the person is told.
+    pub fn rescued(&self, id: i64, folder: &Folder, uid: u32) -> Result<()> {
+        self.transact(|c| { let flags = c.query_row("SELECT seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?; crate::folders::rescue(c, id, (folder.id, folder.role), uid, flags) })?;
+        self.told_rescued(folder.account_id, folder.id)
+    }
+    /// Mail of a folder that is in none, but may have labels. False if the user changed it again since.
+    pub fn into_archive(&self, id: i64, version: i64) -> Result<bool> { Ok(self.write().execute("UPDATE messages SET role = 'archive' WHERE id = ? AND dirty = ? AND role = 'folder'", [id, version])? > 0) }
+    pub(crate) fn told_rescued(&self, account_id: i64, folder: i64) -> Result<()> {
+        let (role, name): (Role, String) = self.write().query_row("SELECT role, name FROM folders WHERE id = ?", [folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let name = role.name().map_or(name, String::from);
+        let why = t!("it is in “{name}” and stays there");
+        self.emit(Event::Refused { account_id, text: n!(1usize, "The mail server did not accept a change to {n} message: {why}", "The mail server did not accept a change to {n} messages: {why}") });
         Ok(())
     }
     /// Clean messages of this folder with a known UID. Dirty ones are left out so the server cannot overwrite a pending change.
@@ -179,19 +216,19 @@ impl Store {
         let v = s.query_map([folder_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
-    /// Already stored at a known place in any folder of the account?
+    /// Already stored at a known place in any folder of the account? A label is not a place.
     pub fn has_message(&self, account_id: i64, message_id: &str) -> Result<bool> {
-        Ok(self.write().query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND message_id = ? AND uid IS NOT NULL)", params![account_id, message_id], |r| r.get(0))?)
+        Ok(self.write().query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND message_id = ? AND uid IS NOT NULL AND folder_id NOT IN (SELECT id FROM folders WHERE kind = 'label'))", params![account_id, message_id], |r| r.get(0))?)
     }
     /// Flags changed in another mail app.
     pub fn set_server_flags(&self, id: i64, seen: bool, flagged: bool) -> Result<()> {
         self.write().execute("UPDATE messages SET seen = ?, flagged = ? WHERE id = ? AND dirty = 0", params![seen, flagged, id])?;
         Ok(())
     }
-    /// Another mail app moved it.
+    /// Another mail app moved it. `folder` with the UIDVALIDITY that `uid` was found under.
     pub fn moved_elsewhere(&self, id: i64, folder: &Folder, uid: u32) -> Result<()> {
         self.transact(|c| {
-            if c.execute("UPDATE messages SET folder_id = ?, uid = ?, role = ? WHERE id = ? AND dirty = 0", params![folder.id, uid, folder.role, id])? > 0 { crate::folders::refile(c, id, folder.role, Some(folder.id))?; }
+            if c.execute(&format!("UPDATE messages SET folder_id = ?, uid = ?, validity = ?, {FOUND}, role = ? WHERE id = ? AND dirty = 0"), params![folder.id, uid, folder.uid_validity, folder.role, id])? > 0 { crate::folders::refile(c, id, folder.role, Some(folder.id))?; }
             Ok(())
         })
     }
@@ -240,9 +277,9 @@ impl Store {
     pub fn enqueue(&self, d: &Draft, send_at: i64) -> Result<i64> { self.queue(d, send_at, None) }
     pub(crate) fn queue(&self, d: &Draft, send_at: i64, planned: Option<i64>) -> Result<i64> {
         let all: Vec<&String> = d.to.iter().chain(&d.cc).chain(&d.bcc).collect();
-        if all.is_empty() { return Err(Error::Invalid("Add at least one recipient".into())); }
-        if let Some(bad) = all.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(format!("\"{bad}\" is not an email address"))); }
-        let email = self.account(d.account_id)?.ok_or_else(|| Error::Invalid("Choose an account to send from".into()))?.email;
+        if all.is_empty() { return Err(Error::Invalid(t!("Add at least one recipient").into())); }
+        if let Some(bad) = all.iter().find(|a| !valid_email(a)) { return Err(Error::Invalid(t!("\"{bad}\" is not an email address"))); }
+        let email = self.account(d.account_id)?.ok_or_else(|| Error::Invalid(t!("Choose an account to send from").into()))?.email;
         let mut rnd = [0u8; 16];
         getrandom::fill(&mut rnd).map_err(|e| Error::Invalid(e.to_string()))?;
         let message_id = format!("<{}@{}>", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>(), email.rsplit('@').next().unwrap_or("ugot"));
@@ -285,7 +322,7 @@ impl Store {
     }
     /// At startup: a send cut off by a crash may have gone out, so say so rather than risk sending twice.
     pub fn recover_outbox(&self) -> Result<()> {
-        self.write().execute("UPDATE outbox SET status = 'failed', error = 'Interrupted while sending. It may have been sent, so check Sent before trying again.' WHERE status = 'sending'", [])?;
+        self.write().execute("UPDATE outbox SET status = 'failed', error = ?1 WHERE status = 'sending'", [crate::lang::mark("Interrupted while sending. It may have been sent, so check Sent before trying again.")])?;
         Ok(())
     }
 }
@@ -298,11 +335,14 @@ fn outbox_rows(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Ve
 
 /// The folder to file into, and whether it is a label. All conversations have to be of its account.
 fn target(c: &Connection, folder: i64, threads: &[i64]) -> Result<(i64, bool)> {
-    let (account, name, labels): (i64, String, bool) = c.query_row("SELECT f.account_id, f.name, a.labels FROM folders f JOIN accounts a ON a.id = f.account_id WHERE f.id = ? AND f.role = 'folder' AND f.change != 'delete'", [folder], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?.ok_or_else(|| Error::Invalid("That folder is gone".into()))?;
+    let (account, name, labels, closed): (i64, String, bool, bool) = c.query_row("SELECT f.account_id, f.name, a.labels OR f.kind = 'label', f.kind = 'closed' FROM folders f JOIN accounts a ON a.id = f.account_id WHERE f.id = ? AND f.role = 'folder' AND f.change != 'delete'", [folder], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?.ok_or_else(|| Error::Invalid(t!("That folder is gone").into()))?;
+    if closed { return Err(Error::Invalid(t!("Nothing can be moved into {name}"))); }
     for t in threads {
-        if c.query_row("SELECT account_id FROM threads WHERE id = ?", [t], |r| r.get::<_, i64>(0)).optional()?.is_some_and(|a| a != account) { return Err(Error::Invalid(format!("{name} is in another account. Mail can only move within its own account"))); }
+        if c.query_row("SELECT account_id FROM threads WHERE id = ?", [t], |r| r.get::<_, i64>(0)).optional()?.is_some_and(|a| a != account) { return Err(Error::Invalid(t!("{name} is in another account. Mail can only move within its own account"))); }
     }
+    // Proton does not have such mail yet, only its Bridge, so there is nothing to put a label on.
+    if labels { for t in threads { if c.query_row("SELECT EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.thread_id = ? AND m.role = 'folder' AND f.kind = 'closed')", [t], |r| r.get(0))? { return Err(Error::Invalid(t!("Move it into a folder first").into())); } } }
     Ok((folder, labels))
 }
 fn filed(c: &Connection, message: i64) -> Result<BTreeSet<i64>> {
@@ -315,18 +355,18 @@ pub(crate) fn state_of(c: &Connection, id: i64) -> Result<Option<Before>> {
     let r = c.query_row("SELECT role, seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     Ok(match r { Some((role, seen, flagged)) => Some((id, role, seen, flagged, filed(c, id)?)), None => None })
 }
-/// Makes these the folders of a message. With labels the differences are kept for the server; it does no harm to tell it twice.
+/// Makes these the folders of a message. Of labels the differences are kept for the server; it does no harm to tell it twice.
 fn set_filed(c: &Connection, message: i64, want: &BTreeSet<i64>) -> Result<Option<i64>> {
     let have = filed(c, message)?;
     if have == *want { return Ok(None); }
     let account = c.prepare_cached(&format!("UPDATE messages SET {DIRTY} WHERE id = ? RETURNING account_id"))?.query_row([message], |r| r.get(0)).optional()?;
     let Some(account) = account else { return Ok(None) };
-    let labels: bool = c.query_row("SELECT labels FROM accounts WHERE id = ?", [account], |r| r.get(0))?;
+    let label = |f: i64| -> Result<bool> { Ok(c.prepare_cached("SELECT a.labels OR f.kind = 'label' FROM folders f JOIN accounts a ON a.id = f.account_id WHERE f.id = ?")?.query_row([f], |r| r.get(0)).optional()?.unwrap_or(false)) };
     for f in have.difference(want) {
-        if labels { c.execute("UPDATE filed SET change = -1 WHERE message_id = ? AND folder_id = ?", [message, *f])?; } else { c.execute("DELETE FROM filed WHERE message_id = ? AND folder_id = ?", [message, *f])?; }
+        if label(*f)? { c.execute("UPDATE filed SET change = -1 WHERE message_id = ? AND folder_id = ?", [message, *f])?; } else { c.execute("DELETE FROM filed WHERE message_id = ? AND folder_id = ?", [message, *f])?; }
     }
     // The folder may be gone by now.
-    for f in want.difference(&have) { c.execute("INSERT INTO filed (folder_id, message_id, change) SELECT id, ?1, ?2 FROM folders WHERE id = ?3 ON CONFLICT DO UPDATE SET change = excluded.change", params![message, i64::from(labels), f])?; }
+    for f in want.difference(&have) { c.execute("INSERT INTO filed (folder_id, message_id, change) SELECT id, ?1, ?2 FROM folders WHERE id = ?3 ON CONFLICT DO UPDATE SET change = excluded.change", params![message, i64::from(label(*f)?), f])?; }
     Ok(Some(account))
 }
 /// Files one conversation. Your own answers stay in Sent, and what is in the trash stays there, unless there is nothing else.
@@ -334,16 +374,19 @@ fn file(c: &Connection, thread: i64, action: Action, folder: i64, labels: bool) 
     let all: Vec<(i64, Role)> = { let mut s = c.prepare_cached("SELECT id, role FROM messages WHERE thread_id = ?")?; let v = s.query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; v };
     let has = |f: &dyn Fn(Role) -> bool| all.iter().any(|m| f(m.1));
     let chosen: Vec<(i64, Role)> = all.iter().copied().filter(|(_, r)| if labels { *r != Role::Trash || !has(&|r| r != Role::Trash) } else if has(&|r| !matches!(r, Role::Sent | Role::Trash)) { !matches!(r, Role::Sent | Role::Trash) } else if has(&|r| r == Role::Trash) { *r == Role::Trash } else { true }).collect();
+    // Labels beside folders stay on a message that moves.
+    let tags: BTreeSet<i64> = { let mut s = c.prepare_cached("SELECT f.id FROM folders f JOIN threads t ON t.account_id = f.account_id WHERE t.id = ? AND f.kind = 'label'")?; let v = s.query_map([thread], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?; v };
     let mut touched = vec![];
     for (id, role) in chosen {
         let mut want = filed(c, id)?;
         let to = match action {
             Action::Move(_) if labels => { want.insert(folder); if matches!(role, Role::Inbox | Role::Trash) { Role::Archive } else { role } }
-            Action::Move(_) => { want = [folder].into(); Role::Folder }
+            Action::Move(_) => { want.retain(|f| tags.contains(f)); want.insert(folder); Role::Folder }
             // Without labels there is nothing to add a second folder to, so this is a move as well.
-            Action::Label(_) if !labels => { want = [folder].into(); Role::Folder }
+            Action::Label(_) if !labels => { want.retain(|f| tags.contains(f)); want.insert(folder); Role::Folder }
             Action::Label(_) => { want.insert(folder); role }
-            _ => { want.remove(&folder); if !labels && role == Role::Folder { Role::Archive } else { role } }
+            // On Proton a message can be nowhere but under a label. Then it goes to the archive.
+            _ => { want.remove(&folder); if role == Role::Folder && (!labels || c.query_row("SELECT folder_id IS ? FROM messages WHERE id = ?", [folder, id], |r| r.get(0))?) { Role::Archive } else { role } }
         };
         touched.extend(set_filed(c, id, &want)?);
         if to != role { touched.push(c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, role = ? WHERE id = ? RETURNING account_id"))?.query_row(params![to, id], |r| r.get(0))?); }

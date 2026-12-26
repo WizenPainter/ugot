@@ -16,6 +16,8 @@ pub struct Pace {
     pub longest: Duration,
     /// Repeating a rejected login can lock the mailbox.
     pub rejected: Duration,
+    /// How long changed mail that no folder has is looked for.
+    pub grace: Duration,
     /// Longest silence accepted from a server that owes an answer.
     pub answer: Duration,
     /// How often the network and the clock are looked at.
@@ -30,7 +32,7 @@ pub struct Pace {
 impl Default for Pace {
     fn default() -> Self {
         let s = Duration::from_secs;
-        Self { poll: s(120), retry: s(5), longest: s(300), rejected: s(30 * 60), answer: crate::net::IO, tick: s(3), alarm: s(15 * 60), send_alarm: s(5 * 60), network: Arc::new(way_out) }
+        Self { poll: s(120), retry: s(5), longest: s(300), rejected: s(30 * 60), grace: s(10), answer: crate::net::IO, tick: s(3), alarm: s(15 * 60), send_alarm: s(5 * 60), network: Arc::new(way_out) }
     }
 }
 impl std::fmt::Debug for Pace { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Pace") } }
@@ -69,8 +71,9 @@ fn way_out() -> Option<String> {
 fn way_out() -> Option<String> { Some(String::new()) }
 
 impl Shared {
-    fn state_of(&self, e: &Error) -> State {
+    pub(crate) fn state_of(&self, e: &Error) -> State {
         match e {
+            Error::NoBridge => State::NoBridge,
             Error::Network(_) if (self.services.pace.network)().is_none() => State::Offline,
             Error::Network(_) | Error::Unsure(_) => State::Silent,
             Error::Busy(_) => State::Busy,
@@ -96,7 +99,7 @@ impl Shared {
             if l.trouble.is_some() { l.next_try = None; } else { l.state = State::Connecting; }
         });
     }
-    pub fn fetching(&self, account: i64, done: usize, total: usize) { self.change(account, false, |h| { h.receiving.state = State::Fetching; h.receiving.trouble = None; h.receiving.detail = None; h.progress = (total > 0).then_some((done, total)); }); }
+    pub fn fetching(&self, account: i64, done: usize, total: usize) { self.check_moves(account); self.change(account, false, |h| { h.receiving.state = State::Fetching; h.receiving.trouble = None; h.receiving.detail = None; h.progress = (total > 0).then_some((done, total)); }); }
     pub fn received(&self, account: i64) { self.change(account, false, |h| { h.receiving.ok(now_ms()); h.progress = None; }); }
     /// A sign of life while resting.
     pub fn heard(&self, account: i64) { let _ = self.store.update_health(account, |h| if h.receiving.state == State::Ok { h.receiving.ok_at = Some(now_ms()) }); }
@@ -202,10 +205,10 @@ fn alarms(shared: &Shared, passed: Duration, accounts: &mut HashMap<i64, Alarm>,
     let names = |v: &[String]| v.join(", ");
     match &lost[..] {
         [] => {}
-        [(name, s)] => alert(format!("status:{name}"), format!("{name} is not getting mail"), if *s == State::SignIn { "It needs you to sign in again.".into() } else { "Ugot keeps trying. Mail that was sent to you is not lost.".into() }),
-        many => alert("status:all".into(), format!("{} accounts are not getting mail", many.len()), format!("{}. Ugot keeps trying.", names(&many.iter().map(|x| x.0.clone()).collect::<Vec<_>>()))),
+        [(name, s)] => alert(format!("status:{name}"), t!("{name} is not getting mail"), if *s == State::SignIn { t!("It needs you to sign in again.").into() } else { t!("Ugot keeps trying. Mail that was sent to you is not lost.").into() }),
+        many => alert("status:all".into(), n!(many.len(), "{n} account is not getting mail", "{n} accounts are not getting mail"), t!("{}. Ugot keeps trying.", names(&many.iter().map(|x| x.0.clone()).collect::<Vec<_>>()))),
     }
-    if !back.is_empty() && wanted { alert(if let [one] = &back[..] { format!("status:{one}") } else { "status:all".into() }, "Mail is coming in again".into(), names(&back)); }
+    if !back.is_empty() && wanted { alert(if let [one] = &back[..] { format!("status:{one}") } else { "status:all".into() }, t!("Mail is coming in again").into(), names(&back)); }
 
     let Ok(out) = store.outgoing() else { return };
     messages.retain(|id, _| out.iter().any(|o| o.id == *id));
@@ -217,7 +220,7 @@ fn alarms(shared: &Shared, passed: Duration, accounts: &mut HashMap<i64, Alarm>,
         let failed = o.status == SendStatus::Failed;
         if !failed && *lasted < pace.send_alarm || !wanted || !told.insert(o.id) { continue; }
         let name = all.iter().find(|a| a.id == o.account_id).map(|a| a.title().to_string()).unwrap_or_default();
-        alert(format!("unsent:{}", o.id), "A message was not sent".into(), if failed { format!("{name}: open the outbox to see why.") } else { format!("{name}: Ugot keeps trying. It waits in the outbox.") });
+        alert(format!("unsent:{}", o.id), t!("A message was not sent").into(), if failed { t!("{name}: open the outbox to see why.") } else { t!("{name}: Ugot keeps trying. It waits in the outbox.") });
     }
     if told != known { let _ = store.set_setting(TOLD, &told); }
 }

@@ -3,7 +3,7 @@
 //! with all it touches, and does it only when the user presses its button.
 
 use crate::{mail, prompt, tools::MailTools, wire::Tool};
-use ugot_core::{actions::valid_email, now_ms, Category, Protocol, Role, ThreadQuery, ThreadSummary, UserFolder, View};
+use ugot_core::{actions::valid_email, folders, now_ms, Category, Protocol, Role, ThreadQuery, ThreadSummary, UserFolder, View};
 use serde_json::{json, Value};
 
 /// The most conversations one step can hold.
@@ -45,13 +45,17 @@ pub enum Prepared {
 }
 
 /// The folder of this account that a name means: its full name, or its last part if only one ends so.
-pub fn folder_called<'a>(all: &'a [UserFolder], account: i64, name: &str) -> Option<&'a UserFolder> {
+/// `label`: only a label will do. Otherwise a folder comes first, where an account has both.
+pub fn folder_called<'a>(all: &'a [UserFolder], account: i64, name: &str, label: bool) -> Option<&'a UserFolder> {
     let name = name.to_lowercase();
-    let mine = || all.iter().filter(|f| f.account_id == account);
-    mine().find(|f| f.name.to_lowercase() == name).or_else(|| {
-        let mut ends = mine().filter(|f| f.leaf().to_lowercase() == name);
-        ends.next().filter(|_| ends.next().is_none())
-    })
+    let of = |labels: bool| {
+        let mine = || all.iter().filter(|f| f.account_id == account && (f.kind == folders::Kind::Label) == labels);
+        mine().find(|f| f.name.to_lowercase() == name).or_else(|| {
+            let mut ends = mine().filter(|f| f.leaf().to_lowercase() == name);
+            ends.next().filter(|_| ends.next().is_none())
+        })
+    };
+    if label { of(true) } else { of(false).or_else(|| of(true)) }
 }
 
 const CHANGES: [&str; 15] = ["archive", "move_to_inbox", "trash", "mark_read", "mark_unread", "star", "unstar", "snooze", "spam", "not_spam", "mute", "unmute", "move_to_folder", "add_label", "remove_label"];
@@ -61,12 +65,12 @@ pub(crate) fn list(account: &str) -> Vec<Tool> {
     let ids = json!({ "type": "array", "items": { "type": "integer" }, "description": "thread_ids that another tool returned." });
     let time = "In the user's own time, as 2027-01-31 09:00.";
     vec![
-        tool("list_folders", "List the user's own folders, or labels with Gmail. Inbox, Archive and Trash are not among them.", json!({ "account": { "type": "string", "description": account } }), &[]),
+        tool("list_folders", "List the user's own folders and labels. Gmail has only labels, Proton Mail has both, others have only folders. Inbox, Archive and Trash are not among them.", json!({ "account": { "type": "string", "description": account } }), &[]),
         tool("list_senders", "List who sends the user mail, by company or person, most mail first, with how much there is, how much of it is in the inbox and unread. Start with this to organize or clean up. Names are often remembered or spelled a little differently: if contains finds nothing, try a shorter part of it, such as beck for Beckers.",
             json!({ "account": { "type": "string", "description": account }, "contains": { "type": "string", "description": "Only senders with this in their name or address." }, "inbox": { "type": "boolean", "description": "true for only senders with mail in the inbox." } }), &[]),
         tool("change_mail", "Prepare one change to conversations, for the user to confirm. Choose them with exactly one of from, query, inbox or thread_ids. For everything from a shop, company or person use from, and put all senders that get the same change into one call; query also finds mail that only mentions a word. from, query and inbox cover up to 5000 conversations, also those you have not seen. archive only touches what is in the inbox.",
             json!({
-                "change": { "type": "string", "enum": CHANGES, "description": "With labels, move_to_folder adds the label and archives." },
+                "change": { "type": "string", "enum": CHANGES, "description": "Moving to a label adds it and archives." },
                 "thread_ids": ids,
                 "from": { "type": "array", "items": { "type": "string" }, "description": "Everything any of these wrote, in the inbox or not: addresses, domains such as alibaba.com (with all below them), or a name such as Tom Beckers." },
                 "query": { "type": "string", "description": "Everything this finds, written as for search_mail." },
@@ -150,7 +154,7 @@ impl MailTools<'_> {
             "new_folder" => self.one_account(args).and_then(|(id, _, _)| {
                 self.can_file(&[id], false)?;
                 let name = folder_name(&args["name"])?;
-                if folder_called(&self.store.user_folders().map_err(broken)?, id, &name).is_some() { return Err("that folder is there already".into()) }
+                if folder_called(&self.store.user_folders().map_err(broken)?, id, &name, false).is_some() { return Err("that folder is there already".into()) }
                 self.keep(Prepared::Folder { account: id, name }, "a new folder".into(), String::new())
             }),
             "set_account" => self.one_account(args).and_then(|(id, name, group)| {
@@ -174,7 +178,7 @@ impl MailTools<'_> {
     fn folders(&self, args: &Value) -> Result<(String, String), String> {
         let (only, accounts) = (self.only(args)?, self.store.accounts().map_err(broken)?);
         let rows: Vec<String> = self.store.user_folders().map_err(broken)?.iter().filter(|f| only.as_ref().is_none_or(|o| o.contains(&f.account_id)))
-            .map(|f| { let a = accounts.iter().find(|a| a.id == f.account_id); format!("{} | {} | {}", mail::line(&f.name, 200), a.map_or(String::new(), |a| mail::line(&a.email, 200)), if a.is_some_and(|a| a.labels) { "label" } else { "folder" }) }).collect();
+            .map(|f| { let a = accounts.iter().find(|a| a.id == f.account_id); format!("{} | {} | {}", mail::line(&f.name, 200), a.map_or(String::new(), |a| mail::line(&a.email, 200)), if f.kind == folders::Kind::Label { "label" } else { "folder" }) }).collect();
         Ok((format!("{} found.", rows.len()), rows.join("\n")))
     }
 
@@ -208,9 +212,10 @@ impl MailTools<'_> {
     }
 
     fn can_file(&self, accounts: &[i64], label: bool) -> Result<(), String> {
+        let both = self.store.have_both().map_err(broken)?;
         for a in self.store.accounts().map_err(broken)?.iter().filter(|a| accounts.contains(&a.id)) {
             if a.settings.protocol == Protocol::Pop { return Err(format!("{} is read over POP, which has no folders", mail::line(&a.email, 200))) }
-            if label && !a.labels { return Err(format!("{} has folders instead of labels. Use move_to_folder", mail::line(&a.email, 200))) }
+            if label && !a.labels && !both.contains(&a.id) { return Err(format!("{} has folders instead of labels. Use move_to_folder", mail::line(&a.email, 200))) }
         }
         Ok(())
     }
@@ -256,7 +261,7 @@ impl MailTools<'_> {
         if let Change::File(f) | Change::Label(f) | Change::Unlabel(f) = &change {
             self.can_file(&accounts, !matches!(change, Change::File(_)))?;
             let all = self.store.user_folders().map_err(broken)?;
-            let missing = accounts.iter().filter(|a| folder_called(&all, **a, f).is_none()).count();
+            let missing = accounts.iter().filter(|a| folder_called(&all, **a, f, !matches!(change, Change::File(_))).is_none()).count();
             if matches!(change, Change::Unlabel(_)) { if missing > 0 { return Err("there is no such label. Call list_folders for the names".into()) } }
             else if missing > 0 { new = " The folder does not exist yet and will be made." }
         }
@@ -267,7 +272,7 @@ impl MailTools<'_> {
         lead += new;
         lead += &left;
         if matches!(change_is, "trash" | "spam") {
-            let (starred, answered) = (rows.iter().filter(|t| t.starred).count(), rows.iter().filter(|t| t.senders.iter().any(|s| s == "Me")).count());
+            let (starred, answered) = (rows.iter().filter(|t| t.starred).count(), rows.iter().filter(|t| t.senders.iter().any(|s| s == t!("Me"))).count());
             if starred + answered > 0 { lead += &format!(" Among them the user starred {starred} and wrote in {answered}; mention that.") }
         }
         if rows.len() > 10 { lead += " These are the first 10:" }
@@ -315,7 +320,7 @@ impl MailTools<'_> {
         if let Change::File(f) = change {
             // What is there already and not in the inbox too.
             let (all, here) = (self.store.user_folders().map_err(broken)?, here()?);
-            rows.retain(|t| here.contains(&t.id) || !folder_called(&all, t.account_id, f).is_some_and(|f| t.folders.contains(&f.id)));
+            rows.retain(|t| here.contains(&t.id) || !folder_called(&all, t.account_id, f, false).is_some_and(|f| t.folders.contains(&f.id)));
         }
         let days = |k: &str| match &args[k] { Value::Null => Ok(None), v => number(v).filter(|n| (0..=36_500).contains(n)).map(|n| Some(now_ms() - n * DAY)).ok_or(format!("{k} must be a number of days")) };
         let (before, after, unread) = (days("older_than_days")?, days("newer_than_days")?, args["unread"].as_bool());

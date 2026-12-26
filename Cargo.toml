@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/WizenPainter/ugot"
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 ugot-core = { path = "crates/core" }
+ugot-say = { path = "crates/say" }
 ugot-mail = { path = "crates/mail" }
 ugot-ai = { path = "crates/ai" }
 ugot-mcp = { path = "crates/mcp" }

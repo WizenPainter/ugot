@@ -2,6 +2,7 @@
 //! bindings, the command palette, menus and buttons all use this list.
 
 use gpui_kit::*;
+use ugot_core::lang::mark;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cmd {
@@ -80,7 +81,7 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::Find, "Find in this conversation", &["cmd-f"], "words message page"),
     c(Cmd::FindNext, "Find next", &["cmd-g"], "again"),
     c(Cmd::FindPrevious, "Find previous", &["cmd-shift-g"], "again"),
-    c(Cmd::Look, if cfg!(target_os = "macos") { "Quick Look at the attachment" } else { "Open the attachment" }, &["cmd-y"], "preview file"),
+    c(Cmd::Look, if cfg!(target_os = "macos") { mark("Quick Look at the attachment") } else { mark("Open the attachment") }, &["cmd-y"], "preview file"),
     c(Cmd::SaveFiles, "Save all attachments…", &[], "download files"),
     c(Cmd::CopyText, "Copy message text", &[], "clipboard body"),
     c(Cmd::Print, "Print…", &["cmd-p"], "paper printer"),
@@ -160,14 +161,14 @@ pub fn key_label(cmd: Cmd) -> String { crate::keys::label(&crate::keys::id(cmd))
 
 /// The sheet behind "?".
 pub const SHEET: &[(&str, &[Cmd])] = &[
-    ("Move", &[Cmd::Next, Cmd::Previous, Cmd::NextUnread, Cmd::First, Cmd::Last, Cmd::Open, Cmd::PageDown, Cmd::PageUp, Cmd::NextTab, Cmd::PreviousTab, Cmd::Unread, Cmd::Back]),
-    ("Go to", &[Cmd::Switch, Cmd::GoInbox, Cmd::GoStarred, Cmd::GoSnoozed, Cmd::GoReminders, Cmd::GoDrafts, Cmd::GoSent, Cmd::GoArchive, Cmd::GoSpam, Cmd::GoTrash, Cmd::GoFolder, Cmd::Newsletters]),
-    ("Handle", &[Cmd::Archive, Cmd::Trash, Cmd::Snooze, Cmd::ToggleStar, Cmd::ToggleRead, Cmd::MoveToInbox, Cmd::MoveTo, Cmd::Label, Cmd::Categorize, Cmd::Spam, Cmd::Mute, Cmd::Unsubscribe, Cmd::Zero, Cmd::ShowImages, Cmd::Undo]),
-    ("People", &[Cmd::Person, Cmd::Details, Cmd::CopySender]),
-    ("Select", &[Cmd::Mark, Cmd::MarkRange, Cmd::MarkDown, Cmd::MarkUp, Cmd::MarkAll]),
-    ("Write", &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::SendLater, Cmd::Remind, Cmd::Snippets]),
+    (mark("Move||through the list"), &[Cmd::Next, Cmd::Previous, Cmd::NextUnread, Cmd::First, Cmd::Last, Cmd::Open, Cmd::PageDown, Cmd::PageUp, Cmd::NextTab, Cmd::PreviousTab, Cmd::Unread, Cmd::Back]),
+    (mark("Go to"), &[Cmd::Switch, Cmd::GoInbox, Cmd::GoStarred, Cmd::GoSnoozed, Cmd::GoReminders, Cmd::GoDrafts, Cmd::GoSent, Cmd::GoArchive, Cmd::GoSpam, Cmd::GoTrash, Cmd::GoFolder, Cmd::Newsletters]),
+    (mark("Handle"), &[Cmd::Archive, Cmd::Trash, Cmd::Snooze, Cmd::ToggleStar, Cmd::ToggleRead, Cmd::MoveToInbox, Cmd::MoveTo, Cmd::Label, Cmd::Categorize, Cmd::Spam, Cmd::Mute, Cmd::Unsubscribe, Cmd::Zero, Cmd::ShowImages, Cmd::Undo]),
+    (mark("People"), &[Cmd::Person, Cmd::Details, Cmd::CopySender]),
+    (mark("Select"), &[Cmd::Mark, Cmd::MarkRange, Cmd::MarkDown, Cmd::MarkUp, Cmd::MarkAll]),
+    (mark("Write"), &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::SendLater, Cmd::Remind, Cmd::Snippets]),
     ("Ugot", &[Cmd::Palette, Cmd::Search, Cmd::Refresh, Cmd::Summarize, Cmd::Ask, Cmd::Settings, Cmd::Shortcuts, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize]),
-    ("Read", &[Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Look, Cmd::Print, Cmd::Source]),
+    (mark("Read"), &[Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Look, Cmd::Print, Cmd::Source]),
 ];
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 
 **Every inbox in one fast app, for Mac, Windows and Linux.**
 
-Gmail, Outlook, Hotmail and your own domains together, driven from the keyboard. Native, written in Rust, open source.
+Gmail, Outlook, iCloud, Yahoo, Proton Mail through its Bridge, and your own domains together, driven from the keyboard. Native, written in Rust, open source.
 
 [ugotmai.co](https://ugotmai.co)
 
@@ -69,10 +69,28 @@ Try either with `ugot --demo`. The window tests for both are `crates/app/tests/s
 
 ## Accounts
 
-Accounts with a password only need the address and password, or an app password where the provider wants one.
+Type an address and Ugot finds the servers. It knows about 75 providers and says for each what to switch on and which password it wants, among them Gmail, Outlook, iCloud, Yahoo, Fastmail, Zoho, GMX, WEB.DE, T-Online, Orange, Free, La Poste, Libero, Seznam, WP, Yandex, UOL, Terra, QQ, NetEase 163 and 126, Aliyun, Naver, Daum, Kakao and Yahoo! Japan (`crates/mail/src/hosts.rs`). Any other works too if it offers IMAP, POP or JMAP.
 
-- **Google**: an app password. Sign-in in the browser is optional and needs a registration: Google Cloud console, enable the Gmail API, create an OAuth client of type "Desktop app". While the project's publishing status is "Testing", Google ends each sign-in after 7 days.
+- **Proton Mail**: through Proton Mail Bridge, which Proton includes in its paid plans. Ugot finds a running Bridge by itself. That one only serves the computer it runs on. For all your devices, Bridge can run on a server of your own: set up [Ugot Server](server/README.md) with one command, choose "On a server" on the Proton page and paste the link it prints. Ugot leads through the sign-in to Proton there, gets a password of its own from the server and keeps it; you never see one. Settings > Accounts > Devices shows who gets mail there, adds and removes devices, and says when Proton wants a new sign-in. Your Proton password goes straight to your server over TLS, and Ugot neither stores nor logs it. Another server with Bridge works too, with a device password: it needs a valid certificate and answers IMAP on port 993 and SMTP on 465, or names others in `https://NAME/.well-known/ugot-server.json`, see `crates/mail/src/discover.rs`. Whoever runs the server can read the mail, because Bridge decrypts it there.
+- **Rules of a provider**, such as app passwords or paid plans, are shown in a frame with a link to the provider's own page (`policy` in `crates/mail/src/hosts.rs`). Add one only when that page says it.
+- **Not possible**: Tuta and HEY, which let no other mail app in, and free plans without IMAP, such as those of mail.com and Zoho.
+
+- **Google**: "Sign in with Google", nothing to register. An app password works too. A fork needs a registration of its own (`GOOGLE_CLIENT` in `crates/mail/src/oauth.rs`): Google Cloud console, enable the Gmail API, create an OAuth client of type "Desktop app". While the project's publishing status is "Testing", Google ends each sign-in after 7 days.
 - **Microsoft**: "Sign in with Microsoft", nothing to register. A fork should use a registration of its own (`MICROSOFT_CLIENT` in `crates/mail/src/oauth.rs`). Some work accounts need their administrator to allow Ugot first. Mailboxes without SMTP send through Microsoft Graph.
+
+### Set up your phone
+
+Settings > Accounts > "Set up your phone", also in the command palette, takes accounts to Ugot on a phone: choose them, scan the QR code, compare the number on both screens, press Allow. Both have to be in the same Wi-Fi, or both in Tailscale. No server of ours is involved. Both ends and their format are in `crates/mail/src/pair.rs`.
+
+- **What goes over**: address, names, group, signature, servers and password, straight into the phone's Keychain. No mail, no AI keys, no shortcuts. Sign-ins with Google and Microsoft are not copied; the phone asks for its own. On a server with Bridge that this computer manages, Ugot has a password made for the phone and sends that, so a lost phone can be removed alone. If it does not manage it, the phone asks for one, unless you choose to send this computer's. An account whose server is this computer cannot come along.
+- **What protects it**: the code holds this computer's addresses in the network, a port and a random key for one use, and nothing about your accounts. The connection is encrypted with that key (Noise `NNpsk0`), so someone in the same network can neither read nor change it, not even with the code afterwards. Someone who photographs the code and is faster than you, or stands in between, shows another number than your phone, and nothing goes out before you press Allow. The port is open only while the code is on the screen, for two minutes at most, for one phone, and closes after five wrong tries.
+- **What does not protect it**: pressing Allow without comparing the numbers. Anyone in the same network can also make an attempt fail, but learns nothing by it. The Noise library, `snow`, says of itself that it has had no formal audit.
+
+To try it without a phone: `cargo run -p ugot-mail --example phone -- CODE`, with the link or a screenshot of the code.
+
+### Languages
+
+English, Spanish (Latin America and Spain), Brazilian Portuguese, French, German, Italian, Chinese (simplified and traditional), Japanese and Korean. Ugot follows the system; Settings > General has a choice of its own. Times can be typed in these languages too: "mañana 9", "金曜日 14:00". Corrections and new languages are welcome, see `crates/core/lang/README.md`.
 
 ### Names and groups
 
@@ -194,10 +212,12 @@ Off until you turn them on in Settings › Scripts. Programs in `~/Library/Appli
     crates/app/tests/bench.sh                                                    # time from key to frame with 100,000 invented messages
     python3 crates/app/tests/window.py                                           # the window size survives a restart
     python3 crates/app/tests/onboarding.py imap                                  # adding an account; also pop, jmap
+    python3 crates/app/tests/phone.py                                            # setting up a phone, with a program in its place
+    python3 crates/app/tests/server.py                                          # Proton Mail on a server of one's own, with a made-up Bridge; also checks that nothing overflows
 
 ## Not there yet
 
-iPhone app, cold outreach, Proton, and Outlook's Focused/Other split.
+iPhone app, cold outreach, and Outlook's Focused/Other split.
 
 A paid hosted version is planned, for what a sleeping Mac cannot do: sending later, reminders, and the same state on several devices. The app stays free and open source.
 

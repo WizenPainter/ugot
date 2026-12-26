@@ -76,8 +76,8 @@ fn file(s: &Store, accounts: &[(Account, Vec<Folder>)]) -> Result<()> {
     use ugot_core::{actions::Action, folders::{FolderStyle, FoundFolder}};
     let names: [&[&str]; 3] = [&["Clients", "Clients/Lind", "Clients/Moreau", "Suppliers"], &["Family", "Receipts", "Travel", "Travel/Lisbon"], &["Contracts", "Household"]];
     for ((a, _), names) in accounts.iter().zip(names) {
-        s.set_folder_style(a.id, &FolderStyle { delimiter: "/".into(), prefix: "".into() }, a.provider == Provider::Google)?;
-        s.found_folders(a.id, &names.iter().map(|n| FoundFolder { path: n.to_string(), name: n.to_string() }).collect::<Vec<_>>())?;
+        s.set_folder_style(a.id, &FolderStyle { delimiter: "/".into(), prefix: "".into(), ..Default::default() }, a.provider == Provider::Google)?;
+        s.found_folders(a.id, &names.iter().map(|n| FoundFolder { path: n.to_string(), name: n.to_string(), kind: Default::default() }).collect::<Vec<_>>())?;
         let own: Vec<UserFolder> = s.user_folders()?.into_iter().filter(|f| f.account_id == a.id).collect();
         // Older mail, so that the first page of the inbox stays as it is.
         let old: Vec<i64> = s.threads(&ThreadQuery { accounts: Some(vec![a.id]), limit: 1000, ..ThreadQuery::new(View::Inbox) })?.threads.iter().skip(60).map(|t| t.id).collect();

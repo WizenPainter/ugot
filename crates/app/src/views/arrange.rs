@@ -79,11 +79,11 @@ impl Ugot {
     pub(super) fn move_to(&mut self, item: Item, to: Spot, cx: &mut Context<Self>) {
         let parent = match to { Spot::Into(p) => p, Spot::Before(i) | Spot::After(i) => self.lines().iter().find(|l| l.0.item == i).and_then(|l| l.0.parent) };
         let (name, into) = (self.item_name(item), path(&self.groups, parent));
-        self.arrange(if into.is_empty() { format!("Moved {name}") } else { format!("Moved {name} to {into}") }, |s| s.move_item(item, to), cx)
+        self.arrange(if into.is_empty() { t!("Moved {name}") } else { t!("Moved {name} to {into}") }, |s| s.move_item(item, to), cx)
     }
     pub(super) fn dissolve(&mut self, id: i64, cx: &mut Context<Self>) {
         let name = self.item_name(Item::Group(id));
-        self.arrange(format!("{name} is dissolved. Its accounts and mail stay"), |s| s.dissolve_group(id), cx)
+        self.arrange(t!("{name} is dissolved. Its accounts and mail stay"), |s| s.dissolve_group(id), cx)
     }
     pub(super) fn collapse(&mut self, id: i64, collapsed: bool, cx: &mut Context<Self>) {
         if let Err(e) = self.store.collapse_group(id, collapsed) { self.say(e.to_string(), None, true, cx) }
@@ -102,7 +102,7 @@ impl Ugot {
         self.finish_naming(true, cx);
         let s = &self.store;
         let made = s.arrangement().and_then(|before| {
-            let id = s.add_group("New group", parent)?;
+            let id = s.add_group(t!("New group"), parent)?;
             if let Some(i) = with { s.move_item(Item::Group(id), Spot::Before(i))?; s.move_item(i, Spot::Into(Some(id)))? }
             Ok((id, before))
         });
@@ -120,7 +120,7 @@ impl Ugot {
         self.finish_naming(true, cx);
         if self.side.rail { self.toggle_sidebar(cx) }
         let name = self.item_name(item);
-        let input = cx.new(|cx| { let mut s = InputState::new(window, cx).placeholder("Name"); s.set_value(name, window, cx); s.select_all(window, cx); s.focus(window, cx); s });
+        let input = cx.new(|cx| { let mut s = InputState::new(window, cx).placeholder(t!("Name")); s.set_value(name, window, cx); s.select_all(window, cx); s.focus(window, cx); s });
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { .. } => { this.finish_naming(true, cx); this.focus.focus(window, cx) }
             InputEvent::Blur => this.finish_naming(true, cx),
@@ -137,10 +137,10 @@ impl Ugot {
             (_, Some(before)) if !keep => { if let Err(e) = self.store.arrange(&before) { self.say(e.to_string(), None, true, cx) } }
             (Item::Group(id), Some(before)) => {
                 let r = if same { Ok(()) } else { self.store.rename_group(id, &name) };
-                self.say(match &r { Ok(()) => "Group created".into(), Err(e) => e.to_string() }, Some(Undoable::Groups(before)), r.is_err(), cx)
+                self.say(match &r { Ok(()) => t!("Group created").into(), Err(e) => e.to_string() }, Some(Undoable::Groups(before)), r.is_err(), cx)
             }
             _ if !keep || same => {}
-            (Item::Group(id), None) => return self.arrange(format!("Renamed to {name}"), |s| s.rename_group(id, &name), cx),
+            (Item::Group(id), None) => return self.arrange(t!("Renamed to {name}"), |s| s.rename_group(id, &name), cx),
             (Item::Account(id), _) => {
                 let group = self.accounts.iter().find(|a| a.id == id).map(|a| a.group.clone()).unwrap_or_default();
                 if let Err(e) = self.store.set_account_place(id, &name, &group) { self.say(e.to_string(), None, true, cx) }

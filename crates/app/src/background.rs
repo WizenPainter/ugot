@@ -70,7 +70,9 @@ fn closed(store: Store, cx: &mut App) {
 }
 
 /// Ugot cannot start, and nobody sees what a program prints that was started from a menu.
-pub fn explain(what: String) -> ! {
+pub fn explain(what: String) -> ! { ask(t!("Ugot could not open").into(), what, None) }
+/// The same with another way out.
+pub fn ask(title: String, what: String, other: Option<(String, fn())>) -> ! {
     eprintln!("{what}");
     gpui_kit::application().with_assets(crate::Assets).run(move |cx| {
         gpui_kit::init(cx);
@@ -78,21 +80,21 @@ pub fn explain(what: String) -> ! {
         let options = WindowOptions { window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(330.)), cx)), titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), ..Default::default() }), app_id: Some(crate::system::APP.into()), ..Default::default() };
         gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("Ugot");
-            cx.new(|_| Why(what.into()))
+            cx.new(|_| Why { title: title.into(), text: what.into(), other })
         }).detach();
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         cx.activate(true);
     });
     std::process::exit(1)
 }
-struct Why(SharedString);
+struct Why { title: SharedString, text: SharedString, other: Option<(String, fn())> }
 impl Render for Why {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::component::{button::{Button, ButtonVariants}, v_flex, ActiveTheme};
         let c = cx.theme().colors;
         v_flex().size_full().p_6().gap_4().bg(c.background).text_color(c.foreground).text_size(px(14.))
-            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Ugot could not open"))
-            .child(div().id("why").flex_1().min_h_0().overflow_y_scroll().child(self.0.clone()))
-            .child(div().flex().justify_end().child(Button::new("quit").primary().label("Quit").on_click(|_, _, cx| cx.quit())))
+            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+            .child(div().id("why").flex_1().min_h_0().overflow_y_scroll().child(self.text.clone()))
+            .child(div().flex().justify_end().gap_2().children(self.other.clone().map(|(label, go)| Button::new("other").label(label).on_click(move |_, _, _| go()))).child(Button::new("quit").primary().label(t!("Quit")).on_click(|_, _, cx| cx.quit())))
     }
 }

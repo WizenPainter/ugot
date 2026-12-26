@@ -33,17 +33,17 @@ pub struct Keying { more: Vec<Row>, search: Entity<InputState>, by_key: Option<S
 
 /// What an id stands for, also when the script or folder is gone.
 pub fn name(id: &str, cx: &App) -> SharedString {
-    if let Some(r) = keys::rows().into_iter().find(|r| r.id == id) { return r.label }
+    if let Some(r) = keys::rows().into_iter().find(|r| r.id == id) { return r.shown() }
     if let Some(s) = id.strip_prefix("script ") { return s.to_string().into() }
     if let Some(w) = id.strip_prefix("snooze ") { return entries::snooze_row(w).label }
     let _ = cx;
-    if id.starts_with("folder ") { "Go to a folder".into() } else if id.starts_with("scope ") { "Go to an account or group".into() } else { id.to_string().into() }
+    if id.starts_with("folder ") { t!("Go to a folder").into() } else if id.starts_with("scope ") { t!("Go to an account or group").into() } else { id.to_string().into() }
 }
 
 impl Settings {
     fn begin_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.keying.is_some() { return }
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts, or a time such as “friday 9” to snooze to"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search shortcuts, or a time such as “friday 9” to snooze to")));
         let sub = cx.subscribe(&search, |this, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { if let Some(k) = &mut this.keying { k.by_key = None; cx.notify() } });
         self.keying = Some(Keying { more: entries::with_keys(&self.services.store, cx), search, by_key: None, recording: None, question: None, _sub: sub });
     }
@@ -87,7 +87,7 @@ impl Settings {
         let mut all = keys::of(&row.id);
         if all.contains(&new) { return }
         let warn = match keys::judge(&row, &new) {
-            Verdict::No(why) => { k.question = Some(Question::No(format!("{} cannot be used for “{}”. {why}", keys::pretty(&new), row.label).into())); return }
+            Verdict::No(why) => { k.question = Some(Question::No(t!("{} cannot be used for “{}”. {why}", keys::pretty(&new), row.shown()).into())); return }
             Verdict::Warn(w) => Some(w),
             Verdict::Fine => None,
         };
@@ -125,18 +125,18 @@ impl Settings {
             let path = match asked { Some(a) => a.await.ok().and_then(|r| r.ok()).flatten(), None => fixed };
             let Some(path) = path else { return };
             let r = crate::files::write(&path, keys::export().as_bytes(), true);
-            let _ = this.update(cx, |this, cx| match r { Ok(()) => cx.emit(SettingsEvent::Say("Shortcuts saved".into())), Err(e) => this.key_fail(e, cx) });
+            let _ = this.update(cx, |this, cx| match r { Ok(()) => cx.emit(SettingsEvent::Say(t!("Shortcuts saved").into())), Err(e) => this.key_fail(e, cx) });
         }).detach();
     }
     fn import_keys(&mut self, cx: &mut Context<Self>) {
         let fixed = test_folder().map(|d| d.join("Ugot shortcuts.json"));
-        let asked = fixed.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Read shortcuts".into()) }));
+        let asked = fixed.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t!("Read shortcuts").into()) }));
         cx.spawn(async move |this, cx| {
             let path = match asked { Some(a) => a.await.ok().and_then(|r| r.ok()).flatten().and_then(|v| v.into_iter().next()), None => fixed };
             let Some(path) = path else { return };
-            let text = match std::fs::metadata(&path) { Ok(m) if m.len() > 1 << 20 => Err("This file is too large to hold shortcuts.".to_string()), _ => std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+            let text = match std::fs::metadata(&path) { Ok(m) if m.len() > 1 << 20 => Err(t!("This file is too large to hold shortcuts.").to_string()), _ => std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
             let _ = this.update(cx, |this, cx| match text.and_then(|t| keys::import(&t)) {
-                Ok((to, bad)) => this.ask_all(if bad == 0 { "The shortcuts in this file".into() } else { format!("The shortcuts in this file. {bad} of its keys cannot be used here and are left out") }, "Use these".into(), to, None, cx),
+                Ok((to, bad)) => this.ask_all(if bad == 0 { t!("The shortcuts in this file").into() } else { t!("The shortcuts in this file. {bad} of its keys cannot be used here and are left out") }, t!("Use these").into(), to, None, cx),
                 Err(e) => this.key_fail(e, cx),
             });
         }).detach();
@@ -147,28 +147,28 @@ impl Settings {
         let c = cx.theme().colors;
         let now = keys::saved();
         let Some(k) = &self.keying else { return div() };
-        let shown = |keys: &[String]| if keys.is_empty() { "none".to_string() } else { keys.iter().map(|k| keys::pretty(k)).collect::<Vec<_>>().join(", ") };
+        let shown = |keys: &[String]| if keys.is_empty() { t!("none||no keys").to_string() } else { keys.iter().map(|k| keys::pretty(k)).collect::<Vec<_>>().join(", ") };
         let muted = |t: String| div().text_color(c.muted_foreground).child(t);
         let boxed = || v_flex().px_3().py_2().gap_2().rounded_md().border_1().border_color(c.warning.opacity(0.5)).bg(c.warning.opacity(0.12));
-        let cancel = |cx: &mut Context<Self>| Button::new("keys-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| { this.stop_asking(cx); }));
+        let cancel = |cx: &mut Context<Self>| Button::new("keys-cancel").small().ghost().label(t!("Cancel")).on_click(cx.listener(|this, _, _, cx| { this.stop_asking(cx); }));
 
         // ---- the sets
         let own = now.own.len();
         let sets = h_flex().flex_wrap().gap_2().children(SETS.iter().map(|s| {
             let to = Saved { set: s.name.into(), own: now.own.clone() };
             Button::new(SharedString::from(format!("set-{}", s.label))).small().label(s.label).selected(now.set == s.name).on_click(cx.listener(move |this, _, _, cx| if keys::saved().set != s.name {
-                this.ask_all(format!("With the keys of {}", s.label), format!("Use {}", s.label), to.clone(), (own > 0).then(|| Saved { set: s.name.into(), ..Default::default() }), cx)
+                this.ask_all(t!("With the keys of {}", s.label), t!("Use {}", s.label), to.clone(), (own > 0).then(|| Saved { set: s.name.into(), ..Default::default() }), cx)
             }))
         }));
         let files = h_flex().gap_1().child(muted(keys::set(&now.set).about.into()).flex_1().min_w_0())
-            .child(Button::new("keys-import").small().ghost().label("Import…").on_click(cx.listener(|this, _, _, cx| this.import_keys(cx))))
-            .child(Button::new("keys-export").small().ghost().label("Export…").on_click(cx.listener(|this, _, _, cx| this.export_keys(cx))));
+            .child(Button::new("keys-import").small().ghost().label(t!("Import…")).on_click(cx.listener(|this, _, _, cx| this.import_keys(cx))))
+            .child(Button::new("keys-export").small().ghost().label(t!("Export…")).on_click(cx.listener(|this, _, _, cx| this.export_keys(cx))));
         let whole = if let Some(Question::All { title, yes, to, bare, changes }) = &k.question {
             let (to, bare) = (to.clone(), bare.clone());
-            Some(boxed().child(div().font_weight(FontWeight::MEDIUM).child(format!("{title}, {}", match changes.len() { 0 => "nothing changes".to_string(), 1 => "one command changes:".into(), n => format!("{n} commands change:") })))
-                .when(bare.is_some(), |d| d.child(muted(if own == 1 { "The key you changed yourself stays as it is.".into() } else { format!("The {own} commands you changed yourself stay as they are.") })))
+            Some(boxed().child(div().font_weight(FontWeight::MEDIUM).child(format!("{title}{}{}", t!(", "), if changes.is_empty() { t!("nothing changes").to_string() } else { n!(changes.len(), "one command changes:", "{n} commands change:") })))
+                .when(bare.is_some(), |d| d.child(muted(n!(own, "The key you changed yourself stays as it is.", "The {n} commands you changed yourself stay as they are."))))
                 .child(h_flex().flex_wrap().gap_2().child(Button::new("keys-use").small().primary().label(yes.clone()).on_click(cx.listener(move |this, _, _, cx| this.use_keys(to.clone(), cx))))
-                    .when_some(bare, |d, b| d.child(Button::new("keys-use-bare").small().label("Drop my changes too").on_click(cx.listener(move |this, _, _, cx| this.use_keys(b.clone(), cx))))).child(cancel(cx)))
+                    .when_some(bare, |d, b| d.child(Button::new("keys-use-bare").small().label(t!("Drop my changes too")).on_click(cx.listener(move |this, _, _, cx| this.use_keys(b.clone(), cx))))).child(cancel(cx)))
                 .child(v_flex().id("key-changes").max_h(px(240.)).overflow_y_scroll().children(changes.iter().map(|(id, from, then)| h_flex().gap_2().child(div().flex_1().min_w_0().truncate().child(self.key_name(id, cx))).child(muted(shown(from))).child(Icon::new(IconName::ChevronRight).xsmall()).child(shown(then))))))
         } else { None };
 
@@ -177,29 +177,29 @@ impl Settings {
         let mut rows = keys::rows();
         rows.extend(k.more.iter().cloned());
         // With a key, but gone, or a time the user chose.
-        for id in now.own.keys() { if !rows.iter().any(|r| r.id == *id) { rows.push(if let Some(w) = id.strip_prefix("snooze ") { entries::snooze_row(w) } else { Row::entry(id.clone(), "No longer there", name(id, cx)) }) } }
+        for id in now.own.keys() { if !rows.iter().any(|r| r.id == *id) { rows.push(if let Some(w) = id.strip_prefix("snooze ") { entries::snooze_row(w) } else { Row::entry(id.clone(), t!("No longer there"), name(id, cx)) }) } }
         if crate::when::parse(&typed, now_ms()).is_some() && !rows.iter().any(|r| r.id == format!("snooze {typed}")) { rows.push(entries::snooze_row(&typed)) }
         if let Some(b) = &k.by_key { rows.retain(|r| keys::of(&r.id).iter().any(|k| keys::overlap(k, b))) }
-        else if !typed.is_empty() { rows.retain(|r| { let all = format!("{} {} {} {}", r.label, r.words, r.group, keys::of(&r.id).iter().map(|k| keys::pretty(k)).collect::<Vec<_>>().join(" ")).to_lowercase(); typed.split_whitespace().all(|w| all.contains(w)) }) }
+        else if !typed.is_empty() { rows.retain(|r| { let all = format!("{} {} {} {}", r.shown(), r.words, r.group, keys::of(&r.id).iter().map(|k| keys::pretty(k)).collect::<Vec<_>>().join(" ")).to_lowercase(); typed.split_whitespace().all(|w| all.contains(w)) }) }
         // One heading for each group, where it first appears.
         let mut groups: Vec<SharedString> = vec![];
         for r in &rows { if !groups.contains(&r.group) { groups.push(r.group.clone()) } }
 
         let finding = k.recording.as_ref().is_some_and(|r| r.row.is_none());
-        let by = if finding { "Press a key…".to_string() } else if let Some(b) = &k.by_key { format!("With {}", keys::pretty(b)) } else { "Find by key".into() };
-        let find = h_flex().flex_wrap().gap_2().child(div().flex_1().min_w(px(140.)).child(Input::new(&k.search).small().cleanable(true).aria_label("Search shortcuts")))
+        let by = if finding { t!("Press a key…").to_string() } else if let Some(b) = &k.by_key { t!("With {}", keys::pretty(b)) } else { t!("Find by key").into() };
+        let find = h_flex().flex_wrap().gap_2().child(div().flex_1().min_w(px(140.)).child(Input::new(&k.search).small().cleanable(true).aria_label(t!("Search shortcuts"))))
             .child(Button::new("find-by-key").small().label(by).selected(finding || k.by_key.is_some()).on_click(cx.listener(|this, _, _, cx| if !this.stop_asking(cx) { this.record(None, None, cx) })))
-            .when(own > 0, |d| d.child(Button::new("reset-keys").small().ghost().label("Reset all").on_click(cx.listener(|this, _, _, cx| { let set = keys::saved().set; this.ask_all("Without your own changes".into(), "Reset them".into(), Saved { set, ..Default::default() }, None, cx) }))));
+            .when(own > 0, |d| d.child(Button::new("reset-keys").small().ghost().label(t!("Reset all")).on_click(cx.listener(|this, _, _, cx| { let set = keys::saved().set; this.ask_all(t!("Without your own changes").into(), t!("Reset them").into(), Saved { set, ..Default::default() }, None, cx) }))));
 
         let mut list = v_flex().gap(px(1.));
-        if rows.is_empty() { list = list.child(muted("Nothing has this key or name.".into())) }
+        if rows.is_empty() { list = list.child(muted(t!("Nothing has this key or name.").into())) }
         for g in groups {
-            list = list.child(div().pt_3().pb_1().font_weight(FontWeight::MEDIUM).child(g.clone()));
+            list = list.child(div().pt_3().pb_1().font_weight(FontWeight::MEDIUM).child(ugot_core::lang::any(&g)));
             for r in rows.iter().filter(|r| r.group == g) { list = list.child(self.key_line(r, now.own.contains_key(&r.id), cx)) }
         }
         v_flex().gap_4()
             .child(v_flex().gap_2().child(sets).child(files).children(whole))
-            .child(v_flex().gap_1().child(find).child(muted(if cfg!(target_os = "macos") { "Click a key to change it, + to add one. Without ⌘ or ⌃ they work in the list and the open mail only." } else { "Click a key to change it, + to add one. Without Ctrl they work in the list and the open mail only." }.into()).text_xs()))
+            .child(v_flex().gap_1().child(find).child(muted(if cfg!(target_os = "macos") { t!("Click a key to change it, + to add one. Without ⌘ or ⌃ they work in the list and the open mail only.") } else { t!("Click a key to change it, + to add one. Without Ctrl they work in the list and the open mail only.") }.into()).text_xs()))
             .child(list)
     }
 
@@ -211,40 +211,40 @@ impl Settings {
         match self.keying.as_ref()?.question.as_ref()? {
             Question::No(why) => Some(frame(c.danger).child(why.clone()).child(h_flex().child(cancel("OK", cx)))),
             Question::Taken { row, keys, new, from, warn } => {
-                let mut says: Vec<String> = from.iter().map(|(id, k)| { let (k, name) = (keys::pretty(k), self.key_name(id, cx)); if k.len() > keys::pretty(new).len() { format!("{k} begins with it and does “{name}”.") } else { format!("{k} already does “{name}”.") } }).collect();
-                if says.len() > 3 { let more = says.len() - 2; says.truncate(2); says.push(format!("So do {more} more.")) }
+                let mut says: Vec<String> = from.iter().map(|(id, k)| { let (k, name) = (keys::pretty(k), self.key_name(id, cx)); if k.len() > keys::pretty(new).len() { t!("{k} begins with it and does “{name}”.") } else { t!("{k} already does “{name}”.") } }).collect();
+                if says.len() > 3 { let more = says.len() - 2; says.truncate(2); says.push(t!("So do {more} more.")) }
                 says.extend(warn.map(|w| w.to_string()));
                 let (row, keys) = (row.clone(), keys.clone());
-                Some(frame(c.warning).child(div().font_weight(FontWeight::MEDIUM).child(format!("{} for “{}”", keys::pretty(new), row.label))).children(says)
-                    .child(h_flex().gap_2().child(Button::new("keys-replace").small().primary().label(if from.is_empty() { "Use it anyway" } else { "Replace" }).on_click(cx.listener(move |this, _, _, cx| this.use_keys(keys::give(&row, keys.clone()), cx)))).child(cancel("Cancel", cx))))
+                Some(frame(c.warning).child(div().font_weight(FontWeight::MEDIUM).child(t!("{} for “{}”", keys::pretty(new), row.shown()))).children(says)
+                    .child(h_flex().gap_2().child(Button::new("keys-replace").small().primary().label(if from.is_empty() { t!("Use it anyway") } else { t!("Replace") }).on_click(cx.listener(move |this, _, _, cx| this.use_keys(keys::give(&row, keys.clone()), cx)))).child(cancel(t!("Cancel"), cx))))
             }
             _ => None,
         }
     }
 
-    fn key_name(&self, id: &str, cx: &App) -> SharedString { self.keying.as_ref().and_then(|k| k.more.iter().find(|r| r.id == id)).map_or_else(|| name(id, cx), |r| r.label.clone()) }
+    fn key_name(&self, id: &str, cx: &App) -> SharedString { self.keying.as_ref().and_then(|k| k.more.iter().find(|r| r.id == id)).map_or_else(|| name(id, cx), |r| r.shown()) }
 
     fn key_line(&self, r: &Row, changed: bool, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
         let Some(k) = &self.keying else { return div() };
         let id = |what: &str| SharedString::from(format!("{what}-{}", r.id));
         let recording = k.recording.as_ref().filter(|x| x.row.as_ref().is_some_and(|x| x.id == r.id));
-        let pressing = |x: &Recording| div().flex_none().px_2().rounded_md().border_1().border_color(c.primary).text_xs().line_height(px(20.)).child(if x.strokes.is_empty() { "Press keys, esc to cancel".to_string() } else { format!("{} …", keys::pretty(&x.strokes.join(" "))) });
-        let mut line = h_flex().min_h(px(30.)).gap_1().child(div().flex_1().min_w_0().truncate().child(r.label.clone()));
+        let pressing = |x: &Recording| div().flex_none().px_2().rounded_md().border_1().border_color(c.primary).text_xs().line_height(px(20.)).child(if x.strokes.is_empty() { t!("Press keys, esc to cancel").to_string() } else { format!("{} …", keys::pretty(&x.strokes.join(" "))) });
+        let mut line = h_flex().min_h(px(30.)).gap_1().child(div().flex_1().min_w_0().truncate().child(r.shown()));
         for key in keys::of(&r.id) {
             if let Some(x) = recording.filter(|x| x.instead_of.as_ref() == Some(&key)) { line = line.child(pressing(x)); continue }
             let (row, old, shown) = (r.clone(), key.clone(), keys::pretty(&key));
             let (gone, rest) = (r.clone(), key.clone());
             line = line.child(h_flex().flex_none().h(px(22.)).rounded_md().border_1().border_color(c.border).bg(c.muted).text_xs()
-                .child(div().id(id(&format!("key-{key}"))).role(gpui_kit::Role::Button).aria_label(format!("Change {shown} for {}", r.label)).px_2().cursor_pointer().hover(|s| s.text_color(c.primary)).child(shown.clone())
+                .child(div().id(id(&format!("key-{key}"))).role(gpui_kit::Role::Button).aria_label(t!("Change {shown} for {}", r.shown())).px_2().cursor_pointer().hover(|s| s.text_color(c.primary)).child(shown.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.record(Some(row.clone()), Some(old.clone()), cx))).test_support())
-                .child(div().id(id(&format!("off-{key}"))).role(gpui_kit::Role::Button).aria_label(format!("Remove {shown} from {}", r.label)).pr_1().cursor_pointer().text_color(c.muted_foreground).hover(|s| s.text_color(c.danger)).child(Icon::new(IconName::X).size(px(11.)))
+                .child(div().id(id(&format!("off-{key}"))).role(gpui_kit::Role::Button).aria_label(t!("Remove {shown} from {}", r.shown())).pr_1().cursor_pointer().text_color(c.muted_foreground).hover(|s| s.text_color(c.danger)).child(Icon::new(IconName::X).size(px(11.)))
                     .on_click(cx.listener(move |this, _, _, cx| { let keys = keys::of(&gone.id).into_iter().filter(|k| *k != rest).collect(); this.use_keys(keys::give(&gone, keys), cx) })).test_support()));
         }
         if let Some(x) = recording.filter(|x| x.instead_of.is_none()) { line = line.child(pressing(x)) }
         let (add, back) = (r.clone(), r.clone());
-        line = line.child(Button::new(id("add")).xsmall().ghost().icon(IconName::Plus).accessibility_label(format!("Add a key for {}", r.label)).tooltip("Add a key").on_click(cx.listener(move |this, _, _, cx| this.record(Some(add.clone()), None, cx))))
-            .when(changed, |d| d.child(Button::new(id("reset")).xsmall().ghost().label("Reset").accessibility_label(format!("Reset {}", r.label)).on_click(cx.listener(move |this, _, _, cx| this.reset_keys(&back, cx)))));
+        line = line.child(Button::new(id("add")).xsmall().ghost().icon(IconName::Plus).accessibility_label(t!("Add a key for {}", r.shown())).tooltip(t!("Add a key")).on_click(cx.listener(move |this, _, _, cx| this.record(Some(add.clone()), None, cx))))
+            .when(changed, |d| d.child(Button::new(id("reset")).xsmall().ghost().label(t!("Reset")).accessibility_label(t!("Reset {}", r.shown())).on_click(cx.listener(move |this, _, _, cx| this.reset_keys(&back, cx)))));
         v_flex().border_b_1().border_color(c.border.opacity(0.5)).child(line)
     }
 }

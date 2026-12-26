@@ -3,7 +3,7 @@
 
 use crate::{imap::{Item, Val}, one_line};
 use base64::{prelude::BASE64_STANDARD, Engine as _};
-use ugot_core::{now_ms, Address, Attachment, Automatic, IncomingMessage, Role};
+use ugot_core::{actions::DirtyMessage, alike, now_ms, Address, Attachment, Automatic, IncomingMessage, Message, Role};
 use mail_parser::{decoders::html::html_to_text, MessageParser, MimeHeaders, PartType};
 use sha2::{Digest, Sha256};
 
@@ -19,10 +19,21 @@ pub struct Place { pub account_id: i64, pub folder_id: i64, pub role: Role }
 pub fn read(place: &Place, item: &mut Item) -> Option<IncomingMessage> {
     let source = item.body()?;
     let (parts, inline) = item.get("BODYSTRUCTURE").map(files).unwrap_or_default();
-    let received = item.get("INTERNALDATE").and_then(|v| internal_date(&v.text()));
+    let received = received(item);
     let blank = IncomingMessage { uid: item.uid(), seen: item.flag("\\Seen"), flagged: item.flag("\\Flagged"), date: received.unwrap_or_else(now_ms).min(now_ms()), attachments: parts, ..blank(place, &source) };
     Some(careful(&source, blank, Some(inline)))
 }
+
+/// Whether what was just read is the message that was chosen. If that was found by its id alone, the text counts as well.
+pub fn is_chosen(m: &DirtyMessage, known: &Message, r: &IncomingMessage) -> bool {
+    let id = if is_made_up(&m.message_id) { is_made_up(&r.message_id) && !m.traced } else { r.message_id == m.message_id };
+    // A date in the future is shown as that of now.
+    let date = r.date == known.date || r.date > now_ms() - 60_000;
+    id && date && r.from.email.eq_ignore_ascii_case(&known.from.email) && alike(&r.subject, &known.subject) && (!m.traced || alike(&r.text, &known.text))
+}
+
+/// When the server got it.
+pub fn received(item: &Item) -> Option<i64> { item.get("INTERNALDATE").and_then(|v| internal_date(&v.text())) }
 
 fn blank(place: &Place, source: &[u8]) -> IncomingMessage {
     let hash: String = Sha256::digest(source).iter().take(16).map(|b| format!("{b:02x}")).collect();

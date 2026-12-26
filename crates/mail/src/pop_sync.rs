@@ -43,12 +43,14 @@ fn place(shared: &Shared, account_id: i64, role: Role) -> Result<mime::Place> {
 pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &mut usize) -> Result<std::convert::Infallible> {
     loop {
         wake.asked();
+        shared.check_begins(account.id);
         // Between two parts of a long pass, whoever waits for an attachment gets a turn.
         let notice = loop { if let Some(notice) = pass(shared, account).await? { break notice; } };
         *passes += 1;
         shared.store.prune()?;
-        shared.store.set_account_status(account.id, AccountStatus::Ok, notice.or_else(|| shared.cannot_send(account.id)).as_deref())?;
+        shared.store.set_account_status(account.id, AccountStatus::Ok, notice.clone().or_else(|| shared.cannot_send(account.id)).as_deref())?;
         shared.received(account.id);
+        shared.check_done(account.id, notice);
         let _ = timeout(shared.services.pace.poll, wake.asked_for()).await;
     }
 }
@@ -63,6 +65,7 @@ async fn pass(shared: &Shared, account: &Account) -> Result<Option<Option<String
     let turn = shared.turn(&account.settings);
     let _inside = turn.wait().await;
     let mut pop = shared.pop(account).await?;
+    shared.check_at(account.id, Role::Inbox, "");
     let known = store.remote(account.id)?;
     let mut listed = HashSet::new();
     let mut new: Vec<(u32, String)> = pop.list().await?.into_iter().filter(|(_, id)| listed.insert(id.clone()) && !known.contains_key(id)).collect();
@@ -91,6 +94,7 @@ async fn pass(shared: &Shared, account: &Account) -> Result<Option<Option<String
         }
         let size = sizes.get(&n).copied().unwrap_or(0);
         let raw = if size > MAX_MESSAGE { pop.top(n, 5000).await?.ok_or_else(|| Error::Server(String::new())) } else { pop.fetch(n, MAX_MESSAGE).await };
+        shared.check_moves(account.id);
         let raw = match raw {
             Ok(raw) => raw,
             // One damaged message must not hold up the others. It is asked for again next time.
@@ -105,18 +109,18 @@ async fn pass(shared: &Shared, account: &Account) -> Result<Option<Option<String
         if let Some((id, _)) = before { if store.source(id)?.is_none() { store.set_attachments(id, &m.attachments)?; } }
         let row = new.or(store.find_message(account.id, &m.message_id)?.map(|(id, _)| id));
         store.link_remote(account.id, &id, row)?;
-        if let Some(id) = new.filter(|_| !first) { store.announce(id)?; }
+        if let Some(id) = new.filter(|_| !first) { store.announce(id)?; shared.check_brings(account.id); }
         if !first || shown.elapsed() > Duration::from_millis(500) { if first { shared.fetching(account.id, total - it.len(), total); } store.emit(Event::Changed); shown = Instant::now(); }
         if turn.wanted() { pop.quit().await; store.emit(Event::Changed); return Ok(None); }
     }
     pop.quit().await;
     if first { store.set_folder_progress(inbox.id, 1)?; store.emit(Event::Changed); }
-    Ok(Some((left_out > 0).then(|| format!("The mail server could not deliver {left_out} message{}", if left_out == 1 { "" } else { "s" }))))
+    Ok(Some((left_out > 0).then(|| n!(left_out, "The mail server could not deliver {n} message", "The mail server could not deliver {n} messages"))))
 }
 
 /// The whole message from the server.
 pub async fn source(shared: &Shared, account: &Account, message_id: i64) -> Result<Vec<u8>> {
-    let gone = || Error::Server("The mail server no longer has this message, so its attachments cannot be downloaded".into());
+    let gone = || Error::Server(t!("The mail server no longer has this message, so its attachments cannot be downloaded").into());
     let names = shared.store.remote_of(message_id)?;
     if names.is_empty() { return Err(gone()); }
     let turn = shared.turn(&account.settings);

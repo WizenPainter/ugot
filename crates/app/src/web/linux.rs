@@ -8,8 +8,8 @@ use ugot_page::{line, Ask, Told};
 
 /// WebKitGTK does not tell, so our script is asked.
 pub const ASK_POINTER: bool = true;
-const MISSING: &str = "WebKitGTK is not installed";
-const PLAIN: &str = "Mail is shown as plain text, because WebKitGTK is missing. Install webkit2gtk-4.1 (on Debian and Ubuntu libwebkit2gtk-4.1-0) and open Ugot again";
+const MISSING: &str = ugot_core::lang::mark("WebKitGTK is not installed");
+const PLAIN: &str = ugot_core::lang::mark("Mail is shown as plain text, because WebKitGTK is missing. Install webkit2gtk-4.1 (on Debian and Ubuntu libwebkit2gtk-4.1-0) and open Ugot again");
 
 pub struct Engine(mpsc::Sender<Ask>);
 
@@ -30,13 +30,13 @@ fn memory() -> std::io::Result<File> {
 
 impl Engine {
     pub fn start() -> Result<(Self, UnboundedReceiver<From>), String> {
-        let program = program().ok_or("Mail is shown as plain text, because the program ugot-page is missing beside Ugot")?;
-        let memory = memory().map_err(|e| format!("Mail is shown as plain text: {e}"))?;
+        let program = program().ok_or(t!("Mail is shown as plain text, because the program ugot-page is missing beside Ugot"))?;
+        let memory = memory().map_err(|e| t!("Mail is shown as plain text: {e}"))?;
         let mut child = Command::new(program).arg(memory.as_raw_fd().to_string())
             // Sizes are ours to decide, and the page has nothing to tell a screen reader that the window does not.
             .env("GDK_SCALE", "1").env("GDK_DPI_SCALE", "1").env("NO_AT_BRIDGE", "1").env_remove("GTK_MODULES")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Mail is shown as plain text: {e}"))?;
-        let (Some(mut to), Some(out), Some(mut err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err("Mail is shown as plain text".into()) };
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| t!("Mail is shown as plain text: {e}"))?;
+        let (Some(mut to), Some(out), Some(mut err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err(t!("Mail is shown as plain text").into()) };
         let (ask, asks) = mpsc::channel::<Ask>();
         let (tell, from) = unbounded();
         std::thread::spawn(move || for a in asks { if to.write_all(line(&a).as_bytes()).and_then(|()| to.flush()).is_err() { break } });
@@ -46,7 +46,7 @@ impl Engine {
             hear(out, &memory, &tell);
             let _ = child.wait();
             let last = said.join().unwrap_or_default();
-            let _ = tell.unbounded_send(From::Told(Told::Gone(if last.contains("shared libraries") { log::warn!("{MISSING}: {last}"); PLAIN.into() } else { format!("Mail is shown as plain text, because the page could not be drawn. {last}") })));
+            let _ = tell.unbounded_send(From::Told(Told::Gone(if last.contains("shared libraries") { log::warn!("{MISSING}: {last}"); ugot_core::lang::tr(PLAIN).into() } else { t!("Mail is shown as plain text, because the page could not be drawn. {last}") })));
         });
         Ok((Self(ask), from))
     }

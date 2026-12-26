@@ -14,6 +14,18 @@ pub fn home() -> PathBuf { PathBuf::from(std::env::var_os("HOME").unwrap_or_defa
 pub fn support() -> PathBuf { base("XDG_DATA_HOME", ".local/share") }
 pub fn config() -> PathBuf { base("XDG_CONFIG_HOME", ".config") }
 /// As it was given when the account on this computer was made.
+/// Asks before the app is there, in a window of its own. The toolkit starts only once in a process, so the answer starts Ugot again.
+pub fn sure(title: &str, text: &str, yes: &str, _no: &str) -> bool {
+    const ANSWERED: &str = "UGOT_WITHOUT_A_COPY";
+    if std::env::var_os(ANSWERED).is_some() { return true }
+    crate::background::ask(title.into(), text.into(), Some((yes.into(), || {
+        use std::os::unix::process::CommandExt;
+        let Ok(me) = std::env::current_exe() else { return };
+        let e = std::process::Command::new(me).args(std::env::args_os().skip(1)).env(ANSWERED, "1").exec();
+        eprintln!("{e}");
+    })))
+}
+
 pub fn full_name() -> String {
     let me = std::env::var("USER").unwrap_or_default();
     let all = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -27,6 +39,8 @@ pub fn downloads() -> PathBuf {
 }
 
 /// Wayland and X11 do not tell.
+/// Desktops say it in different ways, or not at all.
+pub fn less_motion() -> bool { false }
 pub fn key_waited() -> Duration { Duration::ZERO }
 pub fn movable(_: bool) {}
 
@@ -39,7 +53,7 @@ pub fn copy_file(p: &Path) -> Result<(), String> {
     let path: String = p.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mut c = if wayland { let mut c = Command::new("wl-copy"); c.args(["--type", "text/uri-list"]); c } else { let mut c = Command::new("xclip"); c.args(["-selection", "clipboard", "-t", "text/uri-list"]); c };
-    let missing = format!("To copy files, install {}", if wayland { "wl-clipboard" } else { "xclip" });
+    let missing = t!("To copy files, install {}", if wayland { "wl-clipboard" } else { "xclip" });
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| missing)?;
     if let Some(mut i) = child.stdin.take() { i.write_all(format!("file://{path}\r\n").as_bytes()).map_err(|e| e.to_string())? }
     std::thread::spawn(move || child.wait());
@@ -72,7 +86,7 @@ pub fn program() -> std::io::Result<std::path::PathBuf> { std::env::current_exe(
 pub fn default_mail_app() -> Option<(String, bool)> {
     let own = format!("{APP}.desktop");
     entry(&own)?;
-    let Some(now) = chosen() else { return Some(("no app".into(), false)) };
+    let Some(now) = chosen() else { return Some((t!("no app").into(), false)) };
     let name = entry(&now).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| value(&t, "[Desktop Entry]", "Name")).unwrap_or_else(|| now.trim_end_matches(".desktop").into());
     Some((name, now == own))
 }
@@ -80,8 +94,8 @@ pub fn default_mail_app() -> Option<(String, bool)> {
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
     let r = Command::new("xdg-mime").args(["default", &format!("{APP}.desktop"), MAILTO]).stdin(Stdio::null()).output();
     done(match r {
-        Err(_) => Some("To change this, install xdg-utils".into()),
-        Ok(o) if !o.status.success() => Some(format!("The system refused: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("it gave no reason"))),
+        Err(_) => Some(t!("To change this, install xdg-utils").into()),
+        Ok(o) if !o.status.success() => Some(t!("The system refused: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or(t!("it gave no reason")))),
         Ok(_) => None,
     })
 }

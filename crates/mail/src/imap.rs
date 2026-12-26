@@ -1,6 +1,8 @@
 //! A small IMAP client. It reads any server's answers into plain values with a
 //! bound on everything, and never gives up on a response it does not understand.
 
+pub mod erase;
+
 use crate::{WEB_LOGIN, 
     net::{patience, Conn},
     Error, Result,
@@ -155,7 +157,7 @@ pub struct Reply {
 }
 impl Reply {
     pub fn expect(self, what: &str) -> Result<Self> {
-        if self.ok { Ok(self) } else { Err(Error::Server(format!("{what}: {}", if self.text.is_empty() { "refused by the server" } else { &self.text }))) }
+        if self.ok { Ok(self) } else { Err(Error::Server(format!("{what}: {}", if self.text.is_empty() { t!("refused by the server") } else { &self.text }))) }
     }
     pub fn code(&self, name: &str) -> Option<&[Val]> { self.codes.iter().find(|c| c.first().is_some_and(|v| v.is(name))).map(|c| &c[1..]) }
     fn untagged<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [Val]> {
@@ -164,7 +166,8 @@ impl Reply {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Selected { pub validity: u32, pub next: Option<u32>, pub exists: u32 }
+pub struct Selected { pub validity: u32, pub next: Option<u32>, /// `None` when the server did not say, which is not the same as none.
+    pub exists: Option<u32> }
 
 /// The attributes of one message in a FETCH answer.
 pub struct Item(HashMap<String, Val>);
@@ -189,7 +192,10 @@ pub enum Auth { Password(String), Token(String) }
 
 pub fn xoauth2(user: &str, token: &str) -> String { BASE64_STANDARD.encode(format!("user={user}\x01auth=Bearer {token}\x01\x01")) }
 
-pub struct Imap { conn: Conn, tag: u32, caps: HashSet<String>, exists: u32, current: Option<String> }
+pub struct Imap { conn: Conn, tag: u32, caps: HashSet<String>, exists: Option<u32>, current: Option<String>, /// Of the open folder. `None` when the server did not say, and then its numbers prove nothing.
+    pub validity: Option<u32>, /// Proton Mail Bridge names its engine in the greeting.
+    pub gluon: bool, /// An answer was left half read, so what comes next cannot be told apart from it.
+    pub lost: bool }
 
 impl Imap {
     pub async fn connect(ep: &Endpoint, user: &str, auth: &Auth) -> Result<Self> {
@@ -200,18 +206,19 @@ impl Imap {
 
     /// Everything up to the sign-in, encrypted as `ep` asks.
     pub async fn reach(ep: &Endpoint) -> Result<Self> {
-        let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: 0, current: None };
+        let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: None, current: None, validity: None, gluon: false, lost: false };
         let greeting = match c.response().await? {
             Some(Response::Status { status, text, code, .. }) => {
-                if status == "BYE" { return Err(Error::Busy(format!("the server is not taking connections: {text}"))); }
+                if status == "BYE" { return Err(Error::Busy(t!("the server is not taking connections: {text}"))); }
                 c.learn(&[code]);
+                c.gluon = text.contains("gluon session ID");
                 status
             }
-            _ => return Err(Error::Server("this does not look like an IMAP server".into())),
+            _ => return Err(Error::Server(t!("this does not look like an IMAP server").into())),
         };
         if ep.security == Security::StartTls {
             // A session that is already signed in cannot be ours: someone is in between.
-            if greeting == "PREAUTH" || !c.run(Cmd::new("STARTTLS")).await?.ok { return Err(Error::Server("the server does not offer an encrypted connection".into())); }
+            if greeting == "PREAUTH" || !c.run(Cmd::new("STARTTLS")).await?.ok { return Err(Error::Server(t!("the server does not offer an encrypted connection").into())); }
             c.conn = c.conn.upgrade().await?;
             c.caps.clear();
         }
@@ -247,7 +254,7 @@ impl Imap {
             while !self.collect(&tag, &mut r).await? { self.conn.send(format!("{}\r\n", pending.take().unwrap_or_default()).as_bytes()).await?; }
             r
         } else if self.has("LOGINDISABLED") {
-            return Err(Error::Server("the server does not accept passwords on this connection".into()));
+            return Err(Error::Server(t!("the server does not accept passwords on this connection").into()));
         } else {
             let Auth::Password(p) = auth else { unreachable!("tokens are handled above") };
             self.run(Cmd::new("LOGIN ").string(user).raw(" ").string(p)).await?
@@ -255,13 +262,22 @@ impl Imap {
         if !r.ok {
             let busy = ["UNAVAILABLE", "INUSE", "LIMIT", "SERVERBUG"].iter().any(|c| r.code(c).is_some()) || r.text.to_lowercase().contains("too many");
             if r.code("WEBALERT").is_some() { return Err(Error::SignIn(WEB_LOGIN.into())); }
-            return Err(if busy { Error::Busy(r.text) } else { Error::SignIn(format!("The mail server refused this sign-in ({})", r.text)) });
+            return Err(if busy { Error::Busy(r.text) } else { Error::SignIn(t!("The mail server refused this sign-in ({})", r.text)) });
         }
         self.caps.clear();
         self.learn(&r.codes);
         self.learn(&r.data);
         if self.caps.is_empty() { self.capability().await?; }
+        // 163, 126 and yeah.net open no folder for a program that has not said its name. What the server thinks of it does not matter.
+        if self.has("ID") { self.run(Cmd::new(concat!("ID (\"name\" \"Ugot\" \"version\" \"", env!("CARGO_PKG_VERSION"), "\" \"vendor\" \"Ugot\")"))).await?; }
         Ok(())
+    }
+
+    /// The port of the page of a Ugot Server, which it tells whoever asks who it is, also before the sign-in.
+    pub async fn page_port(&mut self) -> Option<u16> {
+        if !self.has("ID") { return None }
+        let r = self.run(Cmd::new("ID (\"name\" \"Ugot\")")).await.ok()?;
+        page_port(r.data.iter().find(|d| d.first().is_some_and(|v| v.is("ID")))?.get(1)?.list())
     }
 
     fn next_tag(&mut self) -> String { self.tag += 1; format!("C{}", self.tag) }
@@ -289,7 +305,7 @@ impl Imap {
             let (n, response) = self.read().await?;
             // Small responses take far more room in memory than on the wire.
             size += n + 128;
-            if size > MAX_REPLY { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+            if size > MAX_REPLY { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
             match response {
                 None => r.skipped += 1,
                 Some(Response::Continue) => return Ok(false),
@@ -297,23 +313,31 @@ impl Imap {
                 Some(Response::Status { tag: t, status, code, text }) => {
                     if !code.is_empty() { r.codes.push(code); }
                     if t == tag { r.ok = status == "OK"; r.text = text; return Ok(true); }
-                    if status == "BYE" { return Err(Error::Network(format!("the server ended the session: {text}"))); }
+                    if status == "BYE" { return Err(Error::Network(t!("the server ended the session: {text}"))); }
                 }
             }
         }
     }
 
+    /// Everything but what erases, see [`erase`].
     pub async fn run(&mut self, cmd: Cmd) -> Result<Reply> {
+        if erase::erases(&cmd.0) { return Err(Error::Invalid("erasing takes a proof".into())); }
+        self.send(cmd).await
+    }
+    async fn send(&mut self, cmd: Cmd) -> Result<Reply> {
+        if self.lost { return Err(Error::Network(t!("the server sent more than Ugot accepts").into())); }
+        self.lost = true;
         let tag = self.next_tag();
         let mut r = Reply::default();
         let mut parts = cmd.0;
         parts[0].splice(0..0, format!("{tag} ").into_bytes());
         parts.last_mut().expect("never empty").extend_from_slice(b"\r\n");
         for (i, part) in parts.iter().enumerate() {
-            if i > 0 && self.collect(&tag, &mut r).await? { return Ok(r); }
+            if i > 0 && self.collect(&tag, &mut r).await? { self.lost = false; return Ok(r); }
             self.conn.send(part).await?;
         }
         while !self.collect(&tag, &mut r).await? {}
+        self.lost = false;
         Ok(r)
     }
 
@@ -326,13 +350,13 @@ impl Imap {
         Ok(())
     }
     async fn open(&mut self, verb: &str, path: &str) -> Result<Selected> {
-        self.current = None;
+        (self.current, self.validity) = (None, None);
         let r = self.run(Cmd::new(format!("{verb} ")).string(path)).await?.expect("Could not open a folder")?;
         self.current = Some(path.into());
         let code = |n| r.code(n).and_then(|c| c.first()).and_then(Val::num);
-        let exists = r.data.iter().rev().find(|d| d.get(1).is_some_and(|v| v.is("EXISTS"))).and_then(|d| d[0].num());
-        self.exists = exists.unwrap_or(0);
-        Ok(Selected { validity: code("UIDVALIDITY").unwrap_or(1), next: code("UIDNEXT"), exists: self.exists })
+        self.exists = r.data.iter().rev().find(|d| d.get(1).is_some_and(|v| v.is("EXISTS"))).and_then(|d| d[0].num());
+        self.validity = code("UIDVALIDITY");
+        Ok(Selected { validity: self.validity.unwrap_or(1), next: code("UIDNEXT"), exists: self.exists })
     }
 
     pub async fn list(&mut self) -> Result<Vec<ListEntry>> {
@@ -352,39 +376,57 @@ impl Imap {
         cmd.last().extend_from_slice(&criteria.0[0]);
         cmd.0.extend_from_slice(&criteria.0[1..]);
         let r = self.run(cmd).await?.expect("Could not search a folder")?;
-        if r.skipped > 0 { return Err(Error::Server("the search result could not be read".into())); }
+        if r.skipped > 0 { return Err(Error::Server(t!("the search result could not be read").into())); }
         let mut v: Vec<u32> = r.untagged("SEARCH").flatten().filter_map(Val::num).collect();
         v.sort_unstable();
         v.dedup();
         Ok(v)
     }
 
+    /// The messages after `last` in this folder, which `at` tells about. Some servers also name the last one, however old.
+    ///
+    /// Proton Mail Bridge refuses to look for numbers in an empty folder: "no such message". It is not asked then, and if it
+    /// refuses all the same, that proves nothing. The folder is opened again, and only a count of zero means that it is empty.
+    pub async fn after(&mut self, path: &str, at: &mut Selected, last: u32) -> Result<Vec<u32>> {
+        if at.exists == Some(0) { return Ok(vec![]); }
+        match self.search(Cmd::new(format!("UID {}:*", last.saturating_add(1)))).await {
+            Err(Error::Server(why)) => {
+                let now = self.select(path).await?;
+                if now.exists != Some(0) || now.validity != at.validity { return Err(Error::Server(why)); }
+                *at = now;
+                Ok(vec![])
+            }
+            r => r,
+        }
+    }
+
     /// The messages that came back, and how many answers could not be read.
     pub async fn fetch(&mut self, set: &str, items: &str) -> Result<(Vec<Item>, usize)> {
         let r = self.run(Cmd::new(format!("UID FETCH {set} {items}"))).await?.expect("Could not read messages")?;
-        let mut out: Vec<Item> = vec![];
+        let (mut out, mut skipped): (Vec<Item>, usize) = (vec![], r.skipped);
         for d in r.data {
             if !d.get(1).is_some_and(|v| v.is("FETCH")) { continue; }
-            let Some(Val::List(attrs)) = d.into_iter().nth(2) else { continue };
+            let Some(Val::List(attrs)) = d.into_iter().nth(2) else { skipped += 1; continue };
             let mut map = HashMap::new();
             let mut it = attrs.into_iter();
             while let (Some(k), Some(v)) = (it.next(), it.next()) { map.insert(k.text().to_ascii_uppercase(), v); }
             let item = Item(map);
-            if item.uid() != 0 { out.push(item); }
+            // Without a number it is news about flags that nobody asked for, or an answer that cannot be read.
+            if item.uid() != 0 { out.push(item); } else if item.0.keys().any(|k| k != "FLAGS" && k != "MODSEQ") { skipped += 1; }
         }
-        Ok((out, r.skipped))
+        Ok((out, skipped))
     }
 
     /// Rests until the server reports news, `wake` fires or `limit` passes.
     pub async fn idle(&mut self, wake: &Notify, limit: Duration) -> Result<()> {
         if !self.has("IDLE") {
             tokio::select! { _ = wake.notified() => {} _ = sleep(limit) => {} }
-            let alive = timeout(patience().min(QUICK), self.run(Cmd::new("NOOP"))).await.unwrap_or_else(|_| Err(Error::Network("the server stopped answering".into())));
+            let alive = timeout(patience().min(QUICK), self.run(Cmd::new("NOOP"))).await.unwrap_or_else(|_| Err(Error::Network(t!("the server stopped answering").into())));
             return alive.map(drop);
         }
         // Some servers repeat the current count when IDLE starts; that is not news.
         let exists = self.exists;
-        let news = |r: &Reply| r.data.iter().any(|d| d.get(1).is_some_and(|v| v.is("EXPUNGE") || v.is("FETCH") || v.is("EXISTS") && d[0].num() != Some(exists)));
+        let news = |r: &Reply| r.data.iter().any(|d| d.get(1).is_some_and(|v| v.is("EXPUNGE") || v.is("FETCH") || v.is("EXISTS") && d[0].num() != exists));
         let tag = self.next_tag();
         let mut r = Reply::default();
         self.conn.send(format!("{tag} IDLE\r\n").as_bytes()).await?;
@@ -399,7 +441,7 @@ impl Imap {
             tokio::select! {
                 got = self.conn.readable() => {
                     got?;
-                    match timeout(patience(), self.read()).await.map_err(|_| Error::Network("the server stopped answering".into()))??.1 {
+                    match timeout(patience(), self.read()).await.map_err(|_| Error::Network(t!("the server stopped answering").into()))??.1 {
                         Some(Response::Data(d)) => r.data = vec![d],
                         Some(Response::Status { status, text, .. }) if status == "BYE" => return Err(Error::Network(text)),
                         _ => {}
@@ -411,9 +453,15 @@ impl Imap {
         }
         self.conn.send(b"DONE\r\n").await?;
         let done = async { while !self.collect(&tag, &mut r).await? {} Ok(()) };
-        timeout(patience().min(QUICK), done).await.unwrap_or_else(|_| Err(Error::Network("the server stopped answering".into())))
+        timeout(patience().min(QUICK), done).await.unwrap_or_else(|_| Err(Error::Network(t!("the server stopped answering").into())))
     }
 }
+
+/// The UIDVALIDITY of the folder that they were copied to.
+pub fn copied_under(r: &Reply) -> Option<u32> { r.codes.iter().find(|c| c.len() >= 4 && c[0].is("COPYUID")).and_then(|c| c[1].num()) }
+
+/// The Message-ID in the ENVELOPE.
+pub fn envelope_id(i: &Item) -> Option<String> { crate::mime::message_id(&i.get("ENVELOPE")?.list().get(9)?.text()) }
 
 /// `[1, 2, 3, 7]` → `1:3,7`
 pub fn uid_set(uids: &[u32]) -> String {
@@ -447,11 +495,23 @@ pub fn copied_uids(r: &Reply) -> Option<HashMap<u32, u32>> {
     map
 }
 
+fn page_port(says: &[Val]) -> Option<u16> {
+    let of = |name: &str| says.chunks_exact(2).find(|p| p[0].text().eq_ignore_ascii_case(name)).map(|p| p[1].text());
+    (of("name")? == "Ugot Server").then(|| of("page-port")?.parse().ok().filter(|p| *p != 0))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn data(s: &str) -> Option<Vec<Val>> { if let Some(Response::Data(d)) = parse(s.as_bytes()) { Some(d) } else { None } }
+
+    #[test]
+    fn where_a_server_says_its_page_is() {
+        let p = |s: &str| page_port(data(&format!("* ID {s}\r\n")).unwrap()[1].list());
+        assert_eq!(p(r#"("name" "Ugot Server" "page-port" "9443")"#), Some(9443));
+        for no in [r#"("name" "Ugot Server")"#, r#"("name" "Other" "page-port" "9443")"#, r#"("name" "Ugot Server" "page-port" "0")"#, r#"("name" "Ugot Server" "page-port" "99999")"#, r#"("name" "Ugot Server" "page-port" "evil.example:443")"#, r#"("name" "Ugot Server" "page-port")"#, "NIL", "()"] { assert_eq!(p(no), None, "{no}") }
+    }
 
     #[test]
     fn reads_what_servers_send() {
@@ -471,6 +531,38 @@ mod tests {
         assert_eq!(data(&format!("* X {}", "(".repeat(1_000_000))), None);
         assert_eq!(copied_uids(&Reply { codes: vec![vec![Val::Atom("COPYUID".into()), Val::Atom("1".into()), Val::Atom("1:4294967295".into()), Val::Atom("1".into())]], ..Default::default() }), None);
         assert_eq!(literal_len(b"x {-1}\r\n"), None);
+    }
+
+    /// Bridge answers "no such message" in an empty folder. The same words about a folder with mail in it must never read as "empty".
+    #[tokio::test]
+    async fn only_a_count_of_zero_means_empty() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        // How many messages each SELECT tells of, and what comes of the search.
+        for (counts, asks, empty) in [(&["0"][..], 0, true), (&["3", "0"], 1, true), (&["3", "3"], 1, false), (&["", ""], 1, false), (&["", "0"], 1, true)] {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let ep = Endpoint::new("127.0.0.1", server.local_addr().unwrap().port(), Security::None);
+            let serve = tokio::spawn(async move {
+                let mut c = BufReader::new(server.accept().await.unwrap().0);
+                c.write_all(b"* OK [CAPABILITY IMAP4rev1] Hello\r\n").await.unwrap();
+                let (mut line, mut n, mut asked) = (String::new(), 0, 0);
+                while { line.clear(); c.read_line(&mut line).await.unwrap_or(0) > 0 } {
+                    let tag = line.split(' ').next().unwrap();
+                    let answer = if line.contains("SELECT") {
+                        n += 1;
+                        let count = counts[n - 1];
+                        format!("{}* OK [UIDVALIDITY 7] Ok\r\n{tag} OK Done\r\n", if count.is_empty() { String::new() } else { format!("* {count} EXISTS\r\n") })
+                    } else { asked += 1; format!("{tag} NO no such message\r\n") };
+                    c.write_all(answer.as_bytes()).await.unwrap();
+                }
+                (n, asked)
+            });
+            let mut imap = Imap::reach(&ep).await.unwrap();
+            let mut at = imap.select("INBOX").await.unwrap();
+            let got = imap.after("INBOX", &mut at, 4).await;
+            assert_eq!((got.is_ok_and(|v| v.is_empty()), at.exists == Some(0)), (empty, empty), "{counts:?}");
+            drop(imap);
+            assert_eq!(serve.await.unwrap(), (counts.len(), asks), "{counts:?}");
+        }
     }
 
     #[test]

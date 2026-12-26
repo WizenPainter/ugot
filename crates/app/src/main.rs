@@ -3,6 +3,9 @@
 
 extern crate gpui_kit as gpui;
 
+#[macro_use]
+extern crate ugot_say;
+
 mod ai_apps;
 mod app;
 #[cfg(not(target_os = "macos"))]
@@ -22,6 +25,8 @@ mod notify;
 mod print;
 #[cfg(all(feature = "driver", target_os = "macos"))]
 mod real;
+#[cfg(target_os = "macos")]
+mod placed;
 mod scripts;
 mod selection;
 mod snippets;
@@ -87,8 +92,25 @@ fn open_store(secrets: &dyn SecretStore) -> ugot_core::Result<Store> {
     #[cfg(target_os = "linux")]
     private(&data_dir()).map_err(|e| ugot_core::Error::Invalid(format!("{}: {e}", data_dir().display())))?;
     let key = secrets::database_key(secrets, path.exists())?;
-    Store::open(&path, &key)
+    open_at(&path, &key)
 }
+/// A database from an older Ugot is copied before it changes. If that cannot be done, a person says whether to go on. Nobody else may.
+fn open_at(path: &std::path::Path, key: &[u8; 32]) -> ugot_core::Result<Store> {
+    let why = match Store::open_with_copy(path, key) { Err(ugot_core::Error::NoCopy(why)) => why, r => return r };
+    log::warn!("no copy of the database: {why}");
+    if std::env::args().nth(1).is_some_and(|a| a == "mcp") { return Err(ugot_core::Error::Invalid(t!("Ugot could not copy its mail database before the update: {why}. Open Ugot to decide what to do").into())) }
+    if !go_on_without(&why) { std::process::exit(0) }
+    Store::open(path, key)
+}
+fn go_on_without(why: &str) -> bool {
+    #[cfg(feature = "driver")]
+    if let Ok(a) = std::env::var("UGOT_TEST_ANSWER") { eprintln!("asked: {why}"); return a == "yes" }
+    let title = t!("Ugot could not make a copy of your mail database");
+    let text = t!("This version of Ugot changes how it keeps your mail. Before that it makes a copy, but: {why}.\n\nYou can make room and open Ugot again. Or go on without a copy: if something goes wrong then, Ugot has to fetch your mail again, and what is only on this computer would be lost, such as drafts and snoozed mail.");
+    system::sure(title, &text, t!("Go on without a copy"), t!("Quit"))
+}
+/// Before the settings can be read: in the language of the system.
+fn speak_early(system: &[String]) { ugot_core::lang::choose(ugot_core::lang::fitting(system)) }
 
 fn fail(what: &str, e: impl std::fmt::Display) -> ! {
     #[cfg(not(target_os = "macos"))]
@@ -99,6 +121,8 @@ fn fail(what: &str, e: impl std::fmt::Display) -> ! {
 fn main() {
     #[cfg(feature = "bench")]
     let began = std::time::Instant::now();
+    #[cfg(target_os = "macos")]
+    placed::remember();
     let arg = std::env::args().nth(1).unwrap_or_default();
     let bench = cfg!(feature = "bench") && arg == "--bench";
     let demo = arg == "--demo" || bench;
@@ -117,12 +141,23 @@ fn main() {
     // For tests that quit and come back.
     let kept = std::env::var_os("UGOT_TEST_DB").filter(|_| test).map(std::path::PathBuf::from);
     let secrets: Arc<dyn SecretStore> = if demo || test { Arc::new(MemorySecrets::default()) } else { Arc::new(KeychainSecrets::new(name())) };
-    let store = if bench { made_up() } else if demo { demo::store().and_then(|s| { if let Some(what) = std::env::args().nth(2) { demo::trouble(&s, &what)? } Ok(s) }) } else if let Some(p) = &kept { Store::open(p, &[7; 32]) } else if test { Store::open_in_memory() } else { open_store(&*secrets) }.unwrap_or_else(|e| fail("Ugot could not open its mail store", e));
+    let spoken: Vec<String> = if demo || test { std::env::var("UGOT_TEST_LANG").into_iter().collect() } else { sys_locale::get_locales().collect() };
+    speak_early(&spoken);
+    let store = if bench { made_up() } else if demo { demo::store().and_then(|s| { if let Some(what) = std::env::args().nth(2) { demo::trouble(&s, &what)? } Ok(s) }) } else if let Some(p) = &kept { open_at(p, &[7; 32]) } else if test { Store::open_in_memory() } else { open_store(&*secrets) }.unwrap_or_else(|e| fail("Ugot could not open its mail store", e));
     // Started by an AI app, which talks over standard input and output.
     if arg == "mcp" { return ugot_mcp::run_stdio(store).unwrap_or_else(|e| fail("ugot mcp", e)) }
+    // Before anything is said. Tests and the demo stay English unless they ask.
+    speak(&store, spoken);
     let (services, problem) = services::Services::start(store.clone(), secrets, demo);
     #[cfg(feature = "driver")]
     if test && std::env::args().len() > 2 { add_test_account(&services) }
+    // Else it is light or dark as the system is at that hour.
+    #[cfg(feature = "driver")]
+    if let (true, Ok(t)) = (demo || test, std::env::var("UGOT_TEST_THEME")) { let _ = store.set_setting("theme", &t); }
+    #[cfg(feature = "driver")]
+    if let (true, Some(n)) = (demo || test, std::env::var("UGOT_TEST_SIZE").ok().and_then(|n| n.parse::<u32>().ok())) { let _ = store.set_setting("looks", &theme::Looks { size: n, ..Default::default() }); }
+    #[cfg(feature = "driver")]
+    if test && std::env::var_os("UGOT_TEST_PHONE").is_some() { add_accounts_for_a_phone(&services).unwrap_or_else(|e| fail("test accounts", e)) }
     // A made-up model on this computer.
     #[cfg(feature = "driver")]
     if let (true, Ok(url), Some(a)) = (demo || test, std::env::var("UGOT_TEST_AI"), &services.assistant) { if let Err(e) = a.configure(ugot_ai::ProviderConfig { preset: "custom".into(), base_url: url, model: "test".into() }, None) { fail("test model", e) } }
@@ -168,6 +203,9 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             window_min_size: Some(window::MIN),
+            // A test need not take the screen of whoever works here.
+            #[cfg(feature = "driver")]
+            show: std::env::var_os("UGOT_TEST_HIDDEN").is_none(),
             titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), appears_transparent: cfg!(target_os = "macos"), traffic_light_position: Some(point(px(14.), px(15.))) }),
             window_background: WindowBackgroundAppearance::Opaque,
             // The name of the .desktop file, by which a Linux desktop finds the icon.
@@ -182,7 +220,7 @@ fn main() {
             window::watch(remember, window, cx);
             timings::watch(window, cx);
             window.observe_window_appearance(|_, cx| if theme::looks(cx).mode.is_none() { theme::apply(cx) }).detach();
-            view.update(cx, |v, cx| { v.listen(from, window, cx); v.follow_updates(cx) });
+            view.update(cx, |v, cx| { v.listen(from, window, cx); v.follow_updates(cx); #[cfg(target_os = "macos")] v.follow_placed(window, cx) });
             #[cfg(feature = "bench")]
             if bench { bench::start(view.clone(), began, window, cx) }
             if let Some(p) = problem { view.update(cx, |v, cx| v.say(p, None, true, cx)) }
@@ -215,10 +253,64 @@ fn add_test_account(s: &services::Services) {
     let settings = ServerSettings::imap(at(2), at(3), "testuser");
     let engine = s.engine.as_ref().unwrap_or_else(|| fail("test server", "no mail engine"));
     if let Err(e) = futures::executor::block_on(engine.add_account(ugot_mail::Login { email: "me@test.dev".into(), name: "Jay".into(), password: "testpass".into(), outgoing_password: None, settings })) { fail("test server", format!("{e:?}")) }
+    if let Ok(t) = std::env::var("UGOT_TEST_THEME") { let _ = s.store.set_setting("theme", &t); }
+    // More of them, each with a server of its own: `UGOT_TEST_MORE='[{"name":"Studio","imap":143,"smtp":25}]'`, or "pop", "jmap" and "bridge": true.
+    let more: Vec<serde_json::Value> = std::env::var("UGOT_TEST_MORE").ok().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    for m in more {
+        let at = |k: &str| Endpoint::new("127.0.0.1", m[k].as_u64().unwrap_or(0) as u16, Security::None);
+        let mut settings = ServerSettings { bridge: m["bridge"] == true, ..ServerSettings::imap(at("imap"), at("smtp"), "testuser") };
+        if m["pop"].is_u64() { (settings.protocol, settings.incoming) = (ugot_core::Protocol::Pop, at("pop")) }
+        if let Some(p) = m["jmap"].as_u64() { (settings.protocol, settings.jmap_url) = (ugot_core::Protocol::Jmap, Some(format!("http://127.0.0.1:{p}/.well-known/jmap"))) }
+        let name = m["name"].as_str().unwrap_or("More");
+        match futures::executor::block_on(engine.add_account(ugot_mail::Login { email: format!("{}@test.dev", name.to_lowercase()), name: "Jay".into(), password: "testpass".into(), outgoing_password: None, settings })) {
+            Ok(a) => { let _ = s.store.set_account_place(a.id, name, ""); }
+            Err(e) => fail("test server", format!("{e:?}")),
+        }
+    }
+}
+
+/// One of every kind that "Set up your phone" tells apart. Their servers do not exist, and nothing asks for them.
+#[cfg(feature = "driver")]
+fn add_accounts_for_a_phone(s: &services::Services) -> ugot_core::Result<()> {
+    use ugot_core::{AuthKind, Endpoint, NewAccount, Provider, Security, ServerSettings};
+    let add = |email: &str, label: &str, provider, auth, host: &str, bridge| {
+        let settings = ServerSettings { bridge, ..ServerSettings::imap(Endpoint::new(host, 993, Security::Tls), Endpoint::new(host, 465, Security::Tls), email) };
+        let a = s.store.save_account(NewAccount { email: email.into(), name: "Alex Rivera".into(), provider, auth, settings })?;
+        s.store.set_account_place(a.id, label, "")?;
+        s.store.set_account_status(a.id, ugot_core::AccountStatus::Ok, None)?;
+        s.secrets.set(&a.secret_key(), "test secret")
+    };
+    // The same colours to begin with on every computer.
+    s.store.set_setting("theme", &"light")?;
+    add("alex@example.com", "Studio", Provider::Imap, AuthKind::Password, "mail.example.invalid", false)?;
+    add("alex.demo@example.org", "Gmail", Provider::Google, AuthKind::OAuth, "imap.example.invalid", false)?;
+    add("alex@example.net", "Proton", Provider::Imap, AuthKind::Password, "bridge.example.invalid", true)?;
+    add("home@example.com", "", Provider::Imap, AuthKind::Password, "nas.local", false)?;
+    add("alex@example.org", "Proton 2", Provider::Imap, AuthKind::Password, "127.0.0.1", true)
 }
 
 fn in_window(cx: &mut App, f: impl FnOnce(&mut Window) + 'static) {
     cx.defer(move |cx| if let Some(w) = cx.active_window() { let _ = w.update(cx, |_, window, _| f(window)); });
+}
+
+/// The user's choice, or empty for what the system speaks.
+pub const LANGUAGE: &str = "language";
+/// What the system speaks, best first.
+static SYSTEM: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+fn speak(store: &Store, system: Vec<String>) {
+    let _ = SYSTEM.set(system);
+    let chosen: String = store.setting(LANGUAGE).ok().flatten().unwrap_or_default();
+    let code = if ugot_core::lang::ALL.iter().any(|l| l.code == chosen) { &chosen } else { ugot_core::lang::fitting(SYSTEM.get().map_or(&[][..], |v| v)) };
+    ugot_core::lang::choose(code);
+    // The menus of text fields are not ours.
+    gpui_kit::component::set_locale(match code { "zh-Hans" => "zh-CN", "zh-Hant" => "zh-TW", "pt-BR" => "pt-BR", c => c.split('-').next().unwrap_or("en") });
+}
+/// From the settings: everything on the screen changes at once.
+pub fn change_language(store: &Store, code: &str, cx: &mut App) {
+    if store.set_setting(LANGUAGE, &code).is_err() { return }
+    speak(store, vec![]);
+    menus(cx);
+    cx.refresh_windows();
 }
 
 /// The usual keys of every view. `keys` then puts the user's in their place.
@@ -229,6 +321,7 @@ fn bind_all(cx: &mut App) {
     views::person::bind(cx);
     views::recipients::bind(cx);
     views::connect::bind(cx);
+    views::phone::bind(cx);
     views::settings::bind(cx);
     views::arrange::bind(cx);
     views::daily::bind(cx);
@@ -238,19 +331,19 @@ fn bind_all(cx: &mut App) {
 fn menus(cx: &mut App) {
     use gpui_kit::component::input;
     use commands::{Cmd, Do};
-    let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| c.label), Do(cmd));
+    let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| ugot_core::lang::tr(c.label)), Do(cmd));
     cx.set_menus([
-        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action("Hide Ugot", commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action("Quit Ugot", commands::Quit)]),
-        Menu::new("File").items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action("Close Window", commands::CloseWindow)]),
-        Menu::new("Edit").items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action("Cut", input::Cut, OsAction::Cut), MenuItem::os_action("Copy", input::Copy, OsAction::Copy), MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),
-        Menu::new("Message").items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), MenuItem::separator(),
+        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action(t!("Hide Ugot"), commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action(t!("Quit Ugot"), commands::Quit)]),
+        Menu::new(t!("File||a menu")).items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action(t!("Close Window"), commands::CloseWindow)]),
+        Menu::new(t!("Edit||a menu")).items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action(t!("Cut"), input::Cut, OsAction::Cut), MenuItem::os_action(t!("Copy"), input::Copy, OsAction::Copy), MenuItem::os_action(t!("Paste"), input::Paste, OsAction::Paste),
+            MenuItem::os_action(t!("Select All"), input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),
+        Menu::new(t!("Message||a menu")).items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), MenuItem::separator(),
             item(Cmd::Archive), item(Cmd::Trash), item(Cmd::Snooze), item(Cmd::ToggleStar), item(Cmd::ToggleRead), MenuItem::separator(),
             item(Cmd::MoveToInbox), item(Cmd::MoveTo), item(Cmd::Label), MenuItem::separator(), item(Cmd::Spam), item(Cmd::Block), item(Cmd::Mute), item(Cmd::DeleteMessage), MenuItem::separator(),
             item(Cmd::Look), item(Cmd::Source), MenuItem::separator(), item(Cmd::Unsubscribe), item(Cmd::Newsletters), item(Cmd::Zero), MenuItem::separator(), item(Cmd::ReadAll), item(Cmd::EmptySpam), item(Cmd::EmptyTrash)]),
-        Menu::new("View").items([item(Cmd::Palette), item(Cmd::Unread), item(Cmd::WithFiles), item(Cmd::Refresh), MenuItem::separator(), item(Cmd::Sidebar), item(Cmd::NewGroup), MenuItem::separator(), item(Cmd::Larger), item(Cmd::Smaller), item(Cmd::NormalSize), MenuItem::separator(), item(Cmd::ToggleTheme)]),
-        Menu::new("Window").items([MenuItem::action("Minimise", commands::Minimize), MenuItem::action("Zoom", commands::Zoom), MenuItem::action("Full Screen", commands::FullScreen)]),
-        Menu::new("Help").items([MenuItem::action("Do anything by its name…", Do(Cmd::Palette)), item(Cmd::Shortcuts), MenuItem::action("Change shortcuts…", keys::DoEntry("Settings: Shortcuts".into()))]),
+        Menu::new(t!("View||a menu")).items([item(Cmd::Palette), item(Cmd::Unread), item(Cmd::WithFiles), item(Cmd::Refresh), MenuItem::separator(), item(Cmd::Sidebar), item(Cmd::NewGroup), MenuItem::separator(), item(Cmd::Larger), item(Cmd::Smaller), item(Cmd::NormalSize), MenuItem::separator(), item(Cmd::ToggleTheme)]),
+        Menu::new(t!("Window||a menu")).items([MenuItem::action(t!("Minimise"), commands::Minimize), MenuItem::action(t!("Zoom"), commands::Zoom), MenuItem::action(t!("Full Screen"), commands::FullScreen)]),
+        Menu::new(t!("Help||a menu")).items([MenuItem::action(t!("Do anything by its name…"), Do(Cmd::Palette)), item(Cmd::Shortcuts), MenuItem::action(t!("Change shortcuts…"), keys::DoEntry("Settings: Shortcuts".into()))]),
     ]);
 }
 

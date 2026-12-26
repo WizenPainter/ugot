@@ -61,7 +61,7 @@ pub fn restore(store: Option<&Store>, cx: &App) -> (Bounds<Pixels>, Option<Displ
     let mut displays = cx.displays();
     displays.sort_by_key(|d| Some(d.id()) != main);
     let screens: Vec<_> = displays.iter().map(|d| (d.uuid().map(|u| u.to_string()).unwrap_or_default(), inside(d.visible_bounds()))).collect();
-    let saved = store.filter(|s| remembers(s)).and_then(|s| s.setting::<Saved>(KEY).ok().flatten());
+    let saved = store.filter(|s| remembers(s) || s.setting::<bool>(crate::views::daily::COME_BACK).ok().flatten().unwrap_or(false)).and_then(|s| s.setting::<Saved>(KEY).ok().flatten());
     let (bounds, i) = place(saved, &screens);
     (bounds, displays.get(i).map(|d| d.id()))
 }

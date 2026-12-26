@@ -22,13 +22,13 @@ const MANY: usize = 1000;
 const KEPT: &str = "newsletters_kept";
 const LEFT: &str = "newsletters_left";
 
-fn mail(n: usize) -> String { format!("{n} {}", if n == 1 { "message" } else { "messages" }) }
-fn conversations(n: usize) -> String { format!("{n} {}", if n == 1 { "conversation" } else { "conversations" }) }
+fn mail(n: usize) -> String { crate::words::messages(n) }
+use crate::words::conversations;
 fn name(n: &Newsletter) -> String { format::shorten(if n.name.trim().is_empty() { &n.email } else { n.name.trim() }, 40) }
 /// `A, B and 3 more`
 fn names(all: &[Newsletter], most: usize) -> String {
     let shown: Vec<String> = all.iter().take(most).map(name).collect();
-    match (all.len() - shown.len(), shown.split_last()) { (0, Some((last, rest))) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")), (0, _) => shown.concat(), (n, _) => format!("{} and {n} more", shown.join(", ")) }
+    match (all.len() - shown.len(), shown.split_last()) { (0, Some((last, rest))) if !rest.is_empty() => t!("{} and {last}", rest.join(", ")), (0, _) => shown.concat(), (n, _) => t!("{} and {n} more", shown.join(", ")) }
 }
 /// Nothing else a message names is opened.
 fn usable(link: &str) -> bool { is_mail(link) || link.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) }
@@ -57,9 +57,9 @@ impl Ugot {
         if !several { all = all.into_iter().max_by_key(|n| n.last).into_iter().collect() }
         match all.len() {
             0 if ids.is_empty() => {}
-            0 => self.say(if several { "None of these senders gives a way to unsubscribe" } else { "This sender gives no way to unsubscribe" }, None, true, cx),
+            0 => self.say(if several { t!("None of these senders gives a way to unsubscribe") } else { t!("This sender gives no way to unsubscribe") }, None, true, cx),
             1 => self.leave(all, window, cx),
-            n => self.ask_first(format!("Unsubscribe from {n} senders?"), format!("{}.", names(&all, 40)), "Unsubscribe", move |this, window, cx| this.leave(all.clone(), window, cx), window, cx),
+            n => self.ask_first(t!("Unsubscribe from {n} senders?"), format!("{}.", names(&all, 40)), t!("Unsubscribe"), move |this, window, cx| this.leave(all.clone(), window, cx), window, cx),
         }
     }
 
@@ -72,8 +72,8 @@ impl Ugot {
         }
         // Nothing to ask anybody: the message to write is all there is.
         if let [(_, link)] = &work[..] { if is_mail(link) { return self.mailto(&link.clone(), window, cx) } }
-        if work.is_empty() { return self.say("This sender gives no way to unsubscribe", None, true, cx) }
-        self.say(if let [(n, _)] = &work[..] { format!("Unsubscribing from {}…", name(n)) } else { format!("Unsubscribing from {} senders…", work.len()) }, None, false, cx);
+        if work.is_empty() { return self.say(t!("This sender gives no way to unsubscribe"), None, true, cx) }
+        self.say(if let [(n, _)] = &work[..] { t!("Unsubscribing from {}…", name(n)) } else { t!("Unsubscribing from {} senders…", work.len()) }, None, false, cx);
         let engine = self.services.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut out = vec![];
@@ -93,19 +93,19 @@ impl Ugot {
         let mut everyone: Vec<Newsletter> = done.iter().map(|x| x.0.clone()).collect();
         let mut offers: Vec<(SharedString, Run)> = vec![];
         let text = match &rest[..] {
-            [(n, Unsubscribed::Page(u))] if one => { cx.open_url(u); everyone.push(n.clone()); format!("The page of {} to unsubscribe is open in your browser", name(n)) }
-            [] => format!("Unsubscribed from {}", names(&everyone, 3)),
+            [(n, Unsubscribed::Page(u))] if one => { cx.open_url(u); everyone.push(n.clone()); t!("The page of {} to unsubscribe is open in your browser", name(n)) }
+            [] => t!("Unsubscribed from {}", names(&everyone, 3)),
             _ => {
                 let more = rest.clone();
-                offers.push(("Show them".into(), Rc::new(move |this, window, cx| { let s = by_hand(more.clone()); palette::show(this, s, window, cx) })));
-                format!("{}{} left to do by hand", if done.is_empty() { String::new() } else { format!("Unsubscribed from {} · ", names(&everyone, 2)) }, rest.len())
+                offers.push((t!("Show them").into(), Rc::new(move |this, window, cx| { let s = by_hand(more.clone()); palette::show(this, s, window, cx) })));
+                if done.is_empty() { t!("{} left to do by hand", rest.len()) } else { t!("Unsubscribed from {} · {} left to do by hand", names(&everyone, 2), rest.len()) }
             }
         };
         self.remember_left(&everyone, cx);
         let emails: Vec<String> = everyone.into_iter().map(|n| n.email).collect();
         let here = self.store.inbox_from(&emails, None).map_or(0, |v| v.len());
-        if here > 0 { let e = emails.clone(); offers.push((format!("Archive {here}").into(), Rc::new(move |this, window, cx| this.archive_from(&e, window, cx)))) }
-        if !emails.is_empty() { offers.push(("Block".into(), Rc::new(move |this, _, cx| this.block_all(&emails, cx)))) }
+        if here > 0 { let e = emails.clone(); offers.push((t!("Archive {here}").into(), Rc::new(move |this, window, cx| this.archive_from(&e, window, cx)))) }
+        if !emails.is_empty() { offers.push((t!("Block").into(), Rc::new(move |this, _, cx| this.block_all(&emails, cx)))) }
         self.offer(text, offers, cx)
     }
     fn remember_left(&mut self, who: &[Newsletter], cx: &mut Context<Self>) {
@@ -119,7 +119,7 @@ impl Ugot {
     fn archive_from(&mut self, emails: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let r = self.store.inbox_from(emails, None);
         match self.check(r, cx) {
-            Some(ids) if ids.is_empty() => self.say("Nothing from them is in the inbox", None, false, cx),
+            Some(ids) if ids.is_empty() => self.say(t!("Nothing from them is in the inbox"), None, false, cx),
             Some(ids) => self.archive_many(ids, window, cx),
             None => {}
         }
@@ -133,13 +133,13 @@ impl Ugot {
             were.push((e.clone(), now.get(e).copied()));
         }
         if were.is_empty() { return }
-        let text = if let [(e, _)] = &were[..] { format!("{e} is blocked. New mail goes to Trash") } else { format!("{} senders are blocked. New mail goes to Trash", were.len()) };
+        let text = if let [(e, _)] = &were[..] { t!("{e} is blocked. New mail goes to Trash") } else { t!("{} senders are blocked. New mail goes to Trash", were.len()) };
         self.say(text, Some(Undoable::Blocked(were)), false, cx)
     }
 
     fn archive_many(&mut self, ids: Vec<i64>, window: &mut Window, cx: &mut Context<Self>) {
-        if ids.len() <= MANY { return self.act_on(&ids, Act::Archive, "Archived", window, cx) }
-        self.say(format!("Archiving {}…", conversations(ids.len())), None, false, cx);
+        if ids.len() <= MANY { return self.act_on(&ids, Act::Archive, t!("Archived"), window, cx) }
+        self.say(t!("Archiving {}…", conversations(ids.len())), None, false, cx);
         let store = self.store.clone();
         let work = cx.background_spawn(async move { (store.act(Act::Archive, &ids), ids) });
         cx.spawn_in(window, async move |this, cx| {
@@ -147,7 +147,7 @@ impl Ugot {
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(undo) = this.check(r, cx) else { return };
                 let was = this.order();
-                this.say(format!("Archived · {}", conversations(ids.len())), Some(Undoable::Mail(undo, ids)), false, cx);
+                this.say(t!("Archived · {}", conversations(ids.len())), Some(Undoable::Mail(undo, ids)), false, cx);
                 this.reload_list(cx);
                 this.move_on(was);
                 this.show(false, window, cx);
@@ -158,7 +158,7 @@ impl Ugot {
     // ---------------------------------------------------------- the sweep
 
     fn whose(&self) -> String {
-        match &self.scope { Scope::Account(id) => self.accounts.iter().find(|a| a.id == *id).map(|a| a.title().to_string()), Scope::Group(id) => Some(groups::path(&self.groups, Some(*id))), Scope::All => None }.unwrap_or_else(|| if self.accounts.len() == 1 { self.accounts[0].title().to_string() } else { "all accounts".into() })
+        match &self.scope { Scope::Account(id) => self.accounts.iter().find(|a| a.id == *id).map(|a| a.title().to_string()), Scope::Group(id) => Some(groups::path(&self.groups, Some(*id))), Scope::All => None }.unwrap_or_else(|| if self.accounts.len() == 1 { self.accounts[0].title().to_string() } else { t!("all accounts").into() })
     }
     /// Says how many before anything happens. What arrives or changes while the question is open stays.
     fn sweep(&mut self, what: &'static str, before: i64, keep: Keep, window: &mut Window, cx: &mut Context<Self>) {
@@ -166,15 +166,15 @@ impl Ugot {
         let old = move |this: &Self, keep: Keep| this.store.to_sweep(accounts.as_deref(), keep).map(|v| v.into_iter().filter(|x| x.1 < before).map(|x| x.0).collect::<Vec<_>>());
         let r = old(self, keep).and_then(|v| Ok((v, old(self, Keep { starred: false, people: false })?.len())));
         let Some((ids, all)) = self.check(r, cx) else { return };
-        if ids.is_empty() { return self.say(if all == 0 { "Nothing in the inbox is that old".to_string() } else { format!("Nothing to archive: what is that old is starred or unread from people ({all})") }, None, false, cx) }
-        let kept = match (all - ids.len(), keep.starred, keep.people) { (0, ..) => String::new(), (n, true, false) => format!(" {n} with a star stay."), (n, false, true) => format!(" {n} unread from people stay."), (n, ..) => format!(" {n} stay because they are starred or unread from people.") };
-        let text = format!("{what} in the inbox of {}, in every tab.{kept} Nothing is deleted, and you can undo it.", self.whose());
-        self.ask_first(format!("Archive {}?", conversations(ids.len())), text, "Archive", move |this, window, cx| {
+        if ids.is_empty() { return self.say(if all == 0 { t!("Nothing in the inbox is that old").to_string() } else { t!("Nothing to archive: what is that old is starred or unread from people ({all})") }, None, false, cx) }
+        let kept = match (all - ids.len(), keep.starred, keep.people) { (0, ..) => String::new(), (n, true, false) => t!(" {n} with a star stay."), (n, false, true) => t!(" {n} unread from people stay."), (n, ..) => t!(" {n} stay because they are starred or unread from people.") };
+        let text = t!("{what} in the inbox of {}, in every tab.{kept} Nothing is deleted, and you can undo it.", self.whose());
+        self.ask_first(t!("Archive {}?", conversations(ids.len())), text, t!("Archive"), move |this, window, cx| {
             let r = old(this, keep);
             let Some(now) = this.check(r, cx) else { return };
             let now: BTreeSet<i64> = now.into_iter().collect();
             let ids: Vec<i64> = ids.iter().copied().filter(|id| now.contains(id)).collect();
-            if ids.is_empty() { return this.say("Nothing is left to archive", None, false, cx) }
+            if ids.is_empty() { return this.say(t!("Nothing is left to archive"), None, false, cx) }
             this.archive_many(ids, window, cx)
         }, window, cx)
     }
@@ -192,14 +192,14 @@ impl Ugot {
         let sun = [(150., 0.05), (112., 0.08), (76., 0.14), (44., 0.9)].into_iter().map(|(size, strength)| div().absolute().left(px(110. - size / 2.)).top(px(88. - size / 2.)).size(px(size)).rounded_full().bg(c.primary.opacity(strength)));
         let sea = [(200., 0.35), (150., 0.22), (96., 0.13), (44., 0.08)].into_iter().map(|(w, strength)| div().w(px(w)).h(px(2.)).rounded_full().bg(c.primary.opacity(strength)));
         v_flex().size_full().items_center().justify_center().p_8().child(div().relative().w(px(220.)).h(px(88.)).overflow_hidden().children(sun)).child(v_flex().items_center().gap(px(7.)).pb(px(26.)).children(sea))
-            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("That was everything"))
-            .child(div().pt_1().text_center().text_color(c.muted_foreground).child("Your inbox is empty. New mail shows up here by itself."))
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(t!("That was everything")))
+            .child(div().pt_1().text_center().text_color(c.muted_foreground).child(t!("Your inbox is empty. New mail shows up here by itself.")))
     }
     /// In the list, when only this tab is empty.
     pub(super) fn elsewhere(&self, cx: &mut Context<Self>) -> Option<Div> {
         let next = self.fresh.rest.filter(|_| self.place == Place::Mail(View::Inbox) && self.query.is_empty())?;
-        Some(v_flex().size_full().items_center().justify_center().gap_1().p_8().child(div().font_weight(FontWeight::MEDIUM).child("All done here")).child(div().text_color(cx.theme().muted_foreground).child("Nothing left in this tab"))
-            .child(h_flex().pt_2().child(Button::new("next-tab").small().outline().label(format!("Go to {}", next.title())).on_click(cx.listener(move |this, _, window, cx| this.set_category(next, window, cx))))))
+        Some(v_flex().size_full().items_center().justify_center().gap_1().p_8().child(div().font_weight(FontWeight::MEDIUM).child(t!("All done here"))).child(div().text_color(cx.theme().muted_foreground).child(t!("Nothing left in this tab")))
+            .child(h_flex().pt_2().child(Button::new("next-tab").small().outline().label(t!("Go to {}", next.title())).on_click(cx.listener(move |this, _, window, cx| this.set_category(next, window, cx))))))
     }
 }
 
@@ -208,7 +208,7 @@ fn by_hand(all: Vec<(Newsletter, Unsubscribed)>) -> Step {
     let entries = all.iter().enumerate().map(|(i, (n, way))| {
         let (all, n, way) = (all.clone(), n.clone(), way.clone());
         let address = n.email.clone();
-        let hint = if matches!(way, Unsubscribed::Mail(_)) { "Write a message" } else { "Open the page" };
+        let hint = if matches!(way, Unsubscribed::Mail(_)) { t!("Write a message") } else { t!("Open the page") };
         Entry::new("", name(&n), move |this, window, cx| {
             this.remember_left(std::slice::from_ref(&n), cx);
             match &way {
@@ -221,27 +221,27 @@ fn by_hand(all: Vec<(Newsletter, Unsubscribed)>) -> Step {
             if !rest.is_empty() { palette::show(this, by_hand(rest), window, cx) }
         }).hint(hint).words(address)
     }).collect();
-    Step { title: "Unsubscribe".into(), placeholder: "Which one…".into(), entries, ..Default::default() }
+    Step { title: t!("Unsubscribe").into(), placeholder: t!("Which one…").into(), entries, ..Default::default() }
 }
 
 pub(super) fn ages(this: &Ugot) -> Step {
     let keep: Keep = this.store.setting("zero").ok().flatten().unwrap_or_default();
     let now = now_ms();
     let all = this.store.to_sweep(this.ids(&this.scope).as_deref(), keep).unwrap_or_default();
-    let choices = [("Older than a day", 1), ("Older than 3 days", 3), ("Older than a week", 7), ("Older than 2 weeks", 14), ("Older than a month", 30), ("Older than 3 months", 90), ("Everything", 0)];
+    let choices = [(t!("Older than a day"), 1), (t!("Older than 3 days"), 3), (t!("Older than a week"), 7), (t!("Older than 2 weeks"), 14), (t!("Older than a month"), 30), (t!("Older than 3 months"), 90), (t!("Everything"), 0)];
     let mut entries: Vec<Entry> = choices.into_iter().map(|(label, days)| {
         let before = if days == 0 { i64::MAX } else { now - days * DAY };
-        Entry::new("Archive", label, move |this, window, cx| this.sweep(label, before, keep, window, cx)).hint(conversations(all.iter().filter(|x| x.1 < before).count()))
+        Entry::new(t!("Archive"), label, move |this, window, cx| this.sweep(label, before, keep, window, cx)).hint(conversations(all.iter().filter(|x| x.1 < before).count()))
     }).collect();
-    let toggle = |label: &'static str, on: bool, other: Keep| Entry::new("Leave in the inbox", label, move |this, window, cx| {
+    let toggle = |label: &'static str, on: bool, other: Keep| Entry::new(t!("Leave in the inbox"), label, move |this, window, cx| {
         let r = this.store.set_setting("zero", &other);
         this.check(r, cx);
         let s = ages(this);
         palette::show(this, s, window, cx)
-    }).hint(if on { "✓ stays" } else { "is archived too" });
-    entries.push(toggle("Starred mail", keep.starred, Keep { starred: !keep.starred, ..keep }));
-    entries.push(toggle("Unread mail from people", keep.people, Keep { people: !keep.people, ..keep }));
-    Step { title: "Get to zero".into(), placeholder: format!("Archive what is in the inbox of {}…", this.whose()).into(), entries, at: 2, ..Default::default() }
+    }).hint(if on { t!("✓ stays") } else { t!("is archived too") });
+    entries.push(toggle(t!("Starred mail"), keep.starred, Keep { starred: !keep.starred, ..keep }));
+    entries.push(toggle(t!("Unread mail from people"), keep.people, Keep { people: !keep.people, ..keep }));
+    Step { title: t!("Get to zero").into(), placeholder: t!("Archive what is in the inbox of {}…", this.whose()).into(), entries, at: 2, ..Default::default() }
 }
 
 pub(super) fn newsletters(this: &Ugot) -> Step {
@@ -250,35 +250,35 @@ pub(super) fn newsletters(this: &Ugot) -> Step {
     let all = this.store.newsletters(this.ids(&this.scope).as_deref(), None, 200 + kept.len()).unwrap_or_default();
     let now = now_ms();
     let mut entries: Vec<Entry> = all.into_iter().filter(|n| !kept.contains(&n.email)).take(200).map(|n| {
-        let asked = left.get(&n.email).map(|t| format!(" · asked {}", format::short_date(*t, now))).unwrap_or_default();
-        let hint = format!("{} · {}% read{asked}", mail(n.count), n.read * 100 / n.count.max(1));
-        Entry::step("Most mail first", name(&n), { let n = n.clone(); move |_, _| newsletter(n.clone()) }).hint(hint).words(n.email.clone())
+        let asked = left.get(&n.email).map(|t| t!(" · asked {}", format::short_date(*t, now))).unwrap_or_default();
+        let hint = t!("{} · {}% read{asked}", mail(n.count), n.read * 100 / n.count.max(1));
+        Entry::step(t!("Most mail first"), name(&n), { let n = n.clone(); move |_, _| newsletter(n.clone()) }).hint(hint).words(n.email.clone())
     }).collect();
     if !kept.is_empty() {
-        entries.push(Entry::new("Kept", format!("List the {} you keep again", kept.len()), |this, window, cx| {
+        entries.push(Entry::new(t!("Kept"), t!("List the {} you keep again", kept.len()), |this, window, cx| {
             let r = this.store.set_setting(KEPT, &BTreeSet::<String>::new());
             this.check(r, cx);
             let s = newsletters(this);
             palette::show(this, s, window, cx)
         }));
     }
-    Step { title: "Newsletters".into(), placeholder: "A sender…".into(), entries, ..Default::default() }
+    Step { title: t!("Newsletters").into(), placeholder: t!("A sender…").into(), entries, ..Default::default() }
 }
 
 fn newsletter(n: Newsletter) -> Step {
     let who = [n.email.clone()];
-    let mut entries = vec![Entry::new("", "Unsubscribe", { let n = n.clone(); move |this, window, cx| this.leave(vec![n.clone()], window, cx) })];
-    if n.inbox > 0 { entries.push(Entry::new("", "Archive all in the inbox", { let who = who.clone(); move |this, window, cx| { this.archive_from(&who, window, cx); let s = newsletters(this); palette::show(this, s, window, cx) } }).hint(mail(n.inbox))) }
-    entries.push(Entry::new("", "Keep", { let who = who.clone(); move |this, window, cx| {
+    let mut entries = vec![Entry::new("", t!("Unsubscribe"), { let n = n.clone(); move |this, window, cx| this.leave(vec![n.clone()], window, cx) })];
+    if n.inbox > 0 { entries.push(Entry::new("", t!("Archive all in the inbox"), { let who = who.clone(); move |this, window, cx| { this.archive_from(&who, window, cx); let s = newsletters(this); palette::show(this, s, window, cx) } }).hint(mail(n.inbox))) }
+    entries.push(Entry::new("", t!("Keep"), { let who = who.clone(); move |this, window, cx| {
         let mut kept: BTreeSet<String> = this.store.setting(KEPT).ok().flatten().unwrap_or_default();
         kept.extend(who.clone());
         let r = this.store.set_setting(KEPT, &kept);
         this.check(r, cx);
         let s = newsletters(this);
         palette::show(this, s, window, cx)
-    } }).hint("Not listed here any more"));
-    entries.push(Entry::new("", "Block", { let who = who.clone(); move |this, _, cx| this.block_all(&who, cx) }).hint("New mail goes to Trash"));
-    if !n.email.contains('"') { entries.push(Entry::new("", "Show the mail", { let e = n.email.clone(); move |this, window, cx| this.search_for(&format!("from:\"{e}\""), window, cx) }).hint(mail(n.count))) }
+    } }).hint(t!("Not listed here any more")));
+    entries.push(Entry::new("", t!("Block"), { let who = who.clone(); move |this, _, cx| this.block_all(&who, cx) }).hint(t!("New mail goes to Trash")));
+    if !n.email.contains('"') { entries.push(Entry::new("", t!("Show the mail"), { let e = n.email.clone(); move |this, window, cx| this.search_for(&format!("from:\"{e}\""), window, cx) }).hint(mail(n.count))) }
     Step { title: name(&n).into(), placeholder: n.email.into(), entries, ..Default::default() }
 }
 

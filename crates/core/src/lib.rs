@@ -2,18 +2,26 @@
 //! store. No networking and no UI here, so the Mac app, the iPhone app and the
 //! MCP server all read and change mail the same way.
 
+extern crate self as ugot_core;
+#[macro_use]
+extern crate ugot_say;
+
 pub mod actions;
 pub mod classify;
+pub mod copies;
 mod daily;
 pub mod groups;
 pub mod folders;
 pub mod health;
+pub mod lang;
 pub mod later;
 pub mod people;
 mod remote;
+mod script;
 pub mod secrets;
 pub mod store;
 mod threads;
+pub use threads::alike;
 pub mod types;
 mod zero;
 
@@ -38,6 +46,9 @@ pub enum Error {
     Secret(String),
     #[error("{0}")]
     Invalid(String),
+    /// The database is as it was, because no copy of it could be made first. Says why.
+    #[error("{0}")]
+    NoCopy(String),
 }
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 

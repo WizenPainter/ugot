@@ -13,11 +13,12 @@ APP="$T/Ugot.app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 if [ -n "${UGOT_UNIVERSAL:-}" ]; then lipo -create target/app/release/ugot target/app/x86_64-apple-darwin/release/ugot -output "$APP/Contents/MacOS/ugot"
 else cp target/app/release/ugot "$APP/Contents/MacOS/ugot"; fi
 ./packaging/icon.sh "$APP/Contents/Resources/Ugot.icns"
-./packaging/info.sh "$V" co.ugotmai.app > "$APP/Contents/Info.plist"
+B=$(date -u +%Y%m%d.%H%M)
+./packaging/info.sh "$V" co.ugotmai.app "$B" > "$APP/Contents/Info.plist"
 # The one for downloads first: with another one macOS asks again for every saved password.
 IDS=$(security find-identity -v -p codesigning)
 ID=$(echo "$IDS" | awk '/Developer ID Application/{print $2; exit}'); ID=${ID:-$(echo "$IDS" | awk '/Apple Development/{print $2; exit}')}
 codesign --force --options runtime --sign "${ID:--}" "$APP"
 codesign --verify --strict "$APP"
 # Swap only a finished build in, so an open copy keeps working until it is restarted.
-rm -rf Ugot.app; mv "$APP" Ugot.app; echo "Built Ugot.app $V"
+rm -rf Ugot.app; mv "$APP" Ugot.app; echo "Built Ugot.app $V, build $B"

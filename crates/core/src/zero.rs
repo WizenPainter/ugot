@@ -60,7 +60,7 @@ impl Store {
                 // substr and not LIKE, where _ would match anything.
                 for end in [format!("@{w}"), format!(".{w}")] { any.push("substr(m.from_email, -length(?)) = ?".into()); args.extend([end.clone().into(), end.into()]) }
             } else {
-                let terms: Vec<String> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(|t| format!("sender : \"{t}\"*")).collect();
+                let terms: Vec<String> = w.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(|t| format!("sender : \"{}\"*", crate::script::apart(t))).collect();
                 if !terms.is_empty() { any.push("m.id IN (SELECT rowid FROM fts WHERE fts MATCH ?)".into()); args.push(terms.join(" AND ").into()) }
             }
         }

@@ -1,13 +1,23 @@
 //! Keeping one account in step with its server, over one connection.
 
 use crate::{
-    imap::{copied_uids, uid_set, Cmd, Imap, Item, ListEntry, Reply},
+    imap::{copied_uids, copied_under, envelope_id, erase::{Kept, Placed, There}, uid_set, Cmd, Imap, Item, ListEntry},
     jmap_sync, mime, pop_sync, Error, Result, Shared,
 };
 mod bins;
 mod folders;
+mod names;
+/// What the user sees when the server says no.
+pub(crate) fn folder_kept(change: Option<ugot_core::FolderChange>, name: &str, why: &str) -> String {
+    let why = crate::one_line(why, 200);
+    match change {
+        Some(ugot_core::FolderChange::Create) => t!("The mail server did not make the folder {name}: {why}"),
+        Some(ugot_core::FolderChange::Rename) => t!("The mail server did not rename the folder to {name}: {why}"),
+        _ => t!("The mail server did not delete the folder {name}: {why}"),
+    }
+}
 
-use ugot_core::{actions::DirtyMessage, now_ms, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
+use ugot_core::{actions::DirtyMessage, folders::Adopted, now_ms, store::Lost, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc},
@@ -20,8 +30,6 @@ pub const MAX_SOURCE: usize = 1_500_000;
 const BATCH: usize = 25;
 /// People re-sort mail in Gmail itself, so stored categories are checked again now and then.
 const RECHECK: Duration = Duration::from_secs(10 * 60);
-
-const GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Wake { notify: Notify, pub local: AtomicBool, asked: AtomicBool, insisted: AtomicBool, afresh: Notify }
@@ -50,6 +58,7 @@ pub async fn run(shared: Arc<Shared>, account_id: i64, wake: Arc<Wake>) {
         let pace = &shared.services.pace;
         let started = Instant::now();
         shared.receiving_starts(account_id);
+        shared.check_begins(account_id);
         // Dropped at any point, as when the account is removed: what is not finished is done again.
         let (e, passes) = tokio::select! { r = stay(&shared, account.clone(), &wake) => r, _ = wake.afresh.notified() => { failures = 0; continue } };
         let e = e.explained();
@@ -57,6 +66,7 @@ pub async fn run(shared: Arc<Shared>, account_id: i64, wake: Arc<Wake>) {
         if let Error::SignIn(m) = &e {
             let _ = shared.store.set_account_status(account_id, AccountStatus::SignIn, Some(m));
             shared.not_received(&account, &e, pace.rejected);
+            shared.check_failed(account_id, &e);
             wake.insisted.store(false, SeqCst);
             let end = sleep(pace.rejected);
             tokio::pin!(end);
@@ -70,7 +80,7 @@ pub async fn run(shared: Arc<Shared>, account_id: i64, wake: Arc<Wake>) {
         let trouble = passes == 0 || failures >= 3;
         if trouble { let _ = shared.store.set_account_status(account_id, AccountStatus::Error, Some(&e.to_string())); }
         let pause = if trouble { pace.pause(failures) } else { Duration::from_secs(1).min(pace.retry) };
-        if trouble { shared.not_received(&account, &e, pause); }
+        if trouble { shared.not_received(&account, &e, pause); shared.check_failed(account_id, &e); }
         tokio::select! { _ = sleep(pause) => {} _ = wake.notify.notified() => {} _ = wake.afresh.notified() => failures = 0 }
     }
 }
@@ -83,13 +93,10 @@ async fn stay(shared: &Arc<Shared>, account: Account, wake: &Wake) -> (Error, us
         Protocol::Jmap => { let Err(e) = jmap_sync::session(shared, &account, wake, &mut passes).await; return (e, passes) }
         Protocol::Imap => {}
     }
-    let mut w = Worker { shared, store: &shared.store, account, wake, passes: 0, changed: false, again: false, notice: None, missing: HashMap::new(), pruned: None, categories: HashMap::new(), categorized: None, own: folders::Own::default(), junked: None, sought: false };
+    let mut w = Worker { shared, store: &shared.store, account, wake, passes: 0, row: 0, changed: false, again: false, notice: None, missed: None, missing: HashMap::new(), pruned: None, categories: HashMap::new(), categorized: None, own: folders::Own::default(), junked: None, sought: false };
     let Err(e) = w.session().await;
     (e, w.passes)
 }
-
-/// A changed message and its number on the server.
-type Placed = (u32, DirtyMessage);
 
 struct Worker<'a> {
     shared: &'a Arc<Shared>,
@@ -97,11 +104,15 @@ struct Worker<'a> {
     account: Account,
     wake: &'a Wake,
     passes: usize,
+    /// How many of them in a row asked for another.
+    row: usize,
     changed: bool,
     /// Something is known to be left over, so do not rest yet.
     again: bool,
     /// Changes the server would not take.
     notice: Option<String>,
+    /// A folder that could not be read this time, in words.
+    missed: Option<String>,
     /// Changed messages that no folder has, since when.
     missing: HashMap<i64, Instant>,
     pruned: Option<Instant>,
@@ -119,14 +130,18 @@ impl Worker<'_> {
     /// Returns only when the connection is lost.
     async fn session(&mut self) -> Result<std::convert::Infallible> {
         let mut imap = self.shared.imap(&self.account).await?;
+        self.store.look_anew(self.account.id)?;
         loop {
             self.again = false;
+            self.shared.check_begins(self.account.id);
             self.pass(&mut imap).await?;
             self.passes += 1;
             let notice = self.notice.clone().or_else(|| self.shared.cannot_send(self.account.id));
             self.store.set_account_status(self.account.id, AccountStatus::Ok, notice.as_deref())?;
             self.shared.received(self.account.id);
-            if self.again { continue; }
+            if self.again { self.row += 1; continue; }
+            self.row = 0;
+            self.shared.check_done(self.account.id, self.missed.take().or_else(|| self.notice.clone()));
             imap.idle(&self.wake.notify, self.shared.services.pace.poll).await?;
         }
     }
@@ -135,32 +150,40 @@ impl Worker<'_> {
 
     async fn pass(&mut self, imap: &mut Imap) -> Result<()> {
         let folders = self.folders(imap).await?;
-        let of = |r| folders.iter().find(|f| f.role == r).cloned().ok_or_else(|| Error::Server("a mail folder is missing".into()));
+        let of = |r| folders.iter().find(|f| f.role == r).cloned().ok_or_else(|| Error::Server(t!("a mail folder is missing").into()));
         // Archive last: on Gmail it is All Mail, which repeats the other two.
         let order = [of(Role::Inbox)?, of(Role::Sent)?, of(Role::Archive)?];
         if order.iter().any(|f| f.last_uid.is_none()) { self.store.set_account_status(self.account.id, AccountStatus::Syncing, None)?; }
         self.arrange(imap, &folders).await?;
-        self.push(imap, &folders).await?;
+        // What the server says about one folder must not keep the others from being read. It is told in the end.
+        let mut trouble = None;
+        match self.push(imap, &folders).await { Err(Error::Server(e)) if !imap.lost => { log::warn!("account {}: changes could not be sent: {e}", self.account.id); trouble = Some(e); } r => r? }
         let mut inbox = None;
         for f in &order {
-            let seen = self.pull(imap, f, &folders).await?;
-            if f.role == Role::Inbox { inbox = Some(seen); }
+            match self.pull(imap, f, &folders).await {
+                Ok(seen) => if f.role == Role::Inbox { inbox = Some(seen); },
+                Err(Error::Server(e)) if !imap.lost => { log::warn!("account {}: the folder with the role {} could not be read: {e}", self.account.id, f.role.as_str()); trouble.get_or_insert(e); }
+                Err(e) => return Err(e),
+            }
         }
         self.show();
         self.junk(imap, &folders).await?;
         self.sweep(imap, &folders).await?;
         if self.pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             self.store.prune()?;
+            // Those with something still missing are looked at once more, to give it up in the end.
+            self.own.doubt(self.store)?;
             self.pruned = Some(Instant::now());
         }
         self.show();
+        if let Some(e) = trouble { return Err(Error::Server(e)); }
         // Rest in the inbox. Whatever arrived while the other folders were read is picked up at once.
         if Some(imap.select(&order[0].path).await?) != inbox { self.again |= self.may_repeat(); }
         Ok(())
     }
 
     /// A server whose numbers never hold still must not keep us running in circles.
-    fn may_repeat(&mut self) -> bool { self.passes % 5 != 4 }
+    fn may_repeat(&mut self) -> bool { self.row % 5 != 4 }
 
     /// The four folders, found or created once, and the junk folder if there is one.
     async fn folders(&mut self, imap: &mut Imap) -> Result<Vec<Folder>> {
@@ -191,61 +214,79 @@ impl Worker<'_> {
 
     // ----------------------------------------------------------------- push
 
-    /// Make the server match every message changed here.
+    /// Make the server match every message changed here. What it says about one folder does not hold up the rest, and is told in the end.
     async fn push(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
         self.wake.local.store(false, SeqCst);
         self.notice = None;
         // First, so that a message can go into a folder made a moment ago.
         self.push_folders(imap, false).await?;
+        let mut trouble = None;
+        self.push_mail(imap, folders, &mut trouble).await?;
+        self.push_folders(imap, true).await?;
+        trouble.map_or(Ok(()), |e| Err(Error::Server(e)))
+    }
+    async fn push_mail(&mut self, imap: &mut Imap, folders: &[Folder], trouble: &mut Option<String>) -> Result<()> {
         // Messages in the same place that want the same thing go in one command.
         let mut groups: BTreeMap<_, Vec<Placed>> = BTreeMap::new();
-        let dirty = self.store.dirty(self.account.id)?;
+        let (gone, dirty): (Vec<_>, Vec<_>) = self.store.dirty(self.account.id)?.into_iter().partition(|m| m.role == Role::Gone);
         let mut folders = folders.to_vec();
         if dirty.iter().any(|m| m.role == Role::Spam) && !folders.iter().any(|f| f.role == Role::Spam) { folders.extend(self.make_junk(imap).await?); }
         let folders = &folders[..];
-        for m in dirty {
+        for mut m in dirty {
             let place = match (m.folder_id, m.uid) {
                 (Some(f), Some(u)) => Some((f, u)),
-                _ => self.search_all(imap, folders, &m).await?,
+                _ => match self.search_all(imap, folders, &m).await {
+                    Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); continue; }
+                    Err(e) => return Err(e),
+                    Ok(Some((f, at))) => { self.store.set_found(m.id, f, at.uid, at.validity)?; (m.validity, m.traced) = (at.validity, true); Some((f, at.uid)) }
+                    Ok(None) => None,
+                },
             };
             let Some((folder, uid)) = place else {
-                // It stays pending and is looked for again, because some servers find moved mail only
-                // after a while. Then it was deleted in another app before our change got there.
+                // It may only not be there yet.
+                if self.store.refilling(self.account.id, now_ms())? { self.missing.remove(&m.id); continue; }
                 // With no known place, it came from a server this account no longer uses. There is nothing to change here, and it may be the only copy.
-                if m.folder_id.is_none() && m.role == Role::Gone { self.store.purged(m.id)?; continue; }
                 if m.folder_id.is_none() { if !self.own.unsettled() { self.store.settle(m.id, m.version)?; } continue; }
-                if m.role == Role::Gone && mime::is_made_up(&m.message_id) { self.store.purged(m.id)?; continue; }
-                if !mime::is_made_up(&m.message_id) && self.missing.entry(m.id).or_insert_with(Instant::now).elapsed() > GRACE {
-                    self.store.clear_dirty(m.id, m.version)?;
-                    self.store.removed_elsewhere(m.id)?;
-                    self.store.purged(m.id)?;
-                    self.changed = true;
-                }
+                if !mime::is_made_up(&m.message_id) { self.given_up(&m)?; continue; }
+                // Without an id it cannot be looked for, so it would wait for ever.
+                if let Some(f) = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned() { self.unsure(&f, [&(0, m)])?; }
                 continue;
             };
             self.missing.remove(&m.id);
-            if m.uid.is_none() { self.store.set_position(m.id, folder, Some(uid))?; }
-            // It was in the bin and is somewhere else now, so another app has rescued it. At once, because after a lost connection only the new place would be known.
-            let bin = |id: i64| folders.iter().any(|f| f.id == id && bins::is_bin(f.role));
-            if m.role == Role::Gone && !bin(folder) && m.folder_id.is_some_and(bin) { self.store.put_back(m.id, m.version)?; self.changed = true; continue; }
-            // Labels that were given or taken, or the folder it goes to.
-            let filed: Vec<(i64, i64)> = if m.role == Role::Folder { m.filed.iter().take(1).map(|f| (f.0, 0)).collect() } else { m.filed.iter().filter(|f| f.1 != 0).copied().collect() };
-            groups.entry((folder, m.role.as_str(), m.seen, m.flagged, filed)).or_default().push((uid, m));
+            // Bridge does not list this folder or label just now. The change waits for it.
+            if self.own.bridge() && m.filed.iter().any(|f| self.own.get(f.0).is_none() && (f.1 != 0 || !self.own.tags.contains(&f.0))) { continue; }
+            // Labels that were given or taken, and the folder it goes to. One that is nowhere but under a label stays there.
+            let into = if m.role == Role::Folder { m.filed.iter().map(|f| f.0).find(|f| !self.own.tags.contains(f)).or(self.own.tags.contains(&folder).then_some(folder)) } else { None };
+            // It was only under a label, and taken from there by something that was undone. The label is given again, and the mail itself goes to the archive.
+            if m.role == Role::Folder && into.is_none() && m.filed.iter().any(|f| f.1 >= 0) && self.store.into_archive(m.id, m.version)? { m.role = Role::Archive; }
+            let labels: Vec<(i64, i64)> = m.filed.iter().filter(|f| f.1 != 0 && Some(f.0) != into).copied().collect();
+            groups.entry((folder, m.role.as_str(), m.seen, m.flagged, into, labels)).or_default().push((uid, m));
         }
-        for ((folder, _, seen, flagged, filed), all) in groups {
+        for ((folder, _, seen, flagged, into, labels), all) in groups {
             let role = all[0].1.role;
             let from = folders.iter().find(|f| f.id == folder).or(self.own.get(folder)).cloned();
-            let to = if role == Role::Folder { filed.first().and_then(|f| self.own.get(f.0)).cloned() } else { folders.iter().find(|f| f.role == role).cloned() };
+            let to = if role == Role::Folder { into.and_then(|f| self.own.get(f)).cloned() } else { folders.iter().find(|f| f.role == role).cloned() };
             let Some(from) = from else { self.own.look_again(); continue };
-            if role == Role::Gone { self.erase(imap, folders, &from, &all).await?; continue; }
-            if to.is_none() && role == Role::Spam { self.put_back(if imap.has("X-GM-EXT-1") { bins::HIDDEN_SPAM } else { "it has no junk folder" }, &from, &all)?; continue; }
-            let Some(to) = to else { self.put_back("the folder is gone", &from, &all)?; continue };
-            for batch in all.chunks(200) { self.push_batch(imap, &from, &to, (seen, flagged), &filed, batch).await?; }
+            if to.is_none() && role == Role::Spam { self.put_back(if imap.has("X-GM-EXT-1") { ugot_core::lang::tr(bins::HIDDEN_SPAM) } else { t!("it has no junk folder") }, &from, &all)?; continue; }
+            let Some(to) = to else { self.put_back(t!("the folder is gone"), &from, &all)?; continue };
+            for batch in all.chunks(200) {
+                match self.push_batch(imap, &from, &to, (seen, flagged), &labels, batch).await { Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); } r => r? }
+            }
         }
-        self.push_folders(imap, true).await
+        self.erase_all(imap, folders, gone).await
+    }
+    /// A changed message that is in no folder. It stays pending and is looked for again, because some servers find moved mail only
+    /// after a while. Then it was deleted in another app before our change got there.
+    fn given_up(&mut self, m: &DirtyMessage) -> Result<()> {
+        if self.missing.entry(m.id).or_insert_with(Instant::now).elapsed() <= self.shared.services.pace.grace { return Ok(()); }
+        self.store.clear_dirty(m.id, m.version)?;
+        self.store.removed_elsewhere(m.id)?;
+        self.store.purged(m.id)?;
+        self.changed = true;
+        Ok(())
     }
 
-    async fn push_batch(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, (seen, flagged): (bool, bool), filed: &[(i64, i64)], batch: &[Placed]) -> Result<()> {
+    async fn push_batch(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, (seen, flagged): (bool, bool), labels: &[(i64, i64)], batch: &[Placed]) -> Result<()> {
         let now = match imap.select(&from.path).await {
             // Renamed or deleted in another app. Its mail is looked for before the next try.
             Err(Error::Server(_)) if from.role == Role::Folder => { self.own.look_again(); self.again = self.may_repeat(); return Ok(()); }
@@ -257,57 +298,104 @@ impl Worker<'_> {
             return Ok(());
         }
         let mut batch: Vec<&Placed> = batch.iter().collect();
-        if from.uid_validity.is_none() {
-            // Nothing tells whether numbers in this folder still hold, so check each message.
-            let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
-            let there: HashMap<u32, Option<String>> = imap.fetch(&set, "(UID ENVELOPE)").await?.0.iter().map(|i| (i.uid(), envelope_id(i))).collect();
-            let (ok, moved): (Vec<_>, Vec<_>) = batch.into_iter().partition(|(u, m)| there.get(u).is_some_and(|id| id.as_ref().map_or(mime::is_made_up(&m.message_id), |id| *id == m.message_id)));
-            for (_, m) in moved { self.store.set_position(m.id, from.id, None)?; self.again = self.may_repeat(); }
-            batch = ok;
-            if batch.is_empty() { return Ok(()); }
-        }
+        // Nothing tells whether numbers in this folder still hold.
+        if from.uid_validity.is_none() { batch = self.certain(imap, from, batch).await?; }
+        if batch.is_empty() { return Ok(()); }
         let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
         for (on, flag) in [(seen, "\\Seen"), (flagged, "\\Flagged")] {
             let r = imap.run(Cmd::new(format!("UID STORE {set} {}FLAGS.SILENT ({flag})", if on { '+' } else { '-' }))).await?;
             if !r.ok { self.refused(&r.text, batch.len()); return Ok(()); }
         }
-        if to.role != Role::Folder {
-            if let Some(why) = self.store_labels(imap, &set, filed).await? { return self.put_back(&why, from, batch.iter().copied()); }
-        }
-        if from.id == to.id {
-            for (_, m) in batch { self.store.clear_dirty(m.id, m.version)?; }
-            return Ok(());
-        }
+        // With Proton a label is taken off by erasing what is under it, and that may be the only place. So this comes last.
+        let off: Vec<Folder> = if self.own.labels { vec![] } else { labels.iter().filter(|l| l.1 < 0 && self.own.tags.contains(&l.0)).filter_map(|l| self.own.get(l.0)).cloned().collect() };
+        let refused = if labels.is_empty() { None } else if self.own.labels { self.store_labels(imap, &set, labels).await? } else { self.tag(imap, &set, labels).await? };
+        if let Some(why) = refused { return self.put_back(&why, from, batch.iter().copied()); }
+        let there = if from.id == to.id { batch.iter().map(|(u, m)| (*u, m.clone())).collect() } else { self.carry(imap, from, to, batch).await? };
+        if !off.is_empty() && !there.is_empty() { return self.take_off(imap, to, &off, there).await; }
+        for (_, m) in there { self.store.clear_dirty(m.id, m.version)?; }
+        Ok(())
+    }
 
-        let Some(r) = move_messages(imap, &set, &to.path).await? else {
-            if to.role == Role::Folder { return self.put_back("this server has no safe way to move them", from, batch.iter().copied()); }
-            self.refused("this server has no safe way to move them", batch.len());
-            return Ok(());
+    /// Of messages in the open folder those that are certainly the chosen ones: by Message-ID, or without one by a number that still holds.
+    async fn certain<'b>(&mut self, imap: &mut Imap, from: &Folder, batch: Vec<&'b Placed>) -> Result<Vec<&'b Placed>> {
+        let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
+        let there: HashMap<u32, Option<String>> = imap.fetch(&set, "(UID ENVELOPE)").await?.0.iter().map(|i| (i.uid(), envelope_id(i))).collect();
+        let (mut sure, mut unsure) = (vec![], vec![]);
+        for p in batch {
+            let (uid, m) = p;
+            match (there.get(uid), mime::is_made_up(&m.message_id)) {
+                (Some(Some(id)), _) if *id == m.message_id => sure.push(p),
+                (Some(None), true) if m.validity.is_some() && m.validity == imap.validity => sure.push(p),
+                (_, false) => { self.store.set_position(m.id, from.id, None)?; self.again |= self.may_repeat(); }
+                _ => unsure.push(p),
+            }
+        }
+        self.unsure(from, unsure)?;
+        Ok(sure)
+    }
+    /// There is no other way to find them, or more than one could be meant, so nothing is done to them, and the user is told.
+    fn unsure<'b>(&mut self, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<()> {
+        let all: Vec<&Placed> = all.into_iter().collect();
+        for (_, m) in &all { self.store.set_position(m.id, from.id, None)?; }
+        self.put_back(t!("it can no longer be told apart from other mail"), from, all)
+    }
+
+    /// Moves messages from the open folder to another, and returns those that arrived there, with their new numbers. They still wait to be confirmed.
+    async fn carry(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, batch: Vec<&Placed>) -> Result<Vec<Placed>> {
+        // Moved out of a label it would lose that.
+        let tag = self.own.tags.contains(&from.id);
+        let mut arrived = vec![];
+        if !tag && !imap.has("MOVE") && !imap.has("UIDPLUS") {
+            if to.role == Role::Folder { self.put_back("this server has no safe way to move them", from, batch)?; } else { self.refused("this server has no safe way to move them", batch.len()); }
+            return Ok(arrived);
+        }
+        let copies = tag || !imap.has("MOVE");
+        let (r, there) = if copies {
+            let done = imap.copy_over(self.store, from, to, &batch, tag).await?;
+            // Not again and again, or each time leaves one more copy.
+            if let Some(why) = done.stuck { self.put_back(&why, from, batch)?; return Ok(arrived); }
+            (done.reply, done.there)
+        } else {
+            let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
+            let r = imap.run(Cmd::new(format!("UID MOVE {set} ")).string(&to.path)).await?;
+            let (map, under) = (copied_uids(&r).unwrap_or_default(), copied_under(&r));
+            (r, map.into_iter().map(|(old, new)| (old, (new, under))).collect())
         };
         if !r.ok {
-            if to.role == Role::Folder { self.own.look_again(); return self.put_back(&r.text, from, batch.iter().copied()); }
+            if to.role == Role::Folder { self.own.look_again(); self.put_back(&r.text, from, batch)?; return Ok(arrived); }
             if r.code("TRYCREATE").is_some() { imap.run(Cmd::new("CREATE ").string(&to.path)).await?; }
             self.refused(&r.text, batch.len());
-            return Ok(());
+            return Ok(arrived);
         }
-        // With UIDPLUS, silence means that nothing was there to move.
-        let map = copied_uids(&r).or_else(|| imap.has("UIDPLUS").then(HashMap::new));
-        for (uid, m) in batch {
-            match map.as_ref().map(|map| map.get(uid)) {
-                Some(Some(new)) => self.store.set_position(m.id, to.id, Some(*new))?,
-                // Not moved, so another app was faster: find out where it is now, then try again.
-                Some(None) if !mime::is_made_up(&m.message_id) => {
-                    self.store.set_position(m.id, from.id, None)?;
-                    self.again = self.may_repeat();
-                    continue;
-                }
-                _ => {
-                    let new = locate(imap, to, &m.message_id).await?;
-                    self.store.set_position(m.id, to.id, new)?;
-                }
+        for p in batch {
+            let (uid, m) = p;
+            if let Some((new, validity)) = there.get(uid).copied() {
+                self.store.set_place(m.id, to.id, Some(new), validity)?;
+                arrived.push((new, DirtyMessage { validity, folder_id: Some(to.id), uid: Some(new), ..m.clone() }));
+                continue;
             }
-            self.store.clear_dirty(m.id, m.version)?;
+            // Whether the copy worked nobody can tell. The original is still where it was.
+            if copies { self.put_back(t!("the copy could not be found afterwards"), from, [p])?; continue; }
+            // With UIDPLUS, silence means that nothing was there to move, so another app was faster: find out where it is now, then try again.
+            if imap.has("UIDPLUS") && !mime::is_made_up(&m.message_id) { self.store.set_position(m.id, from.id, None)?; self.again = self.may_repeat(); continue; }
+            match locate(imap, to, &m.message_id).await? {
+                Some(at) => { self.store.set_found(m.id, to.id, at.uid, at.validity)?; arrived.push((at.uid, DirtyMessage { validity: at.validity, traced: true, folder_id: Some(to.id), uid: Some(at.uid), ..m.clone() })); }
+                None => { self.store.set_position(m.id, to.id, None)?; self.store.clear_dirty(m.id, m.version)?; }
+            }
         }
+        Ok(arrived)
+    }
+
+    /// Takes labels off messages, once each was seen where it is. If the line drops before that, the messages still wait and this is done over.
+    async fn take_off(&mut self, imap: &mut Imap, at: &Folder, off: &[Folder], all: Vec<Placed>) -> Result<()> {
+        imap.select(&at.path).await?;
+        let all = self.certain(imap, at, all.iter().collect()).await?;
+        if all.is_empty() { return Ok(()); }
+        let there = imap.recognise(self.store, at, &all).await?;
+        if there.iter().any(|t| *t != There::Same) { return self.put_back(t!("it can no longer be told apart from other mail"), at, all); }
+        let kept = imap.kept(self.store, at, &all).await?;
+        for f in off { if let Some(why) = self.untag(imap, f, &kept).await? { return self.put_back(&why, at, all); } }
+        for (_, m) in all { self.store.clear_dirty(m.id, m.version)?; }
         Ok(())
     }
 
@@ -325,14 +413,14 @@ impl Worker<'_> {
     }
 
     /// Look for a message in every folder where it can be, starting with where it was.
-    async fn search_all(&mut self, imap: &mut Imap, folders: &[Folder], m: &DirtyMessage) -> Result<Option<(i64, u32)>> {
+    async fn search_all(&mut self, imap: &mut Imap, folders: &[Folder], m: &DirtyMessage) -> Result<Option<(i64, At)>> {
         let own = self.own.list.iter().filter(|f| Some(f.id) == m.folder_id || m.role == Role::Folder && m.filed.iter().any(|x| x.0 == f.id));
         let mut order: Vec<Folder> = folders.iter().chain(own).cloned().collect();
         order.sort_by_key(|f| (Some(f.id) != m.folder_id, match f.role { Role::Trash => 0, Role::Inbox => 1, Role::Sent => 2, Role::Archive => 3, Role::Spam => 4, Role::Folder | Role::Gone => 5 }));
         for f in order {
             match locate(imap, &f, &m.message_id).await {
                 Err(Error::Server(_)) if f.role == Role::Folder => self.own.look_again(),
-                r => if let Some(uid) = r? { return Ok(Some((f.id, uid))); },
+                r => if let Some(at) = r? { return Ok(Some((f.id, at))); },
             }
         }
         Ok(None)
@@ -341,13 +429,15 @@ impl Worker<'_> {
     // ----------------------------------------------------------------- pull
 
     async fn pull(&mut self, imap: &mut Imap, folder: &Folder, folders: &[Folder]) -> Result<crate::imap::Selected> {
-        let selected = match imap.select(&folder.path).await {
+        self.shared.check_at(self.account.id, folder.role, "");
+        let mut selected = match imap.select(&folder.path).await {
             // Deleted in another app: make it again. Its new UIDVALIDITY starts it afresh.
             Err(Error::Server(_)) if folder.role != Role::Inbox => { imap.run(Cmd::new("CREATE ").string(&folder.path)).await?; imap.select(&folder.path).await? }
             r => r?,
         };
-        // A first read that follows a reset, even one that was interrupted, has to clear out what it no longer finds.
+        // Mail that is here already has to be found again, also when that was interrupted.
         let mut reread = folder.uid_validity.is_some() && folder.last_uid.is_none();
+        let fresh = folder.uid_validity.is_none();
         let mut last = folder.last_uid;
         if folder.uid_validity != Some(selected.validity) {
             reread = folder.uid_validity.is_some();
@@ -355,24 +445,35 @@ impl Worker<'_> {
             last = None;
         }
         let first = last.is_none();
-        let criteria = match last {
+        let lost = self.store.lost(folder.id, now_ms())?;
+        let window = now_ms() - i64::from(self.shared.config.sync_days) * 86_400_000;
+        let have = self.store.known_uids(folder.id)?;
+        let mut uids = match last {
             None => {
-                let window = now_ms() - i64::from(self.shared.config.sync_days) * 86_400_000;
-                // Mail kept from before a change of servers has to find its place again.
-                format!("SINCE {}", imap_date(self.store.oldest_unplaced(self.account.id)?.map_or(window, |d| (d - 86_400_000).min(window))))
+                // Mail kept from before a change of servers, or of numbers, has to find its place again.
+                let old = [self.store.oldest_unplaced(self.account.id)?, self.store.oldest_lost(folder.id)?].into_iter().flatten().map(|d| d - 86_400_000).min();
+                imap.search(Cmd::new(format!("SINCE {}", imap_date(old.map_or(window, |d| d.min(window)))))).await?
             }
             // Always asked, never derived from UIDNEXT, which goes stale while a folder stays selected.
-            Some(n) => format!("UID {}:*", n.saturating_add(1)),
+            Some(n) => imap.after(&folder.path, &mut selected, n).await?,
         };
-        let have = self.store.known_uids(folder.id)?;
-        let mut uids = imap.search(Cmd::new(criteria)).await?;
-        // `n:*` answers with the last message even when that is older than n.
         uids.retain(|u| last.is_none_or(|l| *u > l) && *u != 0);
         let top = if first { selected.next.map_or(0, |n| n.saturating_sub(1)) } else { 0 };
         let newest = uids.last().copied().unwrap_or(0).max(top).max(last.unwrap_or(0));
         uids.retain(|u| !have.contains(u));
         // Newest first, so a first sync is useful within seconds.
         uids.reverse();
+        if reread || lost != Lost::None { uids = self.refind(imap, folder, uids).await?; }
+        // Where a folder fills bit by bit, that is not only new mail but all there ever was.
+        // What is known here is shown wherever it goes, and so is old mail that somebody moves here later on.
+        let old = reread || !first && (self.store.renumbered(folder.id)? || self.own.bridge() && self.store.young(folder.id, now_ms())?);
+        if old && !uids.is_empty() && self.store.oldest_unplaced(self.account.id)?.is_none() {
+            let late: std::collections::HashSet<u32> = imap.search(Cmd::new(format!("SINCE {}", imap_date(window)))).await?.into_iter().collect();
+            let gone: Vec<u32> = uids.iter().copied().filter(|u| !late.contains(u)).collect();
+            let mut known = std::collections::HashSet::new();
+            for chunk in gone.chunks(500) { for i in imap.fetch(&uid_set(chunk), "(UID ENVELOPE)").await?.0 { if let Some(id) = envelope_id(&i) { if self.store.find_message(self.account.id, &id)?.is_some() { known.insert(i.uid()); } } } }
+            uids.retain(|u| late.contains(u) || known.contains(u));
+        }
         if folder.role == Role::Archive && !uids.is_empty() { uids = self.unknown(imap, &uids).await?; }
         // Before anything is announced, so a promotion never causes a notification.
         let categories = if folder.role == Role::Inbox && !uids.is_empty() { gmail_categories(imap, &uids).await? } else { HashMap::new() };
@@ -380,17 +481,32 @@ impl Worker<'_> {
         if first { self.shared.fetching(self.account.id, 0, uids.len()); }
         for (n, batch) in uids.chunks(BATCH).enumerate() {
             if first && n > 0 { self.shared.fetching(self.account.id, n * BATCH, uids.len()); }
-            self.download(imap, folder, batch, &categories, !first).await?;
+            self.download(imap, folder, batch, &categories, !fresh).await?;
             self.show();
             if self.wake.local.load(SeqCst) {
                 self.push(imap, folders).await?;
-                if imap.select(&folder.path).await?.validity != selected.validity { return Err(Error::Server("a folder changed while it was read".into())); }
+                if imap.select(&folder.path).await?.validity != selected.validity { return Err(Error::Server(t!("a folder changed while it was read").into())); }
             }
         }
         if last != Some(newest) { self.store.set_folder_progress(folder.id, newest)?; }
         self.follow(imap, folder, folders, selected.exists).await?;
-        if reread { self.store.drop_unplaced(folder.id)?; self.changed = true; }
+        self.store.looked(folder.id, now_ms())?;
+        if self.store.lost(folder.id, now_ms())? == Lost::Over { self.store.drop_unplaced(folder.id)?; self.store.give_up(folder.id)?; self.changed = true; }
         Ok(selected)
+    }
+
+    /// Of a folder that was renumbered: gives the messages that are here their new numbers, and returns the others.
+    async fn refind(&mut self, imap: &mut Imap, folder: &Folder, mut uids: Vec<u32>) -> Result<Vec<u32>> {
+        let mut here = std::collections::HashSet::new();
+        for chunk in uids.chunks(500) {
+            for i in imap.fetch(&uid_set(chunk), "(UID FLAGS ENVELOPE)").await?.0 {
+                let Some(id) = envelope_id(&i).filter(|_| !i.flag("\\Draft")) else { continue };
+                if self.store.adopt(self.account.id, &id, folder, i.uid(), i.flag("\\Seen"), i.flag("\\Flagged"))? == Adopted::Here { here.insert(i.uid()); }
+            }
+            self.changed |= !here.is_empty();
+        }
+        uids.retain(|u| !here.contains(u));
+        Ok(uids)
     }
 
     /// All Mail repeats what the inbox and Sent already gave; do not download it twice.
@@ -433,27 +549,37 @@ impl Worker<'_> {
             }
         }
         got.sort_by_key(Item::uid);
+        self.shared.check_moves(self.account.id);
         let place = mime::Place { account_id: self.account.id, folder_id: folder.id, role: folder.role };
+        let known_to = self.store.known_to(folder.id)?;
         for mut item in got {
             if !uids.contains(&item.uid()) { continue; }
             let Some(mut m) = mime::read(&place, &mut item) else { continue };
+            // Old mail can turn up late: when a server fills its folders bit by bit, or when somebody puts it back.
+            let news = announce && mime::received(&item).is_none_or(|t| t >= known_to);
             m.category = categories.get(&m.uid).copied();
             let new = self.store.ingest(&m)?;
             self.changed = true;
             let Some(id) = new else { continue };
             if let Some(c) = m.category { self.categories.insert(id, c); }
-            if announce && folder.role == Role::Inbox { self.store.announce(id)?; }
+            if news && folder.role == Role::Inbox { self.store.announce(id)?; self.shared.check_brings(self.account.id); }
         }
         Ok(())
     }
 
     /// Changes made in other mail apps: flags, and messages that left this folder.
-    async fn follow(&mut self, imap: &mut Imap, folder: &Folder, folders: &[Folder], exists: u32) -> Result<()> {
+    async fn follow(&mut self, imap: &mut Imap, folder: &Folder, folders: &[Folder], exists: Option<u32>) -> Result<()> {
         let mine = self.store.placed(folder.id)?;
         let Some(low) = mine.iter().map(|m| m.uid).min() else { return Ok(()) };
-        let (items, skipped) = imap.fetch(&format!("{low}:*"), if self.own.labels { "(UID FLAGS X-GM-LABELS)" } else { "(UID FLAGS)" }).await?;
+        let (items, skipped) = match imap.fetch(&format!("{low}:*"), if self.own.labels { "(UID FLAGS X-GM-LABELS)" } else { "(UID FLAGS)" }).await {
+            // Refused because there is nothing, which SELECT has just counted.
+            Err(Error::Server(_)) if exists == Some(0) => (vec![], 0),
+            r => r?,
+        };
+        // Bridge answers nothing when only older mail is left, where others name the last message. So that one is asked for, and has to be older.
+        let none = items.is_empty() && (exists == Some(0) || { let (last, lost) = imap.fetch("*", "(UID)").await?; lost == 0 && !last.is_empty() && last.iter().all(|i| i.uid() < low) });
         // An answer with holes must not look like deleted mail.
-        if skipped > 0 || items.is_empty() && exists > 0 { return Err(Error::Server("the folder could not be read completely".into())); }
+        if skipped > 0 || items.is_empty() && !none { return Err(Error::Server(t!("the folder could not be read completely").into())); }
         let flags: HashMap<u32, (bool, bool)> = items.iter().filter(|i| i.get("FLAGS").is_some()).map(|i| (i.uid(), (i.flag("\\Seen"), i.flag("\\Flagged")))).collect();
         let (mut gone, mut here) = (vec![], vec![]);
         for m in mine {
@@ -475,12 +601,12 @@ impl Worker<'_> {
             let mut home = None;
             for role in [Role::Trash, Role::Spam, Role::Archive] {
                 let Some(f) = folders.iter().find(|f| f.role == role && f.id != folder.id) else { continue };
-                if let Some(uid) = locate(imap, f, &m.message_id).await? { home = Some((f, uid)); break; }
+                if let Some(at) = locate(imap, f, &m.message_id).await? { home = Some((at.of(f), at.uid)); break; }
             }
             match home {
-                Some((f, uid)) => self.store.moved_elsewhere(m.id, f, uid)?,
+                Some((f, uid)) => self.store.moved_elsewhere(m.id, &f, uid)?,
                 // It may be in a folder of the user, see `hunt`.
-                None if !self.own.labels && !self.own.list.is_empty() => self.store.set_adrift(m.id)?,
+                None if !self.own.labels && (!self.own.list.is_empty() || self.store.refilling(self.account.id, now_ms())?) => self.store.set_adrift(m.id)?,
                 None => self.store.removed_elsewhere(m.id)?,
             }
             self.changed = true;
@@ -489,35 +615,21 @@ impl Worker<'_> {
     }
 }
 
-pub fn not_accepted(why: &str, n: usize) -> String { format!("The mail server did not accept a change to {n} message{}: {why}", if n == 1 { "" } else { "s" }) }
+pub fn not_accepted(why: &str, n: usize) -> String { n!(n, "The mail server did not accept a change to {n} message: {why}", "The mail server did not accept a change to {n} messages: {why}") }
 
-/// `None` when the server offers no way that is safe. A plain EXPUNGE is not:
-/// it also erases what other apps have only marked as deleted.
-async fn move_messages(imap: &mut Imap, set: &str, to: &str) -> Result<Option<Reply>> {
-    if imap.has("MOVE") { return Ok(Some(imap.run(Cmd::new(format!("UID MOVE {set} ")).string(to)).await?)); }
-    if !imap.has("UIDPLUS") { return Ok(None); }
-    let copied = imap.run(Cmd::new(format!("UID COPY {set} ")).string(to)).await?;
-    if copied.ok {
-        for cmd in [format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"), format!("UID EXPUNGE {set}")] {
-            let r = imap.run(Cmd::new(cmd)).await?;
-            if !r.ok { return Ok(Some(r)); }
-        }
-    }
-    Ok(Some(copied))
-}
-
-async fn locate(imap: &mut Imap, folder: &Folder, message_id: &str) -> Result<Option<u32>> {
+/// Where a message was found by its id. Good enough to show, move or restore it, but not to erase it.
+struct At { uid: u32, validity: Option<u32> }
+impl At { fn of(&self, f: &Folder) -> Folder { Folder { uid_validity: self.validity, ..f.clone() } } }
+async fn locate(imap: &mut Imap, folder: &Folder, message_id: &str) -> Result<Option<At>> {
     if mime::is_made_up(message_id) { return Ok(None); }
     imap.enter(&folder.path).await?;
     match imap.search(Cmd::new("HEADER Message-ID ").string(message_id)).await {
-        Ok(v) => Ok(v.last().copied()),
+        Ok(v) => Ok(v.last().map(|u| At { uid: *u, validity: imap.validity })),
         // Not every server can search for an id with odd letters in it.
         Err(Error::Server(_)) if !message_id.is_ascii() => Ok(None),
         Err(e) => Err(e),
     }
 }
-
-fn envelope_id(i: &Item) -> Option<String> { mime::message_id(&i.get("ENVELOPE")?.list().get(9)?.text()) }
 
 /// Gmail's inbox tabs, for these messages of the selected inbox. Empty when the server is not Gmail or does not say.
 async fn gmail_categories(imap: &mut Imap, uids: &[u32]) -> Result<HashMap<u32, Category>> {
@@ -540,17 +652,17 @@ async fn gmail_categories(imap: &mut Imap, uids: &[u32]) -> Result<HashMap<u32, 
 
 fn find_folder(list: &[ListEntry], role: Role, taken: &[String]) -> Option<String> {
     if role == Role::Inbox { return Some(list.iter().find(|l| l.path.eq_ignore_ascii_case("INBOX")).map_or("INBOX", |l| &l.path).to_string()); }
-    let (uses, names): (&[&str], &[&str]) = match role {
-        Role::Archive => (&["\\Archive", "\\All"], &["archive", "archives", "all mail", "archivo", "archivados"]),
-        Role::Sent => (&["\\Sent"], &["sent", "sent items", "sent messages", "sent mail", "enviados", "elementos enviados"]),
-        Role::Spam => (&["\\Junk"], &["spam", "junk", "junk email", "junk e-mail", "junk mail", "bulk mail", "correo no deseado", "correo basura"]),
-        _ => (&["\\Trash"], &["trash", "deleted items", "deleted messages", "deleted", "bin", "papelera", "elementos eliminados"]),
+    let (uses, names) = match role {
+        Role::Archive => (&["\\Archive", "\\All"][..], names::ARCHIVE),
+        Role::Sent => (&["\\Sent"][..], names::SENT),
+        Role::Spam => (&["\\Junk"][..], names::SPAM),
+        _ => (&["\\Trash"][..], names::TRASH),
     };
     let usable = || list.iter().filter(|l| !l.has("\\Noselect") && !l.has("\\NonExistent") && !l.path.eq_ignore_ascii_case("INBOX") && !taken.contains(&l.path));
     let by_use = uses.iter().find_map(|u| usable().find(|l| l.has(u)));
     // One of the user's own that is called Junk, somewhere inside another, is not the server's.
     let top = |l: &ListEntry| { let p = l.path.get(..5).filter(|p| p.eq_ignore_ascii_case("INBOX")).map_or(&*l.path, |_| l.path[5..].trim_start_matches(&l.delimiter)); l.delimiter.is_empty() || !p.contains(&l.delimiter) };
-    let found = by_use.or_else(|| names.iter().find_map(|n| usable().find(|l| ugot_core::folders::decode(l.name()).eq_ignore_ascii_case(n) && (role != Role::Spam || top(l)))));
+    let found = by_use.or_else(|| names.iter().find_map(|n| usable().find(|l| ugot_core::folders::decode(l.name()).to_lowercase() == *n && (role != Role::Spam || top(l)))));
     found.map(|l| l.path.clone())
 }
 
@@ -578,7 +690,7 @@ pub async fn fetch_source(shared: &Shared, account: &Account, message_id: i64) -
         Protocol::Jmap => return jmap_sync::source(shared, account, message_id).await,
         Protocol::Imap => {}
     }
-    let moving = || Error::Server("The message is being moved. Try again in a moment.".into());
+    let moving = || Error::Server(t!("The message is being moved. Try again in a moment.").into());
     let id = shared.store.message(message_id)?.ok_or_else(moving)?.message_id;
     let (path, uid) = shared.store.location(message_id)?.ok_or_else(moving)?;
     let mut imap = shared.imap(account).await?;
@@ -589,11 +701,11 @@ pub async fn fetch_source(shared: &Shared, account: &Account, message_id: i64) -
     loop {
         let got = imap.fetch(&uid.to_string(), &format!("(UID BODY.PEEK[]<{}.{CHUNK}>)", out.len())).await?.0.iter_mut().find(|i| i.uid() == uid).and_then(Item::body).unwrap_or_default();
         out.extend_from_slice(&got);
-        if out.len() > MAX { return Err(Error::Server("This message is too large".into())); }
+        if out.len() > MAX { return Err(Error::Server(t!("This message is too large").into())); }
         if got.len() < CHUNK { break; }
     }
     let _ = imap.run(Cmd::new("LOGOUT")).await;
-    if out.is_empty() { return Err(Error::Server("The mail server did not deliver this message".into())); }
+    if out.is_empty() { return Err(Error::Server(t!("The mail server did not deliver this message").into())); }
     Ok(out)
 }
 
@@ -606,9 +718,9 @@ pub async fn fetch_parts(shared: &Shared, account: &Account, message_id: i64, pa
     if account.settings.protocol == Protocol::Jmap && kept.is_none() { return jmap_sync::attachments(shared, account, parts).await; }
     if account.settings.protocol == Protocol::Pop || kept.is_some() {
         let raw = match kept { Some(raw) => raw, None => pop_sync::source(shared, account, message_id).await? };
-        return parts.iter().map(|p| mime::part_of(&raw, p).ok_or_else(|| Error::Server("This attachment could not be read".into()))).collect();
+        return parts.iter().map(|p| mime::part_of(&raw, p).ok_or_else(|| Error::Server(t!("This attachment could not be read").into()))).collect();
     }
-    let moving = || Error::Server("The message is being moved. Try again in a moment.".into());
+    let moving = || Error::Server(t!("The message is being moved. Try again in a moment.").into());
     let id = shared.store.message(message_id)?.ok_or_else(moving)?.message_id;
     let (path, uid) = shared.store.location(message_id)?.ok_or_else(moving)?;
     let mut imap = shared.imap(account).await?;
@@ -617,17 +729,17 @@ pub async fn fetch_parts(shared: &Shared, account: &Account, message_id: i64, pa
     let item = items.iter().find(|i| i.uid() == uid && envelope_id(i).map_or(mime::is_made_up(&id), |e| e == id)).ok_or_else(moving)?;
     let mut out = vec![];
     for part in parts {
-        let (encoding, size) = item.get("BODYSTRUCTURE").and_then(|s| mime::encoding_of(s, part)).ok_or_else(|| Error::Server("The mail server no longer has this attachment".into()))?;
+        let (encoding, size) = item.get("BODYSTRUCTURE").and_then(|s| mime::encoding_of(s, part)).ok_or_else(|| Error::Server(t!("The mail server no longer has this attachment").into()))?;
         let mut body = vec![];
         loop {
             let query = format!("(UID BODY.PEEK[{part}]<{}.{CHUNK}>)", body.len());
             let got = imap.fetch(&uid.to_string(), &query).await?.0.iter_mut().find(|i| i.uid() == uid).and_then(Item::body).unwrap_or_default();
             body.extend_from_slice(&got);
-            if body.len() > MAX { return Err(Error::Server("This attachment is too large".into())); }
+            if body.len() > MAX { return Err(Error::Server(t!("This attachment is too large").into())); }
             // Neither a short answer nor the announced size can be trusted alone.
             if got.is_empty() || got.len() < CHUNK && body.len() as u64 >= size { break; }
         }
-        if body.is_empty() && size > 0 { return Err(Error::Server("The mail server did not deliver this attachment".into())); }
+        if body.is_empty() && size > 0 { return Err(Error::Server(t!("The mail server did not deliver this attachment").into())); }
         out.push(mime::decode(&encoding, body));
     }
     let _ = imap.run(Cmd::new("LOGOUT")).await;
@@ -648,5 +760,13 @@ mod tests {
         assert_eq!(new_folder_path(&list, Role::Archive), "Archive");
         assert_eq!(new_folder_path(&[entry("INBOX", &[]), entry("INBOX.Drafts", &[])], Role::Archive), "INBOX.Archive");
         assert_eq!(imap_date(1_770_000_000_000), "2-Feb-2026");
+    }
+    #[test]
+    fn folders_in_other_languages() {
+        for (sent, spam, trash) in [("已发送", "垃圾邮件", "已删除"), ("보낸편지함", "스팸메일함", "휴지통"), ("送信済みアイテム", "迷惑メール", "ごみ箱"), ("Éléments envoyés", "Courrier indésirable", "Corbeille"), ("Gesendet", "Spamverdacht", "Papierkorb"), ("Enviados", "Correo no deseado", "Papelera"), ("Отправленные", "Спам", "Корзина")] {
+            // As servers write them.
+            let list = [sent, spam, trash].map(|n| entry(&ugot_core::folders::encode(n), &[]));
+            for (i, role) in [Role::Sent, Role::Spam, Role::Trash].into_iter().enumerate() { assert_eq!(find_folder(&list, role, &[]).as_ref(), Some(&list[i].path), "{sent} {i}") }
+        }
     }
 }

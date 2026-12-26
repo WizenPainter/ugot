@@ -19,6 +19,8 @@ pub enum State {
     Offline,
     /// The server does not answer.
     Silent,
+    /// Proton Mail Bridge, on this computer, is not running.
+    NoBridge,
     /// The server answers, but asks to come back later.
     Busy,
     SignIn,
@@ -26,11 +28,11 @@ pub enum State {
     Problem,
 }
 impl State {
-    pub fn is_trouble(self) -> bool { matches!(self, State::Offline | State::Silent | State::Busy | State::SignIn | State::Problem) }
+    pub fn is_trouble(self) -> bool { matches!(self, State::Offline | State::Silent | State::NoBridge | State::Busy | State::SignIn | State::Problem) }
     pub fn as_str(self) -> &'static str {
         match self {
             State::Unknown => "not tried yet", State::Connecting => "connecting", State::Fetching => "getting mail", State::Ok => "up to date", State::Offline => if cfg!(any(target_os = "macos", target_os = "ios")) { "this Mac is offline" } else { "this computer is offline" },
-            State::Silent => "the server does not answer", State::Busy => "the server asks to wait", State::SignIn => "sign-in needed", State::Problem => "server problem",
+            State::Silent => "the server does not answer", State::NoBridge => "Proton Mail Bridge is not running", State::Busy => "the server asks to wait", State::SignIn => "sign-in needed", State::Problem => "server problem",
         }
     }
 }
@@ -177,7 +179,7 @@ impl Store {
     /// The user wants a message that failed or waits to go out now. Like `enqueue`, only their own click may lead here.
     pub fn send_again(&self, id: i64) -> Result<()> {
         let n = self.write().execute("UPDATE outbox SET status = 'queued', send_at = ?, planned = NULL WHERE id = ? AND status != 'sending'", params![now_ms(), id])?;
-        if n == 0 { return Err(Error::Invalid("This message is already on its way".into())); }
+        if n == 0 { return Err(Error::Invalid(t!("This message is already on its way").into())); }
         self.emit(Event::Outbox);
         self.emit(Event::Changed);
         Ok(())

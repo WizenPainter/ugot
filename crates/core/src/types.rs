@@ -34,6 +34,8 @@ text_enum!(
     Role { Inbox = "inbox", Archive = "archive", Sent = "sent", Trash = "trash", Spam = "spam", Folder = "folder", Gone = "gone" }
 );
 impl Role {
+    /// What the person calls it. A folder of theirs has its own name.
+    pub fn name(self) -> Option<&'static str> { Some(match self { Role::Inbox => t!("Inbox"), Role::Sent => t!("Sent"), Role::Archive => t!("Archive"), Role::Trash => t!("Trash"), Role::Spam => t!("Spam"), Role::Folder | Role::Gone => return None }) }
     pub const NEEDED: [Role; 4] = [Role::Inbox, Role::Archive, Role::Sent, Role::Trash];
 }
 text_enum!(
@@ -67,12 +69,12 @@ impl Category {
     }
     pub fn title(self) -> &'static str {
         match self {
-            Category::Primary => "Primary",
-            Category::Social => "Social",
-            Category::Promotions => "Promotions",
-            Category::Updates => "Updates",
-            Category::Forums => "Forums",
-            Category::Other => "Other",
+            Category::Primary => t!("Primary"),
+            Category::Social => t!("Social"),
+            Category::Promotions => t!("Promotions"),
+            Category::Updates => t!("Updates"),
+            Category::Forums => t!("Forums"),
+            Category::Other => t!("Other||mail of no other kind"),
         }
     }
 }
@@ -132,10 +134,23 @@ pub struct ServerSettings {
     /// Where a JMAP session starts: an https URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jmap_url: Option<String>,
+    /// These servers are Proton Mail Bridge, here or on a server, whose names do not tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridge: bool,
+    /// The registration this account signed in with. Its sign-in is only renewed under the same one, whatever Ugot comes with later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<OAuthClient>,
+}
+
+/// An app registration. Google's desktop clients come with a secret that is not confidential.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthClient { pub id: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub secret: Option<String> }
+impl std::fmt::Debug for OAuthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("OAuthClient").field("id", &self.id).finish_non_exhaustive() }
 }
 impl ServerSettings {
     pub fn imap(incoming: Endpoint, outgoing: Endpoint, username: impl Into<String>) -> Self {
-        Self { protocol: Protocol::Imap, incoming, outgoing, username: username.into(), outgoing_username: None, jmap_url: None }
+        Self { protocol: Protocol::Imap, incoming, outgoing, username: username.into(), outgoing_username: None, jmap_url: None, bridge: false, client: None }
     }
 }
 

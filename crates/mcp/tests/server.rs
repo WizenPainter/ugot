@@ -156,8 +156,8 @@ async fn folders_are_read_by_all_and_filled_only_with_permission() {
     use ugot_core::folders::{FolderStyle, FoundFolder};
     let w = world().await;
     for (a, labels) in [(w.a, false), (w.b, true)] {
-        w.store.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "".into() }, labels).unwrap();
-        w.store.found_folders(a, &["Clients", "Clients/Acme"].map(|n| FoundFolder { path: n.into(), name: n.into() })).unwrap();
+        w.store.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "".into(), ..Default::default() }, labels).unwrap();
+        w.store.found_folders(a, &["Clients", "Clients/Acme"].map(|n| FoundFolder { path: n.into(), name: n.into(), kind: Default::default() })).unwrap();
     }
     let (_, t) = w.message(msg(&w.store, w.a, "1", "", 1, "word"));
     let (_, u) = w.message(msg(&w.store, w.b, "2", "", 2, "word"));

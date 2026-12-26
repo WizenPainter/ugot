@@ -24,10 +24,10 @@ impl Smtp {
     /// Everything up to the sign-in, encrypted as `ep` asks.
     pub async fn reach(ep: &Endpoint) -> Result<Self> {
         let mut c = Self { conn: Conn::open(ep).await?, features: vec![] };
-        c.answer().await?.ok("The server is not taking mail")?;
+        c.answer().await?.ok(t!("The server is not taking mail"))?;
         c.hello().await?;
         if ep.security == Security::StartTls {
-            if !c.has("STARTTLS") || c.ask("STARTTLS").await?.code != 220 { return Err(Error::Server("the server does not offer an encrypted connection".into())); }
+            if !c.has("STARTTLS") || c.ask("STARTTLS").await?.code != 220 { return Err(Error::Server(t!("the server does not offer an encrypted connection").into())); }
             c.conn = c.conn.upgrade().await?;
             c.hello().await?;
         }
@@ -41,10 +41,10 @@ impl Smtp {
             let mut b = vec![];
             self.conn.line(&mut b, 4096).await?;
             let line = String::from_utf8_lossy(&b).trim_end().to_string();
-            let code = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(|| Error::Server("this does not look like a mail sending server".into()))?;
+            let code = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(|| Error::Server(t!("this does not look like a mail sending server").into()))?;
             lines.push(line.get(4..).unwrap_or_default().to_string());
             if line.as_bytes().get(3) != Some(&b'-') { return Ok((Answer { code, text: one_line(&lines.join(" "), 300) }, lines)); }
-            if lines.len() > 200 { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+            if lines.len() > 200 { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
         }
     }
     async fn ask(&mut self, line: &str) -> Result<Answer> {
@@ -56,7 +56,7 @@ impl Smtp {
         // Not the name of this computer, which would end up in every message's headers.
         self.conn.send(b"EHLO [127.0.0.1]\r\n").await?;
         let (a, lines) = self.answers().await?;
-        a.ok("The server is not taking mail")?;
+        a.ok(t!("The server is not taking mail"))?;
         self.features = lines.into_iter().skip(1).map(|l| l.to_ascii_uppercase()).collect();
         Ok(())
     }
@@ -76,8 +76,8 @@ impl Smtp {
                 self.ask(&line).await?
             }
             Auth::Password(p) => {
-                self.ask("AUTH LOGIN").await?.ok("The server did not accept the sign-in")?;
-                self.ask(&b64(user)).await?.ok("The server did not accept the user name")?;
+                self.ask("AUTH LOGIN").await?.ok(t!("The server did not accept the sign-in"))?;
+                self.ask(&b64(user)).await?.ok(t!("The server did not accept the user name"))?;
                 self.ask(&b64(p)).await?
             }
         };
@@ -87,32 +87,32 @@ impl Smtp {
             235 => Ok(()),
             // Not about the password: too many tries, or something is down.
             400..=499 => Err(Error::Busy(a.text)),
-            _ => Err(Error::SignIn(format!("The mail server refused this sign-in ({})", a.text))),
+            _ => Err(Error::SignIn(t!("The mail server refused this sign-in ({})", a.text))),
         }
     }
 
     /// All recipients or none: if one is refused, nothing is sent.
     pub async fn send(&mut self, from: &str, to: &[String], raw: &[u8]) -> Result<()> {
-        if let Some(bad) = to.iter().map(String::as_str).chain([from]).find(|a| !valid_email(a)) { return Err(Error::Server(format!("\"{}\" is not an email address", one_line(bad, 200)))); }
+        if let Some(bad) = to.iter().map(String::as_str).chain([from]).find(|a| !valid_email(a)) { return Err(Error::Server(t!("\"{}\" is not an email address", one_line(bad, 200)))); }
         let data = wire(raw);
         let mut mail = format!("MAIL FROM:<{from}>");
         if let Some(max) = self.feature("SIZE").and_then(|s| s.trim().parse::<usize>().ok()) {
-            if max > 0 && data.len() > max { return Err(Error::Server(format!("This message is too large: the server accepts up to {} MB", max >> 20))); }
+            if max > 0 && data.len() > max { return Err(Error::Server(t!("This message is too large: the server accepts up to {} MB", max >> 20))); }
             mail += &format!(" SIZE={}", data.len());
         }
         if !from.is_ascii() || to.iter().any(|a| !a.is_ascii()) {
-            if !self.has("SMTPUTF8") { return Err(Error::Server("The server cannot send to addresses with special letters".into())); }
+            if !self.has("SMTPUTF8") { return Err(Error::Server(t!("The server cannot send to addresses with special letters").into())); }
             mail += " SMTPUTF8";
         }
-        self.ask(&mail).await?.ok("The server refused the sender")?;
-        for a in to { self.ask(&format!("RCPT TO:<{a}>")).await?.ok(&format!("Nothing was sent, because the server refused {a}"))?; }
-        self.ask("DATA").await?.ok("The server refused the message")?;
+        self.ask(&mail).await?.ok(t!("The server refused the sender"))?;
+        for a in to { self.ask(&format!("RCPT TO:<{a}>")).await?.ok(&t!("Nothing was sent, because the server refused {a}"))?; }
+        self.ask("DATA").await?.ok(t!("The server refused the message"))?;
         // Without its end mark the server takes nothing, so until then it is certain that nothing was sent.
         let (body, end) = data.split_at(data.len() - 3);
         self.conn.send(body).await?;
         // From here on a lost connection does not mean a lost message.
-        let a = async { self.conn.send(end).await?; self.answer().await }.await.map_err(|e| Error::Unsure(format!("The connection broke while sending ({e}). The message may have been sent, so check Sent before trying again.")))?;
-        a.ok("The server refused the message")?;
+        let a = async { self.conn.send(end).await?; self.answer().await }.await.map_err(|e| Error::Unsure(t!("The connection broke while sending ({e}). The message may have been sent, so check Sent before trying again.")))?;
+        a.ok(t!("The server refused the message"))?;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.ask("QUIT")).await;
         Ok(())
     }

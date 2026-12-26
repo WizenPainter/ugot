@@ -34,8 +34,8 @@ impl Prefs {
         if !self.on || self.silent.contains(account_id) || self.hushed(minute) { return None }
         let line = |s: &str, n: usize| crate::format::shorten(&s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>(), n);
         Some(SystemNotification { tag: format!("thread:{thread_id}").into(), title: line(from, 80).into(),
-            body: if self.discreet { "New message".into() } else { format!("{}\n{}", if subject.is_empty() { "(no subject)".into() } else { line(subject, 140) }, line(snippet, 200)).into() },
-            actions: vec![SystemNotificationAction { id: "archive".into(), label: "Archive".into() }, SystemNotificationAction { id: "read".into(), label: "Mark as read".into() }] })
+            body: if self.discreet { t!("New message").into() } else { format!("{}\n{}", if subject.is_empty() { t!("(no subject)").into() } else { line(subject, 140) }, line(snippet, 200)).into() },
+            actions: vec![SystemNotificationAction { id: "archive".into(), label: t!("Archive").into() }, SystemNotificationAction { id: "read".into(), label: t!("Mark as read").into() }] })
     }
     pub fn count(&self, unread: &[UnreadCount]) -> usize {
         unread.iter().filter(|u| match self.badge { Badge::Primary => u.category == Category::Primary, Badge::All => true, Badge::Off => false }).map(|u| u.count).sum()

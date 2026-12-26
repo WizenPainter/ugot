@@ -14,9 +14,27 @@ pub fn badge(n: usize) {
 }
 
 /// How long ago the key being dealt with was pressed.
+/// Whether this person asked the system for less movement.
+pub fn less_motion() -> bool { NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() }
 pub fn key_waited() -> std::time::Duration {
     let since = MainThreadMarker::new().and_then(|m| NSApplication::sharedApplication(m).currentEvent()).filter(|e| e.r#type() == NSEventType::KeyDown).map_or(0., |e| NSProcessInfo::processInfo().systemUptime() - e.timestamp());
     std::time::Duration::from_secs_f64(if (0. ..10.).contains(&since) { since } else { 0. })
+}
+
+/// Asks before there is an app that could ask. The second button is the one that Return presses.
+pub fn sure(title: &str, text: &str, yes: &str, no: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFUserNotificationDisplayAlert(timeout: f64, flags: usize, icon: *const c_void, sound: *const c_void, localization: *const c_void, header: *const NSString, message: *const NSString,
+            default: *const NSString, alternate: *const NSString, other: *const NSString, answer: *mut usize) -> i32;
+    }
+    let [title, text, yes, no] = [title, text, yes, no].map(NSString::from_str);
+    let mut answer = 0;
+    // SAFETY: NSString is CFString, all live until the call is over, and what is missing may be null.
+    let shown = unsafe { CFUserNotificationDisplayAlert(0., 1, std::ptr::null(), std::ptr::null(), std::ptr::null(), &*title, &*text, &*no, &*yes, std::ptr::null(), &mut answer) } == 0;
+    // 0 is the default button, 1 the other one, 3 that it went away without an answer.
+    shown && answer & 3 == 1
 }
 
 pub fn full_name() -> String { objc2_foundation::NSFullUserName().to_string() }
@@ -79,11 +97,11 @@ pub fn default_mail_app() -> Option<(String, bool)> {
     let own = bundle()?;
     let now = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&*NSURL::URLWithString(ns_string!("mailto:a@example.com"))?);
     let path = |u: &NSURL| u.path().map(|p| p.to_string()).unwrap_or_default();
-    Some(now.map_or(("no app".into(), false), |u| (Path::new(&path(&u)).file_stem().unwrap_or_default().to_string_lossy().into_owned(), path(&u) == path(&own))))
+    Some(now.map_or((t!("no app").into(), false), |u| (Path::new(&path(&u)).file_stem().unwrap_or_default().to_string_lossy().into_owned(), path(&u) == path(&own))))
 }
 /// macOS asks the user itself. `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
-    let Some(own) = bundle() else { return done(Some("Only the installed app can be the default".into())) };
+    let Some(own) = bundle() else { return done(Some(t!("Only the installed app can be the default").into())) };
     let block = block2::RcBlock::new(move |e: *mut NSError| {
         // SAFETY: null or a live error for the length of the call.
         done(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()))

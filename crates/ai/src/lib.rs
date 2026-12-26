@@ -26,6 +26,9 @@ pub use error::{Error, Result};
 pub use prepare::{folder_called, Change, Kind, Letter, Prepared, MOST};
 pub use provider::{presets, Preset, Protocol, ProviderConfig};
 
+#[macro_use]
+extern crate ugot_say;
+
 use client::Http;
 use ugot_core::{SecretStore, Store};
 use prompt::Fence;
@@ -72,7 +75,7 @@ impl Drop for Inner {
 impl Assistant {
     pub fn new(store: Store, secrets: Arc<dyn SecretStore>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("ugot-ai").enable_all().build()
-            .map_err(|e| Error::Invalid(format!("Could not start the AI helper: {e}")))?;
+            .map_err(|e| Error::Invalid(t!("Could not start the AI helper: {e}")))?;
         Ok(Self { inner: Arc::new(Inner { store, secrets, http: Http::new()?, runtime: Some(runtime) }) })
     }
 
@@ -82,7 +85,7 @@ impl Assistant {
     /// any other server is deleted. An empty key deletes it too.
     pub fn configure(&self, config: ProviderConfig, key: Option<String>) -> Result<()> {
         let p = Provider::new(&config)?;
-        if p.model.is_empty() { return Err(Error::Invalid("Choose a model.".into())); }
+        if p.model.is_empty() { return Err(Error::Invalid(t!("Choose a model.").into())); }
         provider::save_key(&*self.inner.secrets, &p, key)?;
         self.inner.store.set_setting(SETTING, &p.config())?;
         Ok(())

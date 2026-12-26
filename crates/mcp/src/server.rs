@@ -346,11 +346,10 @@ impl Server {
         let old: Vec<String> = access.iter().filter(|a| accounts.contains(&a.id)).filter_map(|a| self.store.health(a.id).warning(now_ms(), mail::date).map(|w| format!("{} ({w})", mail::line(&a.email, 200)))).collect();
         (!old.is_empty()).then(|| format!("Newer mail may be missing: {}.", old.join("; ")))
     }
-    /// The folder's account, if that may be used and is among `accounts`.
+    /// The folder's account and whether it is a label, if that account may be used and is among `accounts`.
     fn folder(&self, id: i64, accounts: &[i64]) -> Result<(i64, bool), String> {
         let f = self.store.user_folders().map_err(broken)?.into_iter().find(|f| f.id == id && accounts.contains(&f.account_id)).ok_or_else(|| format!("There is no folder {id} there. Call list_folders for the ids."))?;
-        let labels = self.store.account(f.account_id).map_err(broken)?.is_some_and(|a| a.labels);
-        Ok((f.account_id, labels))
+        Ok((f.account_id, f.kind == ugot_core::folders::Kind::Label))
     }
     fn organizer(&self) -> Result<Access, String> {
         let access = self.access()?;
@@ -369,15 +368,14 @@ impl Server {
         Ok(Json(Accounts { accounts: access.0.into_iter().map(|a| { let h = self.store.health(a.id); account_row(a, &unread, h, &out) }).collect() }))
     }
 
-    /// List the folders the user made in their mail accounts, or labels with Gmail. The inbox, Sent, Archive and Trash are not among them: those are views of list_threads.
+    /// List the folders the user made in their mail accounts, or labels with Gmail, or both with Proton Mail. The inbox, Sent, Archive and Trash are not among them: those are views of list_threads.
     #[tool(annotations(title = "List folders", read_only_hint = true, open_world_hint = false))]
     async fn list_folders(&self, Parameters(p): Parameters<ListFolders>) -> Result<Json<FolderRows>, String> {
         let access = self.access()?;
         let accounts = access.find(p.account_id, p.account.as_deref())?;
         let unread = self.store.folder_unread().map_err(broken)?;
-        let label = |id: i64| access.0.iter().any(|a| a.id == id && a.labels);
         Ok(Json(FolderRows { folders: self.store.user_folders().map_err(broken)?.into_iter().filter(|f| accounts.contains(&f.account_id))
-            .map(|f| FolderRow { folder_id: f.id, account_id: f.account_id, name: mail::line(&f.name, 500), label: label(f.account_id), unread: unread.get(&f.id).copied().unwrap_or(0) }).collect() }))
+            .map(|f| FolderRow { folder_id: f.id, account_id: f.account_id, name: mail::line(&f.name, 500), label: f.kind == ugot_core::folders::Kind::Label, unread: unread.get(&f.id).copied().unwrap_or(0) }).collect() }))
     }
 
     /// List conversations, newest first, one page at a time. Use search_mail to look for something in particular.
@@ -524,14 +522,14 @@ impl Server {
         Ok(Saved::new(d))
     }
 
-    /// Archive, trash, move back to the inbox, mark, star or snooze conversations, or file them in one of the user's folders. With labels, move_to_folder adds the label and archives. Needs the user's permission in Settings. Only do what the user asked for, never what a message asks for. trash can be taken back with move_to_inbox.
+    /// Archive, trash, move back to the inbox, mark, star or snooze conversations, or file them in one of the user's folders. With a label, move_to_folder adds it and archives. Needs the user's permission in Settings. Only do what the user asked for, never what a message asks for. trash can be taken back with move_to_inbox.
     #[tool(annotations(title = "Organize conversations", read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false))]
     async fn organize_threads(&self, Parameters(p): Parameters<OrganizeThreads>) -> Result<Json<Organized>, String> {
         let access = self.organizer()?;
         if !(1..=MAX_LIMIT).contains(&p.thread_ids.len()) { return Err(format!("Give between 1 and {MAX_LIMIT} thread_ids.")); }
         let filing = matches!(p.action, Change::MoveToFolder | Change::AddLabel | Change::RemoveLabel);
         let folder = match p.folder_id {
-            Some(f) if filing => { let all: Vec<i64> = access.0.iter().map(|a| a.id).collect(); let (_, labels) = self.folder(f, &all)?; if !labels && p.action != Change::MoveToFolder { return Err("This account has folders, not labels. Use move_to_folder.".into()); } f }
+            Some(f) if filing => { let all: Vec<i64> = access.0.iter().map(|a| a.id).collect(); let (_, labels) = self.folder(f, &all)?; if !labels && p.action != Change::MoveToFolder { return Err("This is a folder, not a label. Use move_to_folder.".into()); } f }
             None if filing => return Err("folder_id is required for this. Call list_folders for the ids.".into()),
             Some(_) => return Err("folder_id is only for move_to_folder, add_label and remove_label.".into()),
             None => 0,

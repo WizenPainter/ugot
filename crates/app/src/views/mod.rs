@@ -4,7 +4,9 @@ pub mod ask;
 mod asked;
 pub mod composer;
 pub mod connect;
+pub mod phone;
 pub mod daily;
+pub mod devices;
 pub mod entries;
 mod files;
 pub mod folders;
@@ -22,12 +24,14 @@ pub mod settings;
 mod sidebar;
 pub mod snippets;
 pub mod status;
+mod tick;
 mod zero;
 
 use crate::app::Ugot;
 use crate::commands::{key_label, Cmd};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use crate::theme::px;
@@ -42,13 +46,21 @@ fn tool(id: &'static str, icon: IconName, tip: &str, cmd: Cmd, cx: &mut Context<
         .on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)))
 }
 
+/// A button whose words may take several lines; the toolkit's own label takes one.
+/// A place on the disk, with ~ for the home folder.
+fn home(p: &std::path::Path) -> String { p.strip_prefix(crate::system::home()).map_or_else(|_| p.display().to_string(), |r| std::path::Path::new("~").join(r).display().to_string()) }
+fn wordy(b: gpui_kit::component::button::Button, text: &'static str) -> gpui_kit::component::button::Button {
+    b.h_auto().min_h(px(24.)).py_1().flex_shrink(1.).min_w_0().max_w_full().accessibility_label(text).child(div().min_w_0().whitespace_normal().child(text))
+}
+
 impl Render for Ugot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme::fit(window);
         #[cfg(not(target_os = "macos"))]
         self.title(window);
-        // Adding an account takes the whole window: nothing else matters then.
+        // Adding an account takes the whole window: nothing else matters then. So does setting up a phone.
         if let Some(c) = &self.connect { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(c.clone()).map(|d| crate::window::framed(d, window)) }
+        if let Some(p) = &self.phone { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(p.clone()).map(|d| crate::window::framed(d, window)) }
         self.tell_ask(cx);
         let side = match (&self.composer, &self.settings, &self.ask) {
             (Some(c), ..) => c.clone().into_any_element(),
@@ -65,8 +77,10 @@ impl Render for Ugot {
             .on_action(cx.listener(Self::on_entry))
             .child(self.sidebar(cx))
             .child(self.list_column(window, cx))
-            .child(div().flex_1().min_w_0().h_full().border_l_1().border_color(cx.theme().border).child(side))
+            .child(div().id("side-column").test_support().flex_1().min_w_0().h_full().border_l_1().border_color(cx.theme().border).child(side))
             .children(self.person_card(window, cx))
+            // Heard and not seen: what a check came to, wherever the user is.
+            .child(LiveRegion::new("check-told", self.check_told()).absolute().size_0().overflow_hidden())
             .children(self.toast_bar(cx)).map(|d| crate::window::framed(d, window))
     }
 }
@@ -78,13 +92,13 @@ impl Ugot {
         Some(deferred(div().absolute().bottom(px(if self.has_files() { 200. } else { 72. })).left_0().right_0().flex().justify_center().child(
             h_flex().id("toast").occlude().gap_3().px_4().py_2().max_w(px(560.)).rounded_lg().shadow_lg()
                 .map(|d| if t.bad { d.bg(c.danger).text_color(c.danger_foreground) } else { d.bg(c.foreground).text_color(c.background) })
-                .child(div().min_w_0().child(t.text.clone()))
+                .child(div().id("toast-text").role(Role::Label).aria_label(t.text.clone()).min_w_0().child(t.text.clone()).test_support())
                 .when_some(t.show.clone(), |d, p| d.child(div().id("toast-show").px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer().whitespace_nowrap()
-                    .hover(|s| s.opacity(0.7)).child(crate::words::REVEAL).on_click(move |_, _, cx| cx.reveal_path(&p))))
+                    .hover(|s| s.opacity(0.7)).child(crate::words::reveal()).on_click(move |_, _, cx| cx.reveal_path(&p))))
                 .children(t.offers.iter().enumerate().map(|(i, (label, run))| { let run = run.clone(); div().id(("offer", i)).role(Role::Button).aria_label(label.clone()).flex_none().px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer().whitespace_nowrap()
                     .hover(|s| s.opacity(0.7)).child(label.clone()).on_click(cx.listener(move |this, _, window, cx| { this.toast = None; run(this, window, cx); cx.notify() })) }))
                 .when(t.undo, |d| d.child(div().id("toast-undo").px_2().rounded_md().font_weight(FontWeight::SEMIBOLD).cursor_pointer()
-                    .hover(|s| s.opacity(0.7)).child("Undo").on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx)))))
+                    .hover(|s| s.opacity(0.7)).child(t!("Undo")).on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx)))))
         )).with_priority(1))
     }
 }

@@ -4,7 +4,7 @@
 <key>com.apple.security.app-sandbox</key><true/>
 <!-- Mail servers, and the AI the user chose. -->
 <key>com.apple.security.network.client</key><true/>
-<!-- Signing in with Google or Microsoft ends on a page on this Mac. -->
+<!-- Signing in with Google or Microsoft ends on a page on this Mac. "Set up your phone" waits for the phone, only while its code is on the screen. -->
 <key>com.apple.security.network.server</key><true/>
 <!-- Attachments: only what the user picks in a panel. -->
 <key>com.apple.security.files.user-selected.read-write</key><true/>

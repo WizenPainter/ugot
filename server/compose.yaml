@@ -1,0 +1,43 @@
+# One person, one container. Settings are in .env, see README.md.
+services:
+  ugot:
+    build: .
+    image: ugot-server
+    restart: unless-stopped
+    ports:
+      # Docker opens these past the machine's firewall, ufw too. So nothing is open that nobody chose.
+      - "${UGOT_BIND:?Say in .env where it can be reached. UGOT_BIND= the address of this machine in Tailscale, or 0.0.0.0 for every address and so the internet}:${UGOT_IMAP_PORT:-993}:1993"
+      - "${UGOT_BIND}:${UGOT_SMTP_PORT:-465}:1465"
+      - "${UGOT_BIND}:${UGOT_WEB_PORT:-443}:8443"
+    environment:
+      UGOT_HOST: ${UGOT_HOST:?Set UGOT_HOST in .env to the name or address your devices will use}
+      UGOT_SETUP_URL: ${UGOT_SETUP_URL:-}
+      UGOT_WEB_PORT: ${UGOT_WEB_PORT:-443}
+      UGOT_IMAP_PORT: ${UGOT_IMAP_PORT:-993}
+      UGOT_SMTP_PORT: ${UGOT_SMTP_PORT:-465}
+      UGOT_ACME: ${UGOT_ACME:-}
+      UGOT_ACME_EMAIL: ${UGOT_ACME_EMAIL:-}
+      UGOT_TLS_CERT: ${UGOT_TLS_CERT:-}
+      UGOT_TLS_KEY: ${UGOT_TLS_KEY:-}
+      UGOT_WEB_PLAIN: ${UGOT_WEB_PLAIN:-}
+      UGOT_TRUST_PROXY: ${UGOT_TRUST_PROXY:-}
+      UGOT_SMALL: ${UGOT_SMALL:-}
+    volumes:
+      - data:/data
+      # The key to what is in data. Apart from it, so that a copy of data alone does not open the messages.
+      - keys:/keys
+      - ${UGOT_CERTS:-./certs}:/certs:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${UGOT_MEMORY:-3g}
+    pids_limit: 512
+    stop_grace_period: 20s
+    logging:
+      options: { max-size: 1m, max-file: "3" }
+
+volumes:
+  data:
+  keys:

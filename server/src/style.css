@@ -1,0 +1,31 @@
+:root { color-scheme: light dark; --line: #8884; --soft: #8882; --accent: #2f6f5e; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 38rem; margin: 0 auto; padding: 2rem 1rem; }
+h1 { margin: 0; font-size: 1.5rem; }
+h2 { margin: 0 0 .75rem; font-size: 1.1rem; }
+section { margin: 1.5rem 0; padding: 1.25rem; border: 1px solid var(--line); border-radius: 12px; }
+label { display: block; margin: .75rem 0; }
+input { display: block; width: 100%; margin-top: .25rem; padding: .6rem; font: inherit; border: 1px solid var(--line); border-radius: 8px; }
+.tick { display: flex; gap: .5rem; align-items: center; }
+.tick input { width: auto; margin: 0; }
+.qr { display: block; width: 13rem; margin: 1rem 0; border-radius: 8px; }
+button { padding: .6rem 1rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+button.quiet { color: inherit; background: var(--soft); }
+button.danger { background: #b3261e; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+form + form, details { margin-top: 1rem; }
+summary { cursor: pointer; }
+code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+code.big { font-size: 1.15rem; font-weight: 700; user-select: all; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .3rem 0; text-align: left; vertical-align: top; }
+th { width: 10rem; font-weight: 400; opacity: .75; }
+progress { width: 100%; accent-color: var(--accent); }
+.sub, footer { font-size: .875rem; opacity: .75; }
+.sub { margin-top: .25rem; }
+.note, .bad, .good, .new { padding: .75rem 1rem; border-left: 4px solid #b8860b; border-radius: 4px; background: var(--soft); }
+.bad { border-color: #b3261e; }
+.good, .new { border-color: var(--accent); }
+.row { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: .6rem 0; border-top: 1px solid var(--line); }
+footer { max-width: 38rem; margin: 0 auto; padding: 0 1rem 2rem; }

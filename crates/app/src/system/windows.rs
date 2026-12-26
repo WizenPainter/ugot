@@ -19,6 +19,13 @@ pub fn config() -> PathBuf { folder(&FOLDERID_RoamingAppData, "APPDATA") }
 pub fn downloads() -> PathBuf { folder(&FOLDERID_Downloads, "USERPROFILE") }
 
 /// As it is in the user's account.
+/// Asks before there is a window that could ask. Windows names the buttons itself, so the question is in the text.
+pub fn sure(title: &str, text: &str, yes: &str, _no: &str) -> bool {
+    let (title, text) = (windows::core::HSTRING::from(title), windows::core::HSTRING::from(format!("{text}\n\n{yes}?")));
+    // SAFETY: both strings live until the call is over.
+    unsafe { MessageBoxW(None, &text, &title, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
+}
+
 pub fn full_name() -> String {
     use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
     let (mut b, mut n) = ([0u16; 256], 256u32);
@@ -26,6 +33,12 @@ pub fn full_name() -> String {
     if unsafe { GetUserNameExW(NameDisplay, Some(windows::core::PWSTR(b.as_mut_ptr())), &mut n) } { String::from_utf16_lossy(&b[..(n as usize).min(255)]) } else { String::new() }
 }
 
+/// Whether this person asked the system for less movement.
+pub fn less_motion() -> bool {
+    let mut on = windows::core::BOOL(1);
+    // SAFETY: this question writes one BOOL.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok() && !on.as_bool()
+}
 pub fn key_waited() -> Duration { Duration::ZERO }
 pub fn movable(_: bool) {}
 
@@ -55,7 +68,7 @@ pub fn copy_file(p: &Path) -> Result<(), String> {
             r
         }
     };
-    put().map_err(|e| format!("The file could not be copied: {}", e.message()))
+    put().map_err(|e| t!("The file could not be copied: {}", e.message()))
 }
 
 // ------------------------------------------------------ the default mail app
@@ -112,7 +125,7 @@ pub fn default_mail_app() -> Option<(String, bool)> {
         None => read("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\mailto\\UserChoice", "ProgId").as_deref() == Some(KIND),
     };
     if own { return Some(("Ugot".into(), true)) }
-    Some((ask(ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_else(|| "no app".into()), false))
+    Some((ask(ASSOCSTR_FRIENDLYAPPNAME).unwrap_or_else(|| t!("no app").into()), false))
 }
 /// Windows lets only the user choose, in its own Settings. `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
@@ -120,7 +133,7 @@ pub fn become_default(done: impl Fn(Option<String>) + 'static) {
     let page = wide(match package() { Some(id) => format!("ms-settings:defaultapps?registeredAUMID={id}"), None => "ms-settings:defaultapps?registeredAppUser=Ugot".into() });
     // SAFETY: the texts end in zeros and live through the call.
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), None, None, SW_SHOWNORMAL) };
-    done(Some(if r.0 as isize > 32 { "Choose Ugot for MAILTO in the Settings window that opened" } else { "Open Settings › Apps › Default apps, and choose Ugot for MAILTO" }.into()))
+    done(Some(if r.0 as isize > 32 { t!("Choose Ugot for MAILTO in the Settings window that opened") } else { t!("Open Settings › Apps › Default apps, and choose Ugot for MAILTO") }.into()))
 }
 
 // ----------------------------------------------------------------- only once

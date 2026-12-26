@@ -26,7 +26,7 @@ impl Worker<'_> {
                 if p["role"] == "inbox" { break; }
                 at = p;
             }
-            found.push(FoundFolder { path: id.into(), name });
+            found.push(FoundFolder { path: id.into(), name, kind: Default::default() });
         }
         self.store.set_folder_style(self.account.id, &FolderStyle::default(), false)?;
         self.store.found_folders(self.account.id, &found)?;
@@ -39,7 +39,6 @@ impl Worker<'_> {
         let mut any = false;
         while let Some(f) = self.store.folder_changes(self.account.id)?.into_iter().find(|f| deletions || f.change != Some(FolderChange::Delete)) {
             any = true;
-            let what = match f.change { Some(FolderChange::Create) => "create", Some(FolderChange::Rename) => "rename the folder to", _ => "delete" };
             let args = match f.change {
                 Some(FolderChange::Create) => {
                     let parent = f.name.rsplit_once('/').and_then(|(p, _)| self.store.user_folders().ok()?.into_iter().find(|x| x.account_id == f.account_id && x.name == p)).map(|p| p.path);
@@ -55,9 +54,9 @@ impl Worker<'_> {
             let done = match f.change { Some(FolderChange::Create) => made.is_some(), Some(FolderChange::Rename) => v["updated"].as_object().is_some_and(|u| u.contains_key(&f.path)), _ => gone || strings(&v["destroyed"]).contains(&f.path) };
             if done { self.store.folder_done(&f, made.as_deref().unwrap_or(&f.path))?; continue; }
             let why = [&v["notCreated"]["m"], &v["notUpdated"][&f.path], &v["notDestroyed"][&f.path]].into_iter().find(|w| w.is_object()).cloned().unwrap_or_default();
-            let why = if why["type"] == "mailboxHasEmail" { "there is mail in it that Ugot does not show" } else { why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given") };
+            let why = if why["type"] == "mailboxHasEmail" { t!("there is mail in it that Ugot does not show") } else { why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")) };
             self.store.folder_refused(&f)?;
-            self.store.emit(Event::Refused { account_id: self.account.id, text: format!("The mail server did not {what} {}: {}", f.leaf(), crate::one_line(why, 200)) });
+            self.store.emit(Event::Refused { account_id: self.account.id, text: crate::sync::folder_kept(f.change, f.leaf(), why) });
         }
         if any { self.own = self.store.synced_folders(self.account.id)?; self.store.emit(Event::Changed); }
         Ok(())

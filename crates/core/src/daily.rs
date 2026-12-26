@@ -1,6 +1,6 @@
 //! Spam, blocked senders, muted conversations, and deleting for good.
 
-use crate::{actions::{Undo, DIRTY}, *};
+use crate::{actions::{Undo, ANEW, DIRTY}, *};
 use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeSet;
 
@@ -21,9 +21,9 @@ impl Store {
     /// New mail from this address goes to Trash or Spam from now on. What is here already stays where it is.
     pub fn block(&self, email: &str, goes_to: Role) -> Result<()> {
         let email = email.trim().to_lowercase();
-        if !matches!(goes_to, Role::Trash | Role::Spam) { return Err(Error::Invalid("Blocked mail goes to Trash or Spam".into())); }
-        if !actions::valid_email(&email) { return Err(Error::Invalid(format!("\"{email}\" is not an email address"))); }
-        if self.accounts()?.iter().any(|a| a.email == email) { return Err(Error::Invalid("That is your own address".into())); }
+        if !matches!(goes_to, Role::Trash | Role::Spam) { return Err(Error::Invalid(t!("Blocked mail goes to Trash or Spam").into())); }
+        if !actions::valid_email(&email) { return Err(Error::Invalid(t!("\"{email}\" is not an email address"))); }
+        if self.accounts()?.iter().any(|a| a.email == email) { return Err(Error::Invalid(t!("That is your own address").into())); }
         self.write().execute("INSERT INTO blocked VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET goes_to = excluded.goes_to", params![email, goes_to, now_ms()])?;
         self.emit(Event::Changed);
         Ok(())
@@ -77,7 +77,7 @@ impl Store {
     pub fn purge(&self, ids: &[i64]) -> Result<usize> {
         let (n, touched) = self.transact(|c| {
             let (mut n, mut touched) = (0, BTreeSet::new());
-            let mut s = c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, role = 'gone' WHERE id = ? AND role IN ('trash', 'spam') RETURNING account_id"))?;
+            let mut s = c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, role = 'gone', {ANEW} WHERE id = ? AND role IN ('trash', 'spam') RETURNING account_id"))?;
             for id in ids { if let Some(a) = s.query_row([id], |r| r.get::<_, i64>(0)).optional()? { n += 1; touched.insert(a); } }
             // With POP there is no server to wait for. What it is called there stays known, so it does not come back.
             c.execute("DELETE FROM messages WHERE role = 'gone' AND dirty = 0", [])?;

@@ -74,7 +74,7 @@ pub(crate) fn tidy(s: &str) -> String {
 }
 fn group_name(s: &str) -> Result<String> {
     let s = tidy(&s.replace('/', "-"));
-    if s.is_empty() { Err(Error::Invalid("Give the group a name".into())) } else { Ok(s) }
+    if s.is_empty() { Err(Error::Invalid(t!("Give the group a name").into())) } else { Ok(s) }
 }
 fn same(a: &str, b: &str) -> bool { a.to_lowercase() == b.to_lowercase() }
 
@@ -94,7 +94,7 @@ fn free_name(groups: &[Group], parent: Option<i64>, name: &str, but: Option<i64>
 fn depth(groups: &[Group], group: Option<i64>) -> usize { if group.is_none() { 0 } else { path(groups, group).split('/').count() } }
 /// How many levels a group takes, itself included.
 fn height(groups: &[Group], id: i64) -> usize { 1 + groups.iter().filter(|g| g.parent == Some(id)).map(|g| height(groups, g.id)).max().unwrap_or(0) }
-fn too_deep() -> Error { Error::Invalid(format!("Groups can be {MAX_DEPTH} levels deep at most")) }
+fn too_deep() -> Error { Error::Invalid(t!("Groups can be {MAX_DEPTH} levels deep at most")) }
 
 fn insert(c: &Connection, groups: &mut Vec<Group>, parent: Option<i64>, name: String) -> Result<i64> {
     if depth(groups, parent) >= MAX_DEPTH { return Err(too_deep()) }
@@ -132,8 +132,8 @@ impl Store {
         let name = group_name(name)?;
         self.transact(|c| {
             let g = load(c)?;
-            let parent = g.iter().find(|g| g.id == id).ok_or_else(|| Error::Invalid("That group is gone".into()))?.parent;
-            if taken(&g, parent, &name, Some(id)).is_some() { return Err(Error::Invalid(format!("There is a group called {name} here already"))) }
+            let parent = g.iter().find(|g| g.id == id).ok_or_else(|| Error::Invalid(t!("That group is gone").into()))?.parent;
+            if taken(&g, parent, &name, Some(id)).is_some() { return Err(Error::Invalid(t!("There is a group called {name} here already"))) }
             c.execute("UPDATE account_groups SET name = ? WHERE id = ?", params![name, id])?;
             Ok(())
         })?;
@@ -170,7 +170,7 @@ impl Store {
     pub fn move_item(&self, item: Item, to: Spot) -> Result<()> {
         self.transact(|c| {
             let g = load(c)?;
-            let gone = || Error::Invalid("That group is gone".into());
+            let gone = || Error::Invalid(t!("That group is gone").into());
             let beside = |i: Item| -> Result<Option<i64>> { Ok(match i {
                 Item::Group(id) => g.iter().find(|g| g.id == id).ok_or_else(gone)?.parent,
                 Item::Account(id) => c.query_row("SELECT group_id FROM accounts WHERE id = ?", [id], |r| r.get(0))?,
@@ -180,9 +180,9 @@ impl Store {
             if parent.is_some_and(|p| !g.iter().any(|g| g.id == p)) { return Err(gone()) }
             if let Item::Group(id) = item {
                 let me = g.iter().find(|g| g.id == id).ok_or_else(gone)?;
-                if is_inside(&g, parent, id) { return Err(Error::Invalid("A group cannot be inside itself".into())) }
+                if is_inside(&g, parent, id) { return Err(Error::Invalid(t!("A group cannot be inside itself").into())) }
                 if depth(&g, parent) + height(&g, id) > MAX_DEPTH { return Err(too_deep()) }
-                if taken(&g, parent, &me.name, Some(id)).is_some() { return Err(Error::Invalid(format!("There is a group called {} there already", me.name))) }
+                if taken(&g, parent, &me.name, Some(id)).is_some() { return Err(Error::Invalid(t!("There is a group called {} there already", me.name))) }
             }
             let mut order: Vec<Item> = members(c, parent)?.into_iter().filter(|i| *i != item).collect();
             let at = match to {

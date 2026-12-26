@@ -134,6 +134,17 @@ fn searches_safely_and_without_accents() {
 }
 
 #[test]
+fn finds_words_within_sentences_without_spaces() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    for (id, subject, text) in [("1", "请查收十二月发票", "附件是您的发票"), ("2", "회의 일정 안내", "내일 오전에 만나요"), ("3", "お見積書の送付", "東京タワーの件")] {
+        s.ingest(&IncomingMessage { subject: subject.into(), text: text.into(), ..msg(&s, a, Role::Inbox, id, &[], 1) }).unwrap();
+    }
+    let found = |q: &str| s.search(q, None, 10).unwrap().into_iter().map(|t| t.subject.chars().next().unwrap()).collect::<String>();
+    for (typed, want) in [("发票", "请"), ("subject:十二月", "请"), ("票发", ""), ("일정", "회"), ("오전", "회"), ("見積", "お"), ("タワー", "お"), ("\"東京 タワー\"", "お")] { assert_eq!(found(typed), want, "{typed}") }
+}
+
+#[test]
 fn pages_without_gaps() {
     let s = Store::open_in_memory().unwrap();
     let a = account(&s);
@@ -302,9 +313,125 @@ fn with_folders(labels: bool) -> (Store, i64) {
     use ugot_core::folders::{FolderStyle, FoundFolder};
     let s = Store::open_in_memory().unwrap();
     let a = account(&s);
-    s.set_folder_style(a, &FolderStyle { delimiter: ".".into(), prefix: "".into() }, labels).unwrap();
-    s.found_folders(a, &["Clients", "Clients/Acme", "Travel"].map(|n| FoundFolder { path: n.replace('/', "."), name: n.into() })).unwrap();
+    s.set_folder_style(a, &FolderStyle { delimiter: ".".into(), prefix: "".into(), ..Default::default() }, labels).unwrap();
+    s.found_folders(a, &["Clients", "Clients/Acme", "Travel"].map(|n| FoundFolder { path: n.replace('/', "."), name: n.into(), kind: Default::default() })).unwrap();
     (s, a)
+}
+
+/// As with Proton Mail: a message is in one place and can have any number of labels there.
+#[test]
+fn labels_beside_folders() {
+    use ugot_core::folders::{FolderStyle, FoundFolder, Kind};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let found = [("Folders/Work", "Work", Kind::Folder), ("Labels/Blue", "Blue", Kind::Label), ("Labels/Work", "Work", Kind::Label)].map(|(p, n, kind)| FoundFolder { path: p.into(), name: n.into(), kind });
+    s.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "Folders/".into(), labels: "Labels/".into() }, false).unwrap();
+    s.found_folders(a, &found).unwrap();
+    assert!(s.have_both().unwrap().contains(&a));
+    let of = |kind, name: &str| s.user_folders().unwrap().into_iter().find(|f| f.kind == kind && f.name == name).unwrap().id;
+    let (work, blue, tag) = (of(Kind::Folder, "Work"), of(Kind::Label, "Blue"), of(Kind::Label, "Work"));
+    s.ingest(&msg(&s, a, Role::Inbox, "m", &[], 10)).unwrap();
+    let t = inbox(&s)[0].id;
+    let filed = || { let mut v = s.dirty(a).unwrap().pop().map(|m| (m.role, m.filed)).unwrap(); v.1.sort(); v };
+    let done = || for m in s.dirty(a).unwrap() { s.clear_dirty(m.id, m.version).unwrap(); };
+
+    // A label changes nothing about where it is, and moving nothing about its labels.
+    s.act(Action::Label(blue), &[t]).unwrap();
+    assert_eq!((inbox(&s).len(), within(&s, blue).len(), filed()), (1, 1, (Role::Inbox, vec![(blue, 1)])));
+    done();
+    let undo = s.act(Action::Move(work), &[t]).unwrap();
+    assert_eq!((inbox(&s).len(), within(&s, blue).len(), within(&s, work).len(), filed()), (0, 1, 1, (Role::Folder, vec![(work, 0), (blue, 0)])));
+    done();
+    s.act(Action::Unlabel(blue), &[t]).unwrap();
+    assert_eq!((within(&s, blue).len(), within(&s, work).len(), filed()), (0, 1, (Role::Folder, vec![(work, 0), (blue, -1)])));
+    s.undo(&undo).unwrap();
+    assert_eq!((inbox(&s).len(), within(&s, blue).len(), within(&s, work).len()), (1, 1, 0));
+    // Asked for in so many words, the label comes with the archive.
+    s.act(Action::Move(tag), &[t]).unwrap();
+    assert_eq!((inbox(&s).len(), s.threads(&ThreadQuery::new(View::Archive)).unwrap().threads.len(), within(&s, tag).len()), (0, 1, 1));
+    done();
+
+    // What the server has under a label counts, but not over what it has not heard yet.
+    let place = |id| s.synced_folders(a).unwrap().into_iter().find(|f| f.id == id).unwrap();
+    let id = s.thread(t).unwrap().unwrap().messages[0].message_id.clone();
+    assert_eq!(s.labelled(&place(blue), &[(1, id.clone()), (2, "<other@x>".into())].into()).unwrap(), (false, vec![2]));
+    assert_eq!(s.labelled(&place(blue), &Default::default()).unwrap(), (true, vec![]));
+    s.act(Action::Label(blue), &[t]).unwrap();
+    assert_eq!((s.labelled(&place(blue), &Default::default()).unwrap().0, within(&s, blue).len()), (false, 1));
+
+    // The two kinds do not mix up names, and labels have no levels.
+    assert_eq!((s.create_label(a, "work").unwrap(), s.create_folder(a, "work").unwrap()), (tag, work));
+    let new = s.create_label(a, "Año").unwrap();
+    assert!(s.user_folders().unwrap().iter().any(|f| f.id == new && f.kind == Kind::Label && f.path == "Labels/A&APE-o"));
+    assert!(s.create_label(a, "a/b").is_err());
+    // A label can go although there is mail on it.
+    s.delete_folder(blue).unwrap();
+    assert!(s.delete_folder(work).is_ok(), "it is empty");
+}
+#[test]
+fn mail_that_a_renumbered_folder_misses_is_waited_for() {
+    use ugot_core::store::Lost;
+    let s = Store::open_in_memory().unwrap();
+    let (a, day) = (account(&s), 24 * 3_600_000);
+    let home = folder(&s, a, Role::Inbox);
+    s.reset_folder(home.id, 1).unwrap();
+    // A folder that is new here misses nothing.
+    assert!(s.young(home.id, now_ms()).unwrap() && !s.young(home.id, now_ms() + day).unwrap());
+    assert_eq!((s.lost(home.id, now_ms()).unwrap(), s.refilling(a, now_ms()).unwrap()), (Lost::None, false));
+    let none = IncomingMessage { message_id: "<1@ugot.local>".into(), ..msg(&s, a, Role::Inbox, "without an id", &[], 20) };
+    s.ingest(&none).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "m", &[], 10)).unwrap();
+    let ids: Vec<i64> = inbox(&s).iter().map(|t| t.id).collect();
+    s.reset_folder(home.id, 2).unwrap();
+    assert_eq!((s.lost(home.id, now_ms()).unwrap(), s.refilling(a, now_ms()).unwrap()), (Lost::Waiting, true));
+    // Its bytes are a little different now, but it is the same.
+    assert_eq!(s.ingest(&IncomingMessage { message_id: "<2@ugot.local>".into(), uid: 1, ..none }).unwrap(), None);
+    assert_eq!((inbox(&s).iter().map(|t| t.id).collect::<Vec<_>>(), s.lost(home.id, now_ms()).unwrap()), (ids.clone(), Lost::Waiting));
+    // A day alone says nothing, for Ugot may have been closed. Neither do looks in quick succession, nor many in a short time.
+    let later = now_ms() + day + 1000;
+    for _ in 0..30 { s.looked(home.id, now_ms()).unwrap(); }
+    assert_eq!(s.lost(home.id, later).unwrap(), Lost::Waiting);
+    for i in 0..10 { assert_eq!(s.lost(home.id, later).unwrap(), Lost::Waiting, "{i}"); s.looked(home.id, later + i * 60_000).unwrap(); }
+    assert_eq!((s.lost(home.id, now_ms()).unwrap(), s.lost(home.id, later).unwrap(), s.refilling(a, later).unwrap()), (Lost::Waiting, Lost::Over, false));
+    s.drop_unplaced(home.id).unwrap();
+    s.give_up(home.id).unwrap();
+    assert_eq!(s.lost(home.id, now_ms()).unwrap(), Lost::None);
+    assert_eq!(inbox(&s).iter().map(|t| t.id).collect::<Vec<_>>(), ids[..1]);
+}
+#[test]
+fn a_folder_of_the_server_takes_no_mail() {
+    use ugot_core::folders::{FolderStyle, FoundFolder, Kind};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "Folders/".into(), labels: "Labels/".into() }, false).unwrap();
+    s.found_folders(a, &[("Recovered Messages", Kind::Closed), ("Labels/Blue", Kind::Label)].map(|(p, kind)| FoundFolder { path: p.into(), name: p.rsplit('/').next().unwrap().into(), kind })).unwrap();
+    let (saved, blue) = (own(&s, a, "Recovered Messages"), own(&s, a, "Blue"));
+    s.ingest(&IncomingMessage { folder_id: saved, role: Role::Folder, uid: 7, ..msg(&s, a, Role::Inbox, "r", &[], 10) }).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "m", &[], 20)).unwrap();
+    let (kept, new) = (s.search("in:recovered r", None, 9).unwrap().len(), inbox(&s)[0].id);
+    assert_eq!((kept, within(&s, saved).len()), (0, 1));
+    let t = s.threads(&ThreadQuery { folder: Some(saved), ..ThreadQuery::new(View::Inbox) }).unwrap().threads[0].id;
+    assert!(s.act(Action::Move(saved), &[new]).is_err() && s.act(Action::Label(blue), &[t]).is_err() && s.rename_folder(saved, "x").is_err() && s.delete_folder(saved).is_err());
+    assert!(s.dirty(a).unwrap().is_empty());
+    // Out of it is fine.
+    s.act(Action::MoveToInbox, &[t]).unwrap();
+    assert_eq!((inbox(&s).len(), within(&s, saved).len()), (2, 0));
+}
+#[test]
+fn a_label_that_was_taken_for_a_folder() {
+    use ugot_core::folders::{FolderStyle, FoundFolder, Kind};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "Folders/".into(), ..Default::default() }, false).unwrap();
+    s.found_folders(a, &[FoundFolder { path: "Labels/Blue".into(), name: "Labels/Blue".into(), kind: Kind::Folder }]).unwrap();
+    let blue = own(&s, a, "Labels/Blue");
+    s.ingest(&IncomingMessage { folder_id: blue, role: Role::Folder, uid: 7, ..msg(&s, a, Role::Inbox, "m", &[], 10) }).unwrap();
+    assert!(s.found_folders(a, &[FoundFolder { path: "Labels/Blue".into(), name: "Blue".into(), kind: Kind::Label }]).unwrap());
+    // It is looked for where it really is, and keeps the label.
+    assert_eq!((s.adrift(a).unwrap().len(), own(&s, a, "Blue"), within(&s, blue).len()), (1, blue, 1));
+    let home = s.folders(a).unwrap().into_iter().find(|f| f.role == Role::Inbox).unwrap();
+    s.moved_elsewhere(s.adrift(a).unwrap()[0].id, &home, 3).unwrap();
+    assert_eq!((inbox(&s).len(), within(&s, blue).len()), (1, 1));
 }
 
 #[test]
@@ -357,7 +484,7 @@ fn moving_and_undoing_in_folders() {
     assert_eq!((inbox(&s).len(), within(&s, acme).len()), (1, 0));
     // Never into another account.
     let b = { let e = Endpoint::new("h", 1, Security::Tls); s.save_account(NewAccount { email: "other@test.dev".into(), name: String::new(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings::imap(e.clone(), e, "o") }).unwrap().id };
-    s.set_folder_style(b, &ugot_core::folders::FolderStyle { delimiter: "/".into(), prefix: "".into() }, false).unwrap();
+    s.set_folder_style(b, &ugot_core::folders::FolderStyle { delimiter: "/".into(), prefix: "".into(), ..Default::default() }, false).unwrap();
     let other = s.create_folder(b, "Theirs").unwrap();
     assert!(s.act(Action::Move(other), &[t]).unwrap_err().to_string().contains("another account"));
 }
@@ -602,4 +729,106 @@ fn blocked_senders_and_muted_conversations_skip_the_inbox() {
     assert_eq!((arrive(&from("6", "bo@x.dev", &["5"], 6)), news(&mut events)), (Role::Archive, 0));
     s.undo(&u).unwrap();
     assert_eq!((arrive(&from("7", "bo@x.dev", &["5"], 7)), news(&mut events)), (Role::Inbox, 1));
+}
+
+/// Review of `bridge`, fails: two messages without an id that a program sent in the same second, after their server wrote them anew.
+/// The number of one is given to the other, so what is then done to one happens to the other.
+#[test]
+fn review_twins_without_an_id_are_not_mixed_up() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let home = folder(&s, a, Role::Inbox);
+    s.reset_folder(home.id, 1).unwrap();
+    let base = msg(&s, a, Role::Inbox, "Backup report", &[], 10);
+    let twin = |id: &str, uid, text: &str| IncomingMessage { message_id: format!("<{id}@ugot.local>"), uid, text: text.into(), ..base.clone() };
+    s.ingest(&twin("a1", 1, "disk one")).unwrap();
+    s.ingest(&twin("b1", 2, "disk two")).unwrap();
+    s.reset_folder(home.id, 2).unwrap();
+    s.ingest(&twin("b2", 7, "disk two")).unwrap();
+    s.ingest(&twin("a2", 8, "disk one")).unwrap();
+    for t in inbox(&s) { for m in s.thread(t.id).unwrap().unwrap().messages {
+        let uid = s.location(m.id).unwrap().unwrap().1;
+        assert_eq!(uid, if m.text.contains("disk two") { 7 } else { 8 }, "{}", m.text);
+    } }
+}
+
+/// What a server is taken for can change. A label that turns out to be a folder keeps the mail that is really in it, and only that.
+#[test]
+fn a_folder_that_was_taken_for_a_label() {
+    use ugot_core::folders::{FolderStyle, FoundFolder, Kind};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let style = |labels: &str| s.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "".into(), labels: labels.into() }, false).unwrap();
+    let found = |kind| s.found_folders(a, &[FoundFolder { path: "Folders/Work".into(), name: "Folders/Work".into(), kind: Kind::Folder }, FoundFolder { path: "Labels/Blue".into(), name: "Labels/Blue".into(), kind }]).unwrap();
+    style("Labels/");
+    found(Kind::Label);
+    let (work, blue) = (own(&s, a, "Folders/Work"), own(&s, a, "Labels/Blue"));
+    for (i, id) in ["in", "moving"].iter().enumerate() { s.ingest(&IncomingMessage { folder_id: blue, role: Role::Folder, uid: 7 + i as u32, ..msg(&s, a, Role::Inbox, id, &[], 10) }).unwrap(); }
+    s.ingest(&msg(&s, a, Role::Inbox, "elsewhere", &[], 20)).unwrap();
+    s.act(Action::Label(blue), &[inbox(&s)[0].id]).unwrap();
+    let moving = s.search("subject:moving", None, 2).unwrap()[0].id;
+    s.act(Action::Move(work), &[moving]).unwrap();
+    style("");
+    assert!(found(Kind::Folder));
+    assert_eq!((within(&s, blue).len(), within(&s, work).len(), inbox(&s).len()), (1, 1, 1));
+    let m = s.dirty(a).unwrap().into_iter().find(|m| m.folder_id == Some(blue)).unwrap();
+    assert_eq!((m.role, m.filed), (Role::Folder, vec![(work, 0)]));
+    assert!(s.delete_folder(blue).is_err() && s.labels(a).unwrap().is_empty());
+}
+/// Bridge without its cache lists its folders one by one. Until it has them again, nothing known only here is lost, and none can be deleted.
+#[test]
+fn a_folder_that_is_missing_for_a_moment() {
+    use ugot_core::folders::{FolderStyle, FoundFolder, Kind};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "Folders/".into(), labels: "Labels/".into() }, false).unwrap();
+    let all = [("Folders/Work", Kind::Folder), ("Folders/Empty", Kind::Folder), ("Labels/Blue", Kind::Label)].map(|(p, kind)| FoundFolder { path: p.into(), name: p.rsplit('/').next().unwrap().into(), kind });
+    s.found_folders(a, &all).unwrap();
+    let (work, blue) = (own(&s, a, "Work"), own(&s, a, "Blue"));
+    s.ingest(&IncomingMessage { folder_id: work, role: Role::Folder, uid: 7, ..msg(&s, a, Role::Inbox, "w", &[], 10) }).unwrap();
+    let first = || s.threads(&ThreadQuery { folder: Some(work), ..ThreadQuery::new(View::Inbox) }).unwrap().threads[0].id;
+    let t = first();
+    s.act(Action::Snooze(now_ms() + 3_600_000), &[t]).unwrap();
+    s.act(Action::Mute, &[t]).unwrap();
+    s.act(Action::Label(blue), &[t]).unwrap();
+    assert!(s.found_folders(a, &[]).unwrap() && !s.found_folders(a, &[]).unwrap());
+    assert!(s.user_folders().unwrap().is_empty() && s.synced_folders(a).unwrap().is_empty() && s.refilling(a, now_ms()).unwrap());
+    assert!(s.create_folder(a, "Work").is_err());
+    assert_eq!(s.dirty(a).unwrap()[0].filed, [(work, 0), (blue, 1)]);
+    s.found_folders(a, &all).unwrap();
+    assert_eq!((own(&s, a, "Work"), own(&s, a, "Blue"), first()), (work, blue, t));
+    assert_eq!(s.threads(&ThreadQuery::new(View::Snoozed)).unwrap().threads.len(), 1);
+    assert!(s.refilling(a, now_ms()).unwrap() && s.delete_folder(own(&s, a, "Empty")).is_err());
+}
+
+/// A laptop that sleeps now and then has a new session each time. What is missing for good must be given up some day, or deletions wait and folders stay for ever.
+#[test]
+fn review2_waiting_ends_although_no_session_lasts_long() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let f = folder(&s, a, Role::Inbox);
+    s.reset_folder(f.id, 1).unwrap();
+    s.ingest(&msg(&s, a, Role::Inbox, "gone", &[], 10)).unwrap();
+    s.reset_folder(f.id, 2).unwrap();
+    let (start, minute) = (now_ms(), 60_000);
+    // Thirty days with six sessions a day of eighty minutes. A folder of the user is read again every ten minutes, and only once an hour where the server has CONDSTORE.
+    for session in 0..180 {
+        s.look_anew(a).unwrap();
+        for look in 0..9 { s.looked(f.id, start + (session * 240 + look * 10) * minute).unwrap(); }
+    }
+    let end = start + 30 * 24 * 60 * minute;
+    assert!(!s.refilling(a, end).unwrap());
+}
+
+/// Mail to oneself is in Sent as well. When it is thrown away, the copy there does not take its place.
+#[test]
+fn the_copy_in_sent_is_not_thrown_away_instead() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.ingest(&msg(&s, a, Role::Inbox, "1", &[], 1)).unwrap();
+    s.act(Action::Trash, &[inbox(&s)[0].id]).unwrap();
+    let place = s.dirty(a).unwrap()[0].folder_id;
+    s.ingest(&msg(&s, a, Role::Sent, "1", &[], 1)).unwrap();
+    let d = s.dirty(a).unwrap();
+    assert_eq!((d.len(), d[0].folder_id, d[0].role), (1, place, Role::Trash));
 }

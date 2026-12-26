@@ -6,14 +6,18 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+ugot-say.workspace = true
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true }
 # SQLCipher: the whole mail database is encrypted at rest.
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3"
@@ -24,7 +28,8 @@ oo7 = { version = "0.7", default-features = false, features = ["async-std", "nat
 futures-lite = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }

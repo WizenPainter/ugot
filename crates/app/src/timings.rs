@@ -9,7 +9,7 @@ use gpui_kit::*;
 use std::{cell::RefCell, collections::VecDeque, time::{Duration, Instant}};
 
 const KEPT: usize = 500;
-const TYPING: &str = "Typing, or a key without a command";
+const TYPING: &str = ugot_core::lang::mark("Typing, or a key without a command");
 
 #[derive(Default)]
 struct Timings { now: Option<(Instant, &'static str)>, all: VecDeque<(&'static str, f32)>, slow: Vec<(&'static str, f32)> }
@@ -31,7 +31,7 @@ impl Timings {
     }
 }
 
-fn label(cmd: Cmd) -> &'static str { COMMANDS.iter().find(|c| c.cmd == cmd).map_or("Switch account", |c| c.label) }
+fn label(cmd: Cmd) -> &'static str { COMMANDS.iter().find(|c| c.cmd == cmd).map_or(ugot_core::lang::mark("Switch account"), |c| c.label) }
 /// The key under way does this.
 pub fn name(cmd: Cmd) { T.with_borrow_mut(|t| if let Some(n) = &mut t.now { if n.1 == TYPING { n.1 = label(cmd) } }) }
 /// Something that comes a moment after its key.
@@ -58,14 +58,14 @@ pub fn show(window: &mut Window, cx: &mut Context<Ugot>) {
         let c = cx.theme().colors;
         let line = |(what, ms): &(&'static str, f32)| {
             let key = COMMANDS.iter().find(|c| c.label == *what).map(|c| key_label(c.cmd)).unwrap_or_default();
-            h_flex().gap_3().child(div().flex_1().min_w_0().truncate().child(*what)).child(div().flex_none().text_xs().text_color(c.muted_foreground).child(key))
+            h_flex().gap_3().child(div().flex_1().min_w_0().truncate().child(ugot_core::lang::tr(what))).child(div().flex_none().text_xs().text_color(c.muted_foreground).child(key))
                 .child(div().flex_none().w(px(64.)).text_right().text_color(if *ms > 100. { c.danger } else { c.foreground }).child(format!("{ms:.0} ms")))
         };
         let part = |title: &'static str, v: &[(&'static str, f32)]| v_flex().gap(px(3.)).child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(title)).children(v.iter().map(line));
-        dialog.w(px(520.)).title("Timings").child(v_flex().id("timings").max_h(window.viewport_size().height - px(130.)).overflow_y_scroll().text_size(px(13.))
-            .child(div().child(if n == 0 { "No key has been pressed yet.".to_string() } else { format!("The last {n} keys: half took under {half:.0} ms, 95 of 100 under {most:.0} ms.") }))
-            .child(div().text_xs().text_color(c.muted_foreground).child(concat!("From the key press until the window is drawn. Only on ", crate::words::here!(), ", and only until Ugot quits.")))
-            .child(part("Slowest", &slow)).child(part("Last", &last)))
+        dialog.w(px(520.)).title(t!("Timings")).child(v_flex().id("timings").max_h(window.viewport_size().height - px(130.)).overflow_y_scroll().text_size(px(13.))
+            .child(div().child(if n == 0 { t!("No key has been pressed yet.").to_string() } else { t!("The last {n} keys: half took under {half:.0} ms, 95 of 100 under {most:.0} ms.") }))
+            .child(div().text_xs().text_color(c.muted_foreground).child(t!("From the key press until the window is drawn. Only on {here}, and only until Ugot quits.", here = crate::words::here())))
+            .child(part(t!("Slowest"), &slow)).child(part(t!("Last"), &last)))
     });
 }
 

@@ -2,7 +2,7 @@
 import http from 'node:http'
 import { simpleParser } from 'mailparser'
 
-export const makeJmap = (raws) => {
+export const makeJmap = (raws, me = 'me@test.dev') => {
   const boxes = [{ id: 'Pi', name: 'Inbox', role: 'inbox' }, { id: 'Ps', name: 'Sent', role: 'sent' }, { id: 'Pt', name: 'Trash', role: 'trash' }, { id: 'Pd', name: 'Drafts', role: 'drafts' }, { id: 'Pw', name: 'Work', role: null }]
   for (const b of boxes) b.parentId = null
   const emails = new Map(), blobs = new Map(), streams = new Set(), changes = []
@@ -76,17 +76,24 @@ export const makeJmap = (raws) => {
       return { oldState: a.sinceState, newState: `${from + part.length}`, hasMoreChanges: from + part.length < changes.length, created: of('created'), updated: of('updated'), destroyed: of('destroyed') }
     },
     'Email/set': async (a) => {
+      // What another app does at the worst moment, after the look and before the erasing.
+      if (a.destroy && o.between) { const [id, p] = o.between; o.between = null; for (const e of byId(id)) patch(e, p) }
+      if (a.ifInState != null && a.ifInState !== `${changes.length}`) fail('stateMismatch')
       const [updated, notUpdated] = await each(a.update, (id, p) => { const e = emails.get(id) ?? fail('notFound'); if (o.refuse) fail('forbidden', o.refuse); patch(e, p); return null })
-      for (const id of a.destroy ?? []) if (emails.delete(id)) changed('destroyed', id)
-      return { updated, notUpdated, destroyed: a.destroy ?? null }
+      const no = {}
+      for (const id of a.destroy ?? []) if (o.refuse) no[id] = { type: 'forbidden', description: o.refuse }; else if (emails.delete(id)) changed('destroyed', id); else no[id] = { type: 'notFound' }
+      // Done, but the answer gets lost.
+      if (a.destroy && o.vanish) { o.vanish = false; throw 'vanish' }
+      return { updated, notUpdated, destroyed: a.destroy?.filter((id) => !no[id]) ?? null, notDestroyed: Object.keys(no).length ? no : null }
     },
     'Email/import': async (a) => { const [created, notCreated] = await each(a.emails, async (_k, v) => { const b = blobs.get(v.blobId) ?? fail('blobNotFound'); return { id: await add(b.toString('latin1'), v.mailboxIds, v.keywords, Date.now()) } }); return { created, notCreated } },
-    'Identity/get': () => ({ list: [{ id: 'I1', email: 'me@test.dev', name: 'Jay' }] }),
+    'Identity/get': () => ({ list: [{ id: 'I1', email: me, name: 'Jay' }] }),
     'EmailSubmission/set': async (a, extra) => {
       if (o.submit === 'vanish') { o.sent.push(null); throw 'vanish' }
       const [created, notCreated] = await each(a.create, (_k, s) => {
         const e = emails.get(s.emailId) ?? fail('emailNotFound'), bad = s.envelope.rcptTo.map((r) => r.email).filter((r) => r.startsWith('nobody@'))
-        if (s.identityId !== 'I1' || s.envelope.mailFrom.email !== 'me@test.dev') fail('forbiddenMailFrom')
+        if (s.identityId !== 'I1' || s.envelope.mailFrom.email !== me) fail('forbiddenMailFrom')
+        if (bad.length && o.onRefuse) patch(e, o.onRefuse)
         if (bad.length) throw { type: 'invalidRecipients', invalidRecipients: bad }
         o.sent.push({ to: s.envelope.rcptTo.map((r) => r.email), raw: blobs.get(e.blobId).toString('latin1') })
         return { id: `S${next++}`, emailId: e.id }
@@ -126,10 +133,22 @@ export const makeJmap = (raws) => {
     })
   })
   const byId = (id) => [...emails.values()].filter((e) => e.messageId === id)
+  const box = (name) => boxes.find((b) => b.name === name)?.id
   const ops = {
+    jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); Object.assign(o, { refuse: null, vanish: false, between: null }) },
+    jmapEverything: () => [...emails.values()].map((e) => [Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name), blobs.get(e.blobId).toString('latin1')]),
+    // What another app does to one message, known by what is in it. Tells whether it was there.
+    jmapShift: ({ from, has, to, both }) => {
+      const e = [...emails.values()].find((e) => Object.keys(e.mailboxIds).join() === box(from) && blobs.get(e.blobId).toString('latin1').includes(has))
+      if (!e || !box(to)) return false
+      patch(e, both ? { [`mailboxIds/${box(to)}`]: true } : { mailboxIds: { [box(to)]: true } })
+      return true
+    },
     jmapBox: ({ box }) => { const b = boxes.find((x) => x.id === box.id); b ? Object.assign(b, box) : boxes.push({ role: null, parentId: null, ...box }); changed('updated', 'none') },
     jmapBoxes: () => boxes.map((b) => [...(b.parentId ? [boxes.find((x) => x.id === b.parentId).name] : []), b.name].join('/')),
     jmapAdd: ({ raw, to = 'Pi', keywords, received }) => add(raw, { [boxes.find((b) => b.name === to)?.id ?? to]: true }, keywords, received),
+    // Of those with this id the first is gone.
+    jmapFirst: ({ id }) => { const e = byId(id)[0]; changed('destroyed', e.id); return emails.delete(e.id) },
     jmapPatch: ({ id, patch: p }) => { for (const e of byId(id)) patch(e, p) },
     jmapDestroy: ({ id }) => { for (const e of byId(id)) { emails.delete(e.id); changed('destroyed', e.id) } },
     jmapSet: ({ set }) => { if (set.forget) { set.floor = changes.length + 1; changes.push({ kind: 'none', id: '' }) } Object.assign(o, set) },

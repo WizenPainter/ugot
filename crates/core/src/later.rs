@@ -6,9 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// A message to be sent at a time that has passed longer ago than this only goes out if the user still wants it.
 pub const TOO_LATE: i64 = 3 * 3_600_000;
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-pub(crate) const LATE: &str = "Its time has passed, because Ugot was closed, the computer was asleep or the server did not answer. Nothing was sent. Should it still go out?";
+pub(crate) const LATE: &str = crate::lang::mark("Its time has passed, because Ugot was closed, the computer was asleep or the server did not answer. Nothing was sent. Should it still go out?");
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) const LATE: &str = "Its time has passed, because Ugot was closed, the Mac was asleep or the server did not answer. Nothing was sent. Should it still go out?";
+pub(crate) const LATE: &str = crate::lang::mark("Its time has passed, because Ugot was closed, the Mac was asleep or the server did not answer. Nothing was sent. Should it still go out?");
 
 /// The user wants to hear if nobody answers this.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +130,7 @@ impl Store {
         let u = self.transact(|c| {
             let last: Option<(i64, String, String, String, i64, bool)> = c.query_row(&format!("SELECT account_id, message_id, subject, to_json, date, role = 'sent' OR from_email IN (SELECT lower(email) FROM accounts)
                 FROM messages WHERE thread_id = ? AND automatic = 0 AND role NOT IN {HIDDEN} ORDER BY date DESC, id DESC LIMIT 1"), [thread], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).optional()?;
-            let Some((account_id, message_id, subject, to, since, true)) = last else { return Err(Error::Invalid("The last message here is not from you, so you are not waiting for an answer. Snooze brings it back later".into())) };
+            let Some((account_id, message_id, subject, to, since, true)) = last else { return Err(Error::Invalid(t!("The last message here is not from you, so you are not waiting for an answer. Snooze brings it back later").into())) };
             let mut reminders = drop_for(c, thread, true)?;
             if !reminders.iter().any(|b| b.1 == message_id) { reminders.push((account_id, message_id.clone(), None)); }
             put(c, &Reminder { account_id, message_id, subject, to: serde_json::from_str::<Vec<Address>>(&to)?.into_iter().map(|a| a.email).collect(), since, due_at: at, due: false, bounced: false, thread_id: Some(thread) })?;
@@ -142,7 +142,7 @@ impl Store {
     /// Another time for one there is, or none at all.
     pub fn change_reminder(&self, r: &Reminder, at: Option<i64>) -> Result<Undo> {
         let u = self.transact(|c| {
-            let Some(old) = find(c, "r.account_id = ? AND r.message_id = ?", params![r.account_id, r.message_id])?.pop() else { return Err(Error::Invalid("That reminder is gone: somebody answered, or you were done with it".into())) };
+            let Some(old) = find(c, "r.account_id = ? AND r.message_id = ?", params![r.account_id, r.message_id])?.pop() else { return Err(Error::Invalid(t!("That reminder is gone: somebody answered, or you were done with it").into())) };
             match at { Some(due_at) => put(c, &Reminder { due_at, due: false, bounced: false, ..old.clone() })?, None => remove(c, &old)? }
             Ok(Undo { reminders: vec![before(old)], ..Undo::default() })
         })?;
@@ -192,7 +192,7 @@ impl Store {
     /// Another time for a message that waits in the outbox.
     pub fn reschedule(&self, id: i64, at: i64) -> Result<()> {
         let n = self.write().execute("UPDATE outbox SET status = 'queued', error = NULL, send_at = ?1, planned = ?1 WHERE id = ?2 AND status != 'sending'", [at, id])?;
-        if n == 0 { return Err(Error::Invalid("Too late: it has already been sent".into())); }
+        if n == 0 { return Err(Error::Invalid(t!("Too late: it has already been sent").into())); }
         self.emit(Event::Outbox);
         self.emit(Event::Changed);
         Ok(())

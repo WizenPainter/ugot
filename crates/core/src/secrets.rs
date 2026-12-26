@@ -27,7 +27,7 @@ impl KeychainSecrets {
 impl SecretStore for KeychainSecrets {
     fn get(&self, key: &str) -> Result<Option<String>> {
         match security_framework::passwords::get_generic_password(&self.service, key) {
-            Ok(b) => String::from_utf8(b).map(Some).map_err(|_| Error::Secret("not text".into())),
+            Ok(b) => String::from_utf8(b).map(Some).map_err(|_| Error::Secret(t!("not text").into())),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
             Err(e) => Err(Error::Secret(e.to_string())),
         }
@@ -58,11 +58,11 @@ impl KeychainSecrets {
             if let Some(k) = key { about.insert("key", k); }
             f(c, about).await
         });
-        std::thread::scope(|s| s.spawn(work).join()).map_err(|_| Error::Secret("the password store did not answer".into()))?.map_err(|e| {
+        std::thread::scope(|s| s.spawn(work).join()).map_err(|_| Error::Secret(t!("the password store did not answer").into()))?.map_err(|e| {
             use oo7::dbus::{Error as E, ServiceError as S};
             Error::Secret(match e {
-                E::Dismissed => "the keyring stayed locked. Ugot needs it for its passwords. Unlock it and try again".into(),
-                E::Service(S::IsLocked(_)) => "the keyring is locked. Unlock it and try again".into(),
+                E::Dismissed => t!("the keyring stayed locked. Ugot needs it for its passwords. Unlock it and try again").into(),
+                E::Service(S::IsLocked(_)) => t!("the keyring is locked. Unlock it and try again").into(),
                 E::ZBus(_) | E::Service(S::ZBus(_)) | E::IO(_) => format!("this system has no place for passwords that Ugot can use. Install and start gnome-keyring (or KWallet or KeePassXC with its Secret Service on), then open Ugot again. Ugot does not keep passwords in a plain file ({e})"),
                 e => e.to_string(),
             })
@@ -77,7 +77,7 @@ impl SecretStore for KeychainSecrets {
             if i.is_locked().await? { i.unlock(None).await?; }
             i.secret().await.map(|s| Some(s.as_bytes().to_vec()))
         })?;
-        found.map(|b| String::from_utf8(b).map_err(|_| Error::Secret("not text".into()))).transpose()
+        found.map(|b| String::from_utf8(b).map_err(|_| Error::Secret(t!("not text").into()))).transpose()
     }
     fn set(&self, key: &str, value: &str) -> Result<()> {
         self.ask(Some(key), async |c, about| c.create_item(&format!("{}: {key}", self.service), &about, value, true, None).await.map(|_| ()))
@@ -143,7 +143,7 @@ impl KeychainSecrets {
 impl SecretStore for KeychainSecrets {
     fn get(&self, key: &str) -> Result<Option<String>> {
         let Some(b) = self.read(key, 0)? else { return Ok(None) };
-        let damaged = || Error::Secret("a password in Windows Credential Manager is damaged".into());
+        let damaged = || Error::Secret(t!("a password in Windows Credential Manager is damaged").into());
         let (n, len, start) = parts::first(&b).ok_or_else(damaged)?;
         let mut all = start.to_vec();
         for i in 1..n { all.extend(self.read(key, i)?.ok_or_else(damaged)?) }
@@ -178,10 +178,10 @@ pub fn database_key(secrets: &dyn SecretStore, database_exists: bool) -> Result<
     const NAME: &str = "database-key";
     if let Some(hex) = secrets.get(NAME)? {
         let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
-        return bytes.try_into().map_err(|_| Error::Secret("the database key is damaged".into()));
+        return bytes.try_into().map_err(|_| Error::Secret(t!("the database key is damaged").into()));
     }
     if database_exists {
-        return Err(Error::Secret(format!("the key for the existing mail database is missing from {}", if cfg!(windows) { "Windows Credential Manager" } else { "the keychain" })));
+        return Err(Error::Secret(t!("the key for the existing mail database is missing from {}", if cfg!(windows) { "Windows Credential Manager" } else { t!("the keychain") })));
     }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|e| Error::Secret(e.to_string()))?;

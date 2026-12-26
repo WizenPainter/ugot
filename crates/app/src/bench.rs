@@ -81,8 +81,8 @@ pub fn store(path: &Path) -> ugot_core::Result<Store> {
             s.set_account_place(a.id, ["Work", "Studio", "Home", "Hotmail"][i], if i < 2 { "Work" } else { "Personal" })?;
             for r in ugot_core::Role::NEEDED.iter().chain([&ugot_core::Role::Spam]) { s.add_folder(a.id, r.as_str(), *r)?; }
             use ugot_core::folders::{FolderStyle, FoundFolder};
-            s.set_folder_style(a.id, &FolderStyle { delimiter: "/".into(), prefix: "".into() }, provider == Provider::Google)?;
-            s.found_folders(a.id, &(0..25).map(|i| FoundFolder { path: format!("Folder {i}"), name: format!("Folder {i}") }).collect::<Vec<_>>())?;
+            s.set_folder_style(a.id, &FolderStyle { delimiter: "/".into(), prefix: "".into(), ..Default::default() }, provider == Provider::Google)?;
+            s.found_folders(a.id, &(0..25).map(|i| FoundFolder { path: format!("Folder {i}"), name: format!("Folder {i}"), kind: Default::default() }).collect::<Vec<_>>())?;
             s.set_account_status(a.id, AccountStatus::Ok, None)?;
             crate::demo::heal(&s, a.id);
         }

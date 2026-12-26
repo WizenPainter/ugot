@@ -1,5 +1,6 @@
 //! Storing messages, joining them into conversations, and the queries behind every list.
 
+use crate::script::apart;
 use crate::{daily::HIDDEN, store::{json, tabs_of}, *};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 
@@ -56,6 +57,14 @@ fn shown(c: &Connection) -> Result<String> {
     Ok(format!("CASE m.account_id{each} END"))
 }
 
+/// Whether this is the message that is stored, going by what is in it.
+fn is_same(c: &Connection, id: i64, m: &IncomingMessage) -> Result<bool> {
+    let (subject, from, date, text): (String, String, i64, String) = c.query_row("SELECT m.subject, m.from_email, m.date, b.text FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    Ok(date == m.date && from == m.from.email.to_lowercase() && alike(&subject, &m.subject) && alike(&text, &m.text))
+}
+/// But for spaces and line ends, which a server may write in its own way.
+pub fn alike(a: &str, b: &str) -> bool { a.split_whitespace().eq(b.split_whitespace()) }
+
 /// Which messages of a conversation count.
 #[derive(Clone, Copy)]
 pub(crate) enum Of { Live, Trash, Spam, Any }
@@ -68,23 +77,46 @@ impl Store {
     /// Store one message. `Some(id)` when it is new. There is one row per
     /// message: a copy in All Mail or Sent never hides the one in the inbox.
     pub fn ingest(&self, m: &IncomingMessage) -> Result<Option<i64>> {
-        self.transact(|c| {
+        let mut odd = false;
+        let r = self.transact(|c| {
             let old = c.query_row("SELECT id, role, dirty, uid IS NOT NULL FROM messages WHERE account_id = ? AND message_id = ?", params![m.account_id, m.message_id],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Role>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?))).optional()?;
+            // Mail without an id has one that comes from its bytes, which a server that builds its mail anew may write a little differently.
+            let old = match old {
+                None if m.message_id.ends_with("@ugot.local>") => {
+                    let mut s = c.prepare_cached("SELECT m.id, m.role, m.dirty, m.uid IS NOT NULL, b.text FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.account_id = ? AND m.folder_id = ? AND m.message_id LIKE '%@ugot.local>' AND m.date = ? AND m.from_email = ? AND m.subject = ?")?;
+                    let all: Vec<(i64, Role, i64, bool, String)> = s.query_map(params![m.account_id, m.folder_id, m.date, m.from.email.to_lowercase(), m.subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+                    // Programs send several in one second. Then the text has to tell them apart, and what fits more than one is taken for none of them.
+                    let text = |t: &str| t.split_whitespace().map(String::from).collect::<Vec<_>>();
+                    let ours = text(&m.text);
+                    let alike: Vec<_> = all.iter().filter(|o| !o.3 && text(&o.4) == ours).collect();
+                    let same = match (&alike[..], &all[..]) { ([o], _) => Some(*o), ([], [o]) if !o.3 => Some(o), _ => None }.map(|o| (o.0, o.1, o.2, false));
+                    if let Some(o) = &same { c.execute("UPDATE messages SET message_id = ? WHERE id = ?", params![m.message_id, o.0])?; }
+                    same
+                }
+                old => old,
+            };
             if let Some((id, role, dirty, placed)) = old {
                 // About to be deleted for good, but another app has just taken it out of the bin: it stays.
                 // Also without a number: that is how it looks once it was not found in the bin any more.
-                if role == Role::Gone && !matches!(m.role, Role::Trash | Role::Spam) && c.query_row("SELECT EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ? AND f.role IN ('trash', 'spam'))", [id], |r| r.get(0))? {
-                    c.execute("UPDATE messages SET folder_id = ?, uid = ?, role = ?, seen = ?, flagged = ?, dirty = 0 WHERE id = ?", params![m.folder_id, m.uid, m.role, m.seen, m.flagged, id])?;
-                    crate::folders::refile(c, id, m.role, Some(m.folder_id))?;
+                if role == Role::Gone && !matches!(m.role, Role::Trash | Role::Spam) && (!placed || c.query_row("SELECT EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ? AND f.role IN ('trash', 'spam'))", [id], |r| r.get(0))?) {
+                    crate::folders::rescue(c, id, (m.folder_id, m.role), m.uid, (m.seen, m.flagged))?;
+                    odd = true;
                     return Ok(None);
                 }
+                // One more with its id must not take the place of the one that was chosen.
+                if role == Role::Gone && placed { return Ok(None); }
                 if placed && (role == Role::Inbox && m.role != Role::Inbox || role == Role::Sent && matches!(m.role, Role::Archive | Role::Folder)) { return Ok(None); }
+                // On its way to a bin, and this is the copy that stays, such as the one in Sent.
+                if placed && dirty != 0 && matches!(role, Role::Trash | Role::Spam) && matches!(m.role, Role::Sent | Role::Archive | Role::Folder) { return Ok(None); }
                 // Each protocol names attachments its own way, so after a change of servers the new names count.
                 if !placed {
                     c.execute("UPDATE messages SET attachments = ? WHERE id = ?", params![serde_json::to_string(&m.attachments)?, id])?;
                     c.execute("DELETE FROM sources WHERE message_id = ?", [id])?;
                 }
+                // Two can have one id, such as what a mailing list sends to somebody who gets it directly as well.
+                let sure = is_same(c, id, m)?;
+                c.execute(&format!("UPDATE messages SET {} WHERE id = ?", if sure { "traced = CASE WHEN erasing THEN 2 ELSE 0 END" } else { crate::actions::FOUND }), [id])?;
                 if dirty != 0 {
                     c.execute("UPDATE messages SET folder_id = ?, uid = ? WHERE id = ?", params![m.folder_id, m.uid, id])?;
                 } else {
@@ -109,13 +141,15 @@ impl Store {
             for r in &refs { c.prepare_cached("INSERT OR IGNORE INTO message_refs VALUES (?, ?, ?)")?.execute(params![m.account_id, r, thread])?; }
             let people: String = m.to.iter().chain(&m.cc).map(|a| format!("{} {} ", a.name, a.email)).collect();
             let body: String = m.text.chars().take(200_000).collect();
-            c.prepare_cached("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)")?.execute(params![id, m.subject, format!("{} {from}", m.from.name), people, body])?;
+            c.prepare_cached("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)")?.execute(params![id, apart(&m.subject), apart(&format!("{} {from}", m.from.name)), apart(&people), apart(&body)])?;
             // Nobody writes to those who send spam.
             if m.role == Role::Spam { return Ok(Some(id)); }
             crate::people::note(c, id, m)?;
             crate::later::note(c, id, thread, m)?;
             Ok(Some(id))
-        })
+        })?;
+        if odd { self.told_rescued(m.account_id, m.folder_id)?; }
+        Ok(r)
     }
 
     /// Call for each genuinely new inbox message after the first sync. A reply
@@ -158,7 +192,7 @@ impl Store {
                         unread: false, starred: false, has_attachments: false, snoozed_until: r.get(10)?, muted: r.get(12)?, category: r.get(11)?, folders: vec![] }),
                 };
                 let name: String = r.get(5)?;
-                let who = if role == Role::Sent { "Me".into() } else if name.is_empty() { email.clone() } else { name };
+                let who = if role == Role::Sent { t!("Me").into() } else if name.is_empty() { email.clone() } else { name };
                 if !t.senders.contains(&who) { t.senders.push(who); }
                 if role != Role::Sent { t.from_email = email; t.category = r.get(11)?; }
                 t.unread |= !r.get::<_, bool>(2)?;
@@ -281,7 +315,7 @@ impl Store {
                 ("subject", _) => "subject : ",
                 _ => "",
             };
-            if v.chars().any(char::is_alphanumeric) { terms.push(format!("{col}\"{}\"*", v.replace('"', ""))); }
+            if v.chars().any(char::is_alphanumeric) { terms.push(format!("{col}\"{}\"*", apart(&v.replace('"', "")))); }
         }
         if terms.is_empty() && wheres.len() == 1 { return Ok(vec![]); }
         if !terms.is_empty() { wheres.push("m.id IN (SELECT rowid FROM fts WHERE fts MATCH ?)".into()); args.push(terms.join(" AND ").into()); }

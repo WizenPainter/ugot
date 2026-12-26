@@ -14,7 +14,7 @@ impl Http {
         // Redirects could carry the key or the mail to another host, so none are followed.
         // The read timeout is long because models may think in silence.
         let make = |b: reqwest::ClientBuilder| b.redirect(Policy::none()).connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).user_agent("Ugot").build()
-            .map_err(|e| Error::Invalid(format!("Could not set up networking: {e}")));
+            .map_err(|e| Error::Invalid(t!("Could not set up networking: {e}")));
         Ok(Self { internet: make(Client::builder())?, own_network: make(Client::builder().no_proxy())? })
     }
 
@@ -99,7 +99,7 @@ impl Http {
 fn name(p: &Provider) -> String { if p.preset.id == "custom" { p.base.host_str().unwrap_or("The server").into() } else { p.preset.name.into() } }
 
 pub(crate) fn not_an_ai_server(p: &Provider) -> Error {
-    Error::Failed { provider: name(p), message: "it did not answer the way an AI server does. Check the address in Settings.".into() }
+    Error::Failed { provider: name(p), message: t!("it did not answer the way an AI server does. Check the address in Settings.").into() }
 }
 
 pub(crate) fn offline(p: &Provider, e: &reqwest::Error) -> Error {
@@ -135,5 +135,5 @@ pub(crate) fn explain(p: &Provider, key: Option<&str>, status: u16, body: &Value
     // Never repeat a key, in case the provider quoted it.
     let message = match key { Some(k) if k.len() > 4 => message.replace(k, "[key]"), _ => message.to_string() };
     let message = mail::line(&message, 300);
-    Error::Failed { provider: name(p), message: if message.is_empty() { format!("error {status}") } else { message } }
+    Error::Failed { provider: name(p), message: if message.is_empty() { t!("error {status}") } else { message } }
 }

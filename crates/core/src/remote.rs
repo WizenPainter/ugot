@@ -57,6 +57,8 @@ impl Store {
     }
 
     /// When the oldest message was sent that has no known place on the server.
+    /// The oldest message of a renumbered folder that has not been found again.
+    pub fn oldest_lost(&self, folder_id: i64) -> Result<Option<i64>> { Ok(self.write().query_row("SELECT MIN(date) FROM messages WHERE folder_id = ? AND uid IS NULL", [folder_id], |r| r.get(0))?) }
     pub fn oldest_unplaced(&self, account_id: i64) -> Result<Option<i64>> {
         Ok(self.write().query_row("SELECT MIN(date) FROM messages WHERE account_id = ? AND folder_id IS NULL", [account_id], |r| r.get(0))?)
     }

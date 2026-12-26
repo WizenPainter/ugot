@@ -1,6 +1,6 @@
 //! Working out how to connect from the address alone. Only its domain is ever sent anywhere.
 
-use crate::{imap::Imap, oauth::Services, smtp::Smtp, trust::Judge, Discovery, Error, Found, Result, Source};
+use crate::{hosts::{self, Host}, imap::Imap, oauth::Services, smtp::Smtp, trust::Judge, BridgeServer, Discovery, Error, Found, Result, Source};
 use ugot_core::{Endpoint, Protocol, Provider, Security, ServerSettings};
 use futures_util::{future::join_all, stream::FuturesUnordered, StreamExt};
 use hickory_resolver::{proto::rr::{RData, RecordType}, TokioResolver};
@@ -9,8 +9,12 @@ use tokio::time::timeout;
 use url::Url;
 
 /// For what the domain itself says, and again for what others know and what answers.
-const PATIENCE: Duration = Duration::from_millis(3500);
+pub const PATIENCE: Duration = Duration::from_millis(3500);
+/// For this computer, which answers at once or not at all.
+const BRIEF: Duration = Duration::from_millis(900);
 const MAX_BODY: usize = 256 << 10;
+/// What a server says about itself is a few lines.
+pub const MAX_CARD: usize = 16 << 10;
 
 /// What discovery asks of the outside world.
 pub trait Net: Sync {
@@ -30,12 +34,12 @@ pub enum Kind { Imap, Pop, Smtp }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Answer { Trusted, BadCertificate, None }
 
-pub struct Internet { dns: Option<TokioResolver>, http: reqwest::Client }
+pub struct Internet { dns: Option<TokioResolver>, http: reqwest::Client, max: usize }
 impl Internet {
     pub fn new() -> Result<Self> {
         let policy = reqwest::redirect::Policy::custom(|a| if may_follow(a.previous().len(), a.url()) { a.follow() } else { a.stop() });
         let http = reqwest::Client::builder().tls_backend_preconfigured(Judge::new("", None)?.config()?).https_only(true).redirect(policy).timeout(PATIENCE).build();
-        Ok(Self { dns: TokioResolver::builder_tokio().and_then(|b| b.build()).ok(), http: http.map_err(|e| Error::Server(e.to_string()))? })
+        Ok(Self { dns: TokioResolver::builder_tokio().and_then(|b| b.build()).ok(), http: http.map_err(|e| Error::Server(e.to_string()))?, max: MAX_BODY })
     }
     async fn records(&self, name: &str, kind: RecordType) -> Vec<RData> {
         let Some(dns) = &self.dns else { return vec![] };
@@ -63,7 +67,7 @@ impl Net for Internet {
         let mut page = Page { url: res.url().to_string(), status: res.status().as_u16(), body: vec![] };
         while let Some(c) = res.chunk().await.ok()? {
             page.body.extend_from_slice(&c);
-            if page.body.len() > MAX_BODY { return None; }
+            if page.body.len() > self.max { return None; }
         }
         Some(page)
     }
@@ -118,7 +122,7 @@ impl Finds {
 }
 
 pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Result<Discovery> {
-    let not_one = || Error::Invalid("That is not an email address".into());
+    let not_one = || Error::Invalid(t!("That is not an email address").into());
     let email = email.trim().to_lowercase();
     if !ugot_core::actions::valid_email(&email) { return Err(not_one()); }
     let domain = email.rsplit('@').next().unwrap_or_default();
@@ -127,16 +131,20 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     let domain = domain.as_str();
 
     let hosted = |provider, personal| Discovery { provider, name: None, options: vec![Found { settings: services.settings(provider, &email, personal), source: Source::Known }], note: None };
-    let own = |incoming, outgoing, note: Option<&str>| Discovery { provider: Provider::Imap, name: None, options: vec![Found { settings: ServerSettings::imap(incoming, outgoing, &email), source: Source::Known }], note: note.map(Into::into) };
-    let proton = || {
-        let bridge = |port| Endpoint::new("127.0.0.1", port, Security::StartTls);
-        Discovery { name: Some("Proton Mail".into()), ..own(bridge(1143), bridge(1025), Some("Proton needs Proton Mail Bridge running on this computer. Use the password that Bridge shows, not your Proton password, and trust the certificate that Bridge made for itself.")) }
+    let own = |incoming, outgoing| Discovery { provider: Provider::Imap, name: None, options: vec![Found { settings: ServerSettings::imap(incoming, outgoing, &email), source: Source::Known }], note: None };
+    let known = async |h: &'static Host| {
+        let mut d = Discovery { provider: Provider::Imap, name: Some(h.name.into()), options: vec![], note: None };
+        if h.is_closed() { return d }
+        let mut settings = h.settings(&email);
+        if h.is_bridge() && !bridge(net, &mut settings).await { d.note = Some(t!("Proton Mail Bridge does not answer on this computer yet. Start it, then go on here.").into()) }
+        d.options.push(Found { settings, source: Source::Known });
+        if h.name == "Fastmail" { let at = Endpoint::new("api.fastmail.com", 443, Security::Tls); d.options.push(Found { source: Source::Known, settings: ServerSettings { protocol: Protocol::Jmap, jmap_url: Some("https://api.fastmail.com/.well-known/jmap".into()), ..ServerSettings::imap(at.clone(), at, &email) } }) }
+        d
     };
     match domain {
         "gmail.com" | "googlemail.com" => return Ok(hosted(Provider::Google, true)),
-        "pm.me" | "proton.me" | "protonmail.com" => return Ok(proton()),
         d if ["hotmail.", "outlook.", "live.", "msn.", "passport."].iter().any(|p| d.starts_with(p)) => return Ok(hosted(Provider::Microsoft, true)),
-        _ => {}
+        d => if let Some(h) = hosts::by_domain(d) { return Ok(known(h).await) }
     }
 
     let autodiscover = format!("autodiscover.{domain}");
@@ -152,11 +160,12 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     let at = |suffixes: &[&str]| mx.iter().any(|h| suffixes.iter().any(|s| h.ends_with(s)));
     if at(&[".google.com", ".googlemail.com"]) { return Ok(hosted(Provider::Google, false)); }
     if at(&[".outlook.com", ".mx.microsoft"]) { return Ok(hosted(Provider::Microsoft, false)); }
-    if at(&[".protonmail.ch"]) { return Ok(proton()); }
+    // These have no servers of the usual kind, so nothing that is published could help.
+    if let Some(h) = hosts::by_mx(&mx).filter(|h| h.is_closed() || h.is_bridge()) { return Ok(known(h).await); }
     // us2.mx1.mailhostbox.com → us2.imap.mailhostbox.com
     let cluster = mx.iter().find_map(|h| h.strip_suffix(".mailhostbox.com")?.split_once(".mx").map(|(c, _)| c.to_string()));
     if let Some(c) = cluster.filter(|c| !c.contains('.')) {
-        return Ok(own(Endpoint::new(format!("{c}.imap.mailhostbox.com"), 993, Security::Tls), Endpoint::new(format!("{c}.smtp.mailhostbox.com"), 587, Security::StartTls), None));
+        return Ok(own(Endpoint::new(format!("{c}.imap.mailhostbox.com"), 993, Security::Tls), Endpoint::new(format!("{c}.smtp.mailhostbox.com"), 587, Security::StartTls)));
     }
 
     let (web, dns, jmap, autodiscover) = match early { Some(s) => s, None => said.await };
@@ -164,6 +173,7 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     if !found.complete() {
         // The mail is behind a filter, but Outlook is told where the mailbox is.
         if autodiscover.is_some_and(|c| c == "autodiscover.outlook.com" || c.ends_with(".outlook.com")) { return Ok(hosted(Provider::Microsoft, false)); }
+        if let Some(h) = hosts::by_mx(&mx) { return Ok(known(h).await); }
         let mut listed = pin!(directory(net, domain, &mx, &email));
         let mut tried = pin!(timeout(PATIENCE, probe(net, domain, &mx, &email)));
         let (listed, tried) = tokio::select! {
@@ -175,17 +185,65 @@ pub async fn discover(email: &str, services: &Services, net: &impl Net) -> Resul
     }
     let name = found.name.clone();
     let options = found.options();
-    let note = options.first().and_then(|o| app_password(&o.settings.incoming.host)).map(Into::into);
-    Ok(Discovery { provider: Provider::Imap, name, options, note })
+    // Reached under a name of its own, it is still a company we know.
+    let name = name.or_else(|| hosts::by_server(&options.first()?.settings.incoming.host).map(|h| h.name.into()));
+    Ok(Discovery { provider: Provider::Imap, name, options, note: None })
 }
 
-/// Providers that refuse the usual password in mail apps.
-fn app_password(host: &str) -> Option<&'static str> {
-    let at = |d: &str| host == d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.'));
-    if at("mail.me.com") { return Some("iCloud needs an app-specific password. Create one at account.apple.com under Sign-In and Security."); }
-    if at("mail.yahoo.com") || at("mail.aol.com") { return Some("Yahoo and AOL need an app password. Create one in your account's security settings."); }
-    if at("fastmail.com") { return Some("Fastmail needs an app password. Create one under Settings, Privacy & Security."); }
-    None
+/// Bridge takes the next free port when its own is in use, and can be told to encrypt from the start. Whether it was found.
+async fn bridge(net: &impl Net, s: &mut ServerSettings) -> bool {
+    let find = async |kind, from: u16| {
+        let tries: Vec<Endpoint> = [Security::StartTls, Security::Tls].into_iter().flat_map(|e| (from..from + 5).map(move |p| Endpoint::new("127.0.0.1", p, e.clone()))).collect();
+        first(tries.into_iter().map(|ep| async move { (timeout(BRIEF, net.answers(kind, &ep)).await.unwrap_or(Answer::None) != Answer::None).then_some(ep) })).await
+    };
+    let (i, o) = tokio::join!(find(Kind::Imap, s.incoming.port), find(Kind::Smtp, s.outgoing.port));
+    let there = i.is_some() && o.is_some();
+    if let Some(i) = i { s.incoming = i }
+    if let Some(o) = o { s.outgoing = o }
+    there
+}
+
+/// A server's name as people type or paste it: "https://Bridge.example.com/setup" is one too. A port only counts on this computer.
+pub fn server_name(typed: &str) -> Option<(String, Option<u16>)> {
+    let s = typed.trim();
+    let s = s.split_once("://").map_or(s, |(_, r)| r).split(['/', '?', '#']).next()?;
+    let (name, port) = match s.rsplit_once(':') { Some((h, p)) => (h, Some(p.parse().ok().filter(|p| *p != 0)?)), None => (s, None) };
+    if hosts::is_here(name) { return Some((name.to_lowercase(), port)) }
+    match url::Host::parse(name.trim_end_matches('.')).ok()? { url::Host::Domain(d) if public_name(&d) => Some((d, None)), _ => None }
+}
+#[derive(serde::Deserialize)]
+struct Card { ugot_server: u64, imap: At, smtp: At, #[serde(default)] setup: Option<String>,
+    /// The versions of what `server.rs` asks for, and whether the server belongs to somebody. An older one says neither.
+    #[serde(default)] api: Vec<u64>, #[serde(default = "yes")] owned: bool }
+fn yes() -> bool { true }
+/// What is known of a server that runs Bridge. `able`: it takes Ugot in without a password from its page.
+#[derive(Debug, Clone)]
+pub struct Known { pub mail: BridgeServer, pub able: bool, pub owned: bool }
+#[derive(serde::Deserialize)]
+struct At { host: String, port: u16 }
+
+/// Asks a server that runs Bridge where its mail is, as `server.rs` does, but over a made-up line. Only its own name goes out, never the address or a password. It may only
+/// name itself or what is below it; if it says nothing of use, the usual ports there have to do.
+#[cfg(test)]
+pub async fn bridge_server(typed: &str, net: &impl Net) -> Result<BridgeServer> {
+    let (name, port) = server_name(typed).ok_or_else(|| Error::Invalid(t!("Enter the name of the server, such as bridge.example.com").into()))?;
+    let at = match port { Some(p) => format!("http://{name}:{p}"), None => format!("https://{name}") };
+    Ok(card(&at, &name, net).await.mail)
+}
+#[cfg(test)]
+async fn card(at: &str, name: &str, net: &impl Net) -> Known {
+    let page = soon(net.get(&format!("{at}/.well-known/ugot-server.json"))).await.filter(|p| p.status == 200);
+    page.and_then(|p| read_card(&p.body, name)).unwrap_or_else(|| usual(name))
+}
+/// Of a server that says nothing about itself.
+pub fn usual(name: &str) -> Known { Known { mail: BridgeServer { incoming: Endpoint::new(name, 993, Security::Tls), outgoing: Endpoint::new(name, 465, Security::Tls), setup: None }, able: false, owned: true } }
+pub fn read_card(body: &[u8], name: &str) -> Option<Known> {
+    let c: Card = serde_json::from_slice(body).ok()?;
+    let own = |h: &str| h == name || !hosts::is_here(name) && public_name(h) && h.strip_suffix(name).is_some_and(|r| r.ends_with('.'));
+    let end = |a: At| { let h = a.host.to_lowercase(); (own(&h) && a.port != 0).then(|| Endpoint::new(h, a.port, Security::Tls)) };
+    let (incoming, outgoing) = (end(c.imap)?, end(c.smtp)?);
+    let setup = c.setup.and_then(|u| Url::parse(&u).ok()).filter(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && u.host_str().is_some_and(own));
+    (c.ugot_server == 1).then(|| Known { mail: BridgeServer { incoming, outgoing, setup: setup.map(Into::into) }, able: c.api.contains(&1), owned: c.owned })
 }
 
 /// The first of these, by place, that has something, however slowly it answers.
@@ -336,6 +394,21 @@ mod tests {
         assert_eq!((hosts(imap(&f)), imap(&f).source), (("us2.imap.mailhostbox.com", 993, "us2.smtp.mailhostbox.com", 587), Source::Known));
         let d = Fake::default().find("a@pm.me").unwrap();
         assert!(d.note.unwrap().contains("Bridge") && d.options[0].settings.incoming == Endpoint::new("127.0.0.1", 1143, Security::StartTls));
+        // Its usual port was taken, and it was told to encrypt from the start.
+        let f = Fake { mx: vec!["mail.protonmail.ch"], open: vec![("127.0.0.1", 1144, Answer::BadCertificate), ("127.0.0.1", 1025, Answer::BadCertificate)], ..Fake::default() };
+        let d = f.find("a@b.com").unwrap();
+        assert_eq!((hosts(imap(&d)), d.note.as_deref(), d.name.as_deref()), (("127.0.0.1", 1144, "127.0.0.1", 1025), None, Some("Proton Mail")));
+        // Known without asking anyone.
+        let f = Fake::default();
+        let d = f.find("a@naver.com").unwrap();
+        assert_eq!((hosts(imap(&d)), f.asked.lock().unwrap().len()), (("imap.naver.com", 993, "smtp.naver.com", 465), 0));
+        let d = Fake { mx: vec!["mxbiz1.qq.com"], ..Fake::default() }.find("a@b.com").unwrap();
+        assert_eq!(hosts(imap(&d)), ("imap.exmail.qq.com", 993, "smtp.exmail.qq.com", 465));
+        // What the domain itself says still comes first.
+        let f = Fake { mx: vec!["mx1.titan.email"], pages: vec![("https://autoconfig.b.com/mail/config-v1.1.xml", 200, CONFIG.into())], ..Fake::default() };
+        assert_eq!(imap(&f.find("a@b.com").unwrap()).source, Source::Published);
+        // No way in for anyone.
+        for (e, mx) in [("a@tuta.com", vec![]), ("a@b.com", vec!["work-mx.app.hey.com"])] { let d = Fake { mx, ..Fake::default() }.find(e).unwrap(); assert!(d.options.is_empty() && d.name.is_some(), "{e}") }
         for bad in ["nobody", "a@127.0.0.1", "a@[::1]", "a@x.local", "a@b/c.com", "a@b.com:1"] { assert!(Fake::default().find(bad).is_err(), "{bad}"); }
     }
 
@@ -383,6 +456,72 @@ mod tests {
         assert!(ask(vec![(URL, 401, "".into()), (OTHER, 404, "".into())]).jmap.is_some());
         assert!(ask(vec![(URL, 401, "".into()), (OTHER, 401, "".into())]).jmap.is_none());
         assert!(ask(vec![(URL, 200, "<html>".into())]).jmap.is_none());
+    }
+
+    fn wait<T>(f: impl Future<Output = T>) -> T { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f) }
+    const CARD: &str = r#"{"ugot_server":1,"imap":{"host":"Imap.bridge.example.com","port":1993},"smtp":{"host":"bridge.example.com","port":465},"setup":"https://bridge.example.com/setup"}"#;
+
+    #[test]
+    fn a_bridge_server_says_where_its_mail_is() {
+        const AT: &str = "https://bridge.example.com/.well-known/ugot-server.json";
+        let find = |status, body: &str| { let f = Fake { pages: vec![(AT, status, body.into())], ..Fake::default() }; let s = wait(bridge_server(" https://Bridge.example.com/setup ", &f)).unwrap(); assert_eq!(*f.asked.lock().unwrap(), [AT]); s };
+        let usual = BridgeServer { incoming: Endpoint::new("bridge.example.com", 993, Security::Tls), outgoing: Endpoint::new("bridge.example.com", 465, Security::Tls), setup: None };
+        assert_eq!(find(200, CARD), BridgeServer { incoming: Endpoint::new("imap.bridge.example.com", 1993, Security::Tls), setup: Some("https://bridge.example.com/setup".into()), ..usual.clone() });
+        assert_eq!(find(200, &CARD.replace("Imap.", "")).incoming.host, "bridge.example.com");
+        for (status, body) in [(404, CARD.to_string()), (302, CARD.into()), (200, String::new()), (200, "<html>".into()), (200, "[]".into()), (200, CARD.replace(":1,", ":2,")), (200, CARD.replace(r#""smtp""#, r#""x""#)), (200, "[".repeat(100_000))] { assert_eq!(find(status, &body), usual, "{status}") }
+    }
+
+    #[test]
+    fn a_bridge_server_can_only_name_itself() {
+        let read = |c: &str| read_card(c.as_bytes(), "bridge.example.com").map(|k| k.mail);
+        for bad in ["example.com", "evil.com", "bridge.example.com.evil.com", "evilbridge.example.com", "other.example.com", "127.0.0.1", "localhost", "", ".bridge.example.com", "a b.bridge.example.com", "x\r\n.bridge.example.com", "evil.com/.bridge.example.com", "a@bridge.example.com", "bridge.example.com:25"] {
+            assert_eq!(read(&CARD.replace("Imap.bridge.example.com", bad)), None, "{bad:?}");
+            assert_eq!(read(&CARD.replace(r#""smtp":{"host":"bridge.example.com""#, &format!(r#""smtp":{{"host":"{bad}""#))), None, "{bad:?}");
+        }
+        for bad in ["0", "-1", "65536", "\"993\"", "9.5"] { assert_eq!(read(&CARD.replace("1993", bad)), None, "{bad}") }
+        // A page elsewhere is left out, the servers are still good.
+        for bad in ["http://bridge.example.com/setup", "https://evil.com/", "https://bridge.example.com@evil.com/", "https://me@bridge.example.com/", "file:///etc/passwd", "javascript:alert(1)", "x"] { assert_eq!(read(&CARD.replace("https://bridge.example.com/setup", bad)).unwrap().setup, None, "{bad}") }
+        // Nobody else gets to point at this computer, and it only at itself.
+        assert!(read_card(CARD.replace("Imap.bridge.example.com", "127.0.0.1").replace("bridge.example.com", "127.0.0.1").as_bytes(), "127.0.0.1").is_some());
+        assert!(read_card(CARD.as_bytes(), "127.0.0.1").is_none() && read_card(CARD.replace("Imap.bridge.example.com", "a.localhost").as_bytes(), "localhost").is_none());
+    }
+
+    #[test]
+    fn an_older_server_is_not_asked_for_what_it_cannot_do() {
+        let of = |more: &str| read_card(CARD.replace(r#""ugot_server":1"#, &format!(r#""ugot_server":1{more}"#)).as_bytes(), "bridge.example.com").map(|k| (k.able, k.owned));
+        assert_eq!([of(""), of(r#","api":[1],"owned":false"#), of(r#","api":[1,2]"#), of(r#","api":[2],"owned":true"#)], [Some((false, true)), Some((true, false)), Some((true, true)), Some((false, true))]);
+        assert_eq!(of(r#","api":"x""#), None);
+    }
+
+    #[test]
+    fn names_of_servers_as_people_type_them() {
+        for (typed, name) in [("bridge.example.com", "bridge.example.com"), (" HTTPS://Bridge.Example.com:8443/x?y ", "bridge.example.com"), ("bridge.example.com.", "bridge.example.com"), ("brücke.example.com", "xn--brcke-lva.example.com")] { assert_eq!(server_name(typed), Some((name.into(), None)), "{typed}") }
+        assert_eq!((server_name("127.0.0.1:8080"), server_name("LocalHost")), (Some(("127.0.0.1".into(), Some(8080))), Some(("localhost".into(), None))));
+        for bad in ["", "bridge", "192.168.1.2", "nas.local", "a b.com", "ana@example.com", "bridge.example.com:x", "http://", "[::1]:x"] { assert_eq!(server_name(bad), None, "{bad}") }
+        assert!(matches!(wait(bridge_server("nas.local", &Fake::default())), Err(Error::Invalid(_))));
+    }
+
+    /// Over a real line: sent elsewhere, too much, and never an end.
+    #[test]
+    fn a_server_that_misbehaves_is_not_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let good = CARD.replace("Imap.bridge.example.com", "127.0.0.1").replace("bridge.example.com", "127.0.0.1");
+            let ok = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            for (answer, port) in [(ok(&good), 1993), (ok(&format!("{good}{}", " ".repeat(MAX_CARD))), 993), ("HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n".into(), 993), ("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{".into(), 993)] {
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = l.local_addr().unwrap().to_string();
+                let (count, seen) = (std::sync::Arc::new(Mutex::new(0)), std::sync::Arc::new(Mutex::new(String::new())));
+                tokio::spawn({ let (count, seen) = (count.clone(), seen.clone()); async move { let mut open = vec![]; while let Ok((mut c, _)) = l.accept().await {
+                    let mut b = vec![0; 4096]; let n = c.read(&mut b).await.unwrap_or(0);
+                    *seen.lock().unwrap() += &String::from_utf8_lossy(&b[..n]); *count.lock().unwrap() += 1;
+                    let _ = c.write_all(answer.as_bytes()).await; open.push(c);
+                } } });
+                let began = std::time::Instant::now();
+                assert_eq!(crate::server::mail_at(&format!("http://{at}"), "127.0.0.1").await.port, port);
+                assert!(*count.lock().unwrap() == 1 && began.elapsed() < PATIENCE * 2 && seen.lock().unwrap().starts_with("GET /.well-known/ugot-server.json HTTP/1.1"));
+            }
+        });
     }
 
     #[test]

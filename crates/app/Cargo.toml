@@ -15,11 +15,13 @@ store = []
 
 [dependencies]
 ugot-core.workspace = true
+ugot-say.workspace = true
 ugot-mail.workspace = true
 ugot-ai.workspace = true
 ugot-mcp.workspace = true
 gpui-kit = "1.1"
-chrono = "0.4"
+sys-locale = "0.3"
+chrono = { version = "0.4", features = ["unstable-locales"] }
 # Time zones from the ones macOS keeps up to date. The components bring it along anyway.
 jiff = "1.1"
 futures = "0.3"
@@ -27,6 +29,8 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 tokio.workspace = true
+qrcodegen = "1.8"
+zeroize = "1.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

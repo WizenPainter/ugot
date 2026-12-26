@@ -8,6 +8,7 @@ use crate::views::arrange::Side;
 use crate::views::ask::{Ask, AskEvent};
 use crate::views::composer::{Composer, ComposerEvent};
 use crate::views::connect::{Connect, ConnectEvent, Purpose};
+use crate::views::phone::{Phone, PhoneEvent};
 use crate::views::folders::For;
 use crate::views::status::Status;
 use crate::views::settings::{Settings, SettingsEvent, Tab};
@@ -81,12 +82,16 @@ pub struct Ugot {
     pub composer: Option<Entity<Composer>>,
     pub settings: Option<Entity<Settings>>,
     pub connect: Option<Entity<Connect>>,
+    pub phone: Option<Entity<Phone>>,
     pub ask: Option<Entity<Ask>>,
     /// The Ask panel keeps its chat while it is hidden.
     pub asking: bool,
     pub summary: Option<Summary>,
     pub status: Status,
     pub update: Option<crate::updates::Update>,
+    /// A newer build stands where this one was started from.
+    #[cfg(target_os = "macos")]
+    pub placed: Option<crate::placed::Placed>,
     pub toast: Option<Toast>,
     pub card: Option<crate::views::person::Shown>,
     pub blind: crate::views::person::Blind,
@@ -103,7 +108,7 @@ pub struct Ugot {
 impl Ugot {
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = services.store.clone();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search all mail"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search all mail")));
         let (clicks, mut clicked) = futures::channel::mpsc::unbounded();
         let page = MailPage::new(clicks, window, cx);
         let subs = vec![
@@ -151,7 +156,7 @@ impl Ugot {
             }),
             cx.spawn_in(window, async move |this, cx| {
                 while let Some(c) = clicked.next().await {
-                    if this.update_in(cx, |this, window, cx| match c { FromPage::Link(c) => this.link_clicked(c, window, cx), FromPage::Menu(cmd, Some(id)) => this.on_message(cmd, id, window, cx), FromPage::Menu(cmd, None) => this.run(cmd, window, cx), FromPage::Found(at, of) => this.found(at, of, cx), #[cfg(not(target_os = "macos"))] FromPage::Gone(why) => { this.page = None; this.say(why, None, true, cx); cx.notify() } #[cfg(not(target_os = "macos"))] FromPage::Paper(e) => this.say(format!("It could not be printed: {e}"), None, true, cx) }).is_err() { break }
+                    if this.update_in(cx, |this, window, cx| match c { FromPage::Link(c) => this.link_clicked(c, window, cx), FromPage::Menu(cmd, Some(id)) => this.on_message(cmd, id, window, cx), FromPage::Menu(cmd, None) => this.run(cmd, window, cx), FromPage::Found(at, of) => this.found(at, of, cx), #[cfg(not(target_os = "macos"))] FromPage::Gone(why) => { this.page = None; this.say(why, None, true, cx); cx.notify() } #[cfg(not(target_os = "macos"))] FromPage::Paper(e) => this.say(t!("It could not be printed: {e}"), None, true, cx) }).is_err() { break }
                 }
             }),
             Self::follow_status(cx),
@@ -161,7 +166,7 @@ impl Ugot {
             place: Place::Mail(View::Inbox), scope: Scope::All, category: Some(Category::Primary), only_unread: None, pinned: None,
             rows: vec![], next: None, at: 0, marked: Selection::default(), open: None, images: HashSet::new(),
             scroll: UniformListScrollHandle::new(), tab_scroll: ScrollHandle::new(), search, query: String::new(), page, composer: None,
-            settings: None, connect: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
+            settings: None, connect: None, phone: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, #[cfg(target_os = "macos")] placed: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
         };
         cx.on_app_quit(|this, _| { this.daily.close(); async {} }).detach();
         // Closing the window ends it here, so what is being written is kept first.
@@ -228,7 +233,7 @@ impl Ugot {
         self.marked.clear();
         self.pinned = Some(id);
         self.reload(cx);
-        let Some(i) = self.rows.iter().position(|t| t.id == id) else { return self.say("That conversation is gone", None, true, cx) };
+        let Some(i) = self.rows.iter().position(|t| t.id == id) else { return self.say(t!("That conversation is gone"), None, true, cx) };
         self.at = i;
         self.daily.resting = false;
         self.scroll.scroll_to_item(i, ScrollStrategy::Center);
@@ -264,7 +269,7 @@ impl Ugot {
         (self.place, self.scope) = (place, scope);
         // A folder belongs to one account; elsewhere there is only the inbox to show.
         if self.folder().is_some_and(|f| self.scope != Scope::Account(f.account_id)) { self.place = Place::Mail(View::Inbox) }
-        let hint = self.folder().map_or("Search all mail".to_string(), |f| format!("Search in {}", f.leaf()));
+        let hint = self.folder().map_or(t!("Search all mail").to_string(), |f| t!("Search in {}", f.leaf()));
         self.search.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
         if self.place == Place::Mail(View::Inbox) && self.category.is_none() { self.category = Some(Category::Primary) }
         self.leave_search(window, cx);
@@ -329,7 +334,7 @@ impl Ugot {
     /// What the sidebar lists under Accounts, in order, which is also what ⌘1 to ⌘9 mean. What is hidden in collapsed groups comes last.
     pub fn scopes(&self) -> Vec<(Scope, String)> {
         let mut out = vec![];
-        if self.accounts.len() > 1 { out.push((Scope::All, "All accounts".to_string())) }
+        if self.accounts.len() > 1 { out.push((Scope::All, t!("All accounts").to_string())) }
         let (seen, hidden): (Vec<_>, Vec<_>) = self.lines().into_iter().partition(|l| l.1);
         out.extend(seen.into_iter().chain(hidden).map(|(l, _)| match l.item {
             Item::Group(id) => (Scope::Group(id), groups::path(&self.groups, Some(id))),
@@ -354,7 +359,7 @@ impl Ugot {
         if ids.is_empty() { return }
         let was = self.order();
         let Some(undo) = self.check(self.store.act(action, &ids), cx) else { return };
-        let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {} conversations", ids.len()) };
+        let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
         self.marked.clear();
         self.pinned = self.pinned.filter(|p| !ids.contains(p));
         self.say(text, Some(Undoable::Mail(undo, ids.clone())), false, cx);
@@ -394,7 +399,7 @@ impl Ugot {
     }
 
     pub fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((text, u)) = self.undo.pop() else { return self.say("Nothing to undo", None, false, cx) };
+        let Some((text, u)) = self.undo.pop() else { return self.say(t!("Nothing to undo"), None, false, cx) };
         self.undo_it(text, u, window, cx);
     }
     /// Whether it worked. If not, the user has been told why.
@@ -407,19 +412,19 @@ impl Ugot {
             }
             Undoable::Sorted(email, was) => {
                 if self.check(self.store.set_sender_category(&email, was), cx).is_none() { return false }
-                self.say(format!("Undone: {text}"), None, false, cx)
+                self.say(t!("Undone: {text}"), None, false, cx)
             }
             Undoable::Folder(id) => {
                 if self.check(self.store.delete_folder(id), cx).is_none() { return false }
-                self.say(format!("Undone: {text}"), None, false, cx)
+                self.say(t!("Undone: {text}"), None, false, cx)
             }
             Undoable::Account(a, id, label, group) => {
                 if self.check(self.store.arrange(&a).and_then(|_| self.store.set_account_place(id, &label, &group)), cx).is_none() { return false }
-                self.say(format!("Undone: {text}"), None, false, cx)
+                self.say(t!("Undone: {text}"), None, false, cx)
             }
             Undoable::Mail(u, ids) => {
                 if self.check(self.store.undo(&u), cx).is_none() { return false }
-                self.say(format!("Undone: {text}"), None, false, cx);
+                self.say(t!("Undone: {text}"), None, false, cx);
                 self.reload_list(cx);
                 if let Some(i) = self.rows.iter().position(|t| ids.contains(&t.id)) { (self.at, self.daily.resting) = (i, false) }
                 self.show(false, window, cx);
@@ -427,20 +432,20 @@ impl Ugot {
             }
             Undoable::Groups(a) => {
                 if self.check(self.store.arrange(&a), cx).is_none() { return false }
-                self.say(format!("Undone: {text}"), None, false, cx)
+                self.say(t!("Undone: {text}"), None, false, cx)
             }
             Undoable::Time(id, at) => {
                 if self.check(self.store.reschedule(id, at), cx).is_none() { return false }
-                self.say(format!("Undone: {text}"), None, false, cx)
+                self.say(t!("Undone: {text}"), None, false, cx)
             }
             Undoable::Blocked(were) => {
                 for (email, to) in &were { if self.check(match to { Some(r) => self.store.block(email, *r), None => self.store.unblock(email) }, cx).is_none() { return false } }
-                self.say(format!("Undone: {text}"), None, false, cx);
+                self.say(t!("Undone: {text}"), None, false, cx);
                 return true
             }
             Undoable::Send(id) => match self.check(self.store.cancel_send(id), cx) {
                 Some(Some(d)) => { self.toast = None; self.compose(d, window, cx) }
-                Some(None) => self.say("Too late: it has already been sent", None, true, cx),
+                Some(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
                 None => return false,
             },
         }
@@ -481,7 +486,7 @@ impl Ugot {
             Cmd::Previous => if self.at > 0 { self.select(self.at - 1, window, cx) },
             Cmd::NextUnread => match (self.at + 1..self.rows.len()).chain(0..self.at).find(|i| self.rows[*i].unread) {
                 Some(i) => self.select(i, window, cx),
-                None => self.say("Nothing else is unread here", None, false, cx),
+                None => self.say(t!("Nothing else is unread here"), None, false, cx),
             },
             Cmd::First => self.select(0, window, cx),
             Cmd::Last => self.select(self.rows.len().saturating_sub(1), window, cx),
@@ -513,22 +518,22 @@ impl Ugot {
                 self.focus.focus(window, cx);
                 cx.notify();
             }
-            Cmd::Archive => self.act(Act::Archive, "Archived", window, cx),
-            Cmd::Trash => self.act(Act::Trash, "Deleted", window, cx),
+            Cmd::Archive => self.act(Act::Archive, t!("Archived"), window, cx),
+            Cmd::Trash => self.act(Act::Trash, t!("Deleted"), window, cx),
             Cmd::MoveToInbox => {
                 // Out of the snoozed list as well as out of the other folders.
                 let snoozed = self.place == Place::Mail(View::Snoozed);
-                self.act(if snoozed { Act::Unsnooze } else { Act::MoveToInbox }, "Moved to inbox", window, cx)
+                self.act(if snoozed { Act::Unsnooze } else { Act::MoveToInbox }, t!("Moved to inbox"), window, cx)
             }
             Cmd::ToggleRead => if let Some(t) = one {
                 let unread = if self.marked.is_empty() { t.unread } else { self.rows.iter().any(|t| t.unread && self.marked.contains(t.id)) };
-                if unread { self.act(Act::MarkRead, "Marked as read", window, cx) } else { self.act(Act::MarkUnread, "Marked as unread", window, cx) }
+                if unread { self.act(Act::MarkRead, t!("Marked as read"), window, cx) } else { self.act(Act::MarkUnread, t!("Marked as unread"), window, cx) }
             },
-            Cmd::MarkRead => self.act(Act::MarkRead, "Marked as read", window, cx),
-            Cmd::MarkUnread => self.act(Act::MarkUnread, "Marked as unread", window, cx),
+            Cmd::MarkRead => self.act(Act::MarkRead, t!("Marked as read"), window, cx),
+            Cmd::MarkUnread => self.act(Act::MarkUnread, t!("Marked as unread"), window, cx),
             Cmd::ToggleStar => if let Some(t) = one {
                 let starred = if self.marked.is_empty() { t.starred } else { !self.rows.iter().any(|t| !t.starred && self.marked.contains(t.id)) };
-                if starred { self.act(Act::Unstar, "Star removed", window, cx) } else { self.act(Act::Star, "Starred", window, cx) }
+                if starred { self.act(Act::Unstar, t!("Star removed"), window, cx) } else { self.act(Act::Star, t!("Starred"), window, cx) }
             },
             Cmd::Snooze => if one.is_some() { crate::views::palette::snooze(self, window, cx) },
             Cmd::Categorize => if one.is_some() { crate::views::palette::categorize(self, window, cx) },
@@ -592,9 +597,9 @@ impl Ugot {
     }
     pub(crate) fn answer_to(&self, cmd: Cmd, m: &Message) -> Option<Draft> {
         let me = |e: &str| self.accounts.iter().any(|a| a.email.eq_ignore_ascii_case(e));
-        let mut d = Draft { account_id: m.account_id, source_id: Some(m.id), mode: ReplyMode::Reply, subject: format::prefixed("Re:", &m.subject), ..Default::default() };
+        let mut d = Draft { account_id: m.account_id, source_id: Some(m.id), mode: ReplyMode::Reply, subject: format::prefixed(t!("Re:"), &m.subject), ..Default::default() };
         if cmd == Cmd::Forward {
-            return Some(Draft { mode: ReplyMode::Forward, subject: format::prefixed("Fwd:", &m.subject), ..d });
+            return Some(Draft { mode: ReplyMode::Forward, subject: format::prefixed(t!("Fwd:"), &m.subject), ..d });
         }
         let mine = me(&m.from.email);
         d.to = if mine { m.to.iter().map(|a| a.email.clone()).collect() }
@@ -611,11 +616,11 @@ impl Ugot {
     pub fn put_away_composer(&mut self, cx: &mut Context<Self>) {
         let Some(c) = self.composer.take() else { return };
         self.composer_sub = None;
-        if c.update(cx, |c, cx| c.save(cx)) { self.say("Draft saved", None, false, cx) }
+        if c.update(cx, |c, cx| c.save(cx)) { self.say(t!("Draft saved"), None, false, cx) }
     }
 
     pub fn compose(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.accounts.is_empty() { return self.say("Add an account first", None, true, cx) }
+        if self.accounts.is_empty() { return self.say(t!("Add an account first"), None, true, cx) }
         self.put_away_composer(cx);
         let (store, accounts, assistant) = (self.store.clone(), self.accounts.clone(), self.services.assistant.clone());
         let c = cx.new(|cx| Composer::new(draft, store, accounts, assistant, window, cx));
@@ -624,15 +629,15 @@ impl Ugot {
             match e {
                 ComposerEvent::Queued { id, send_at, later, archive } => {
                     // Its own step in the history, below the sending.
-                    if let Some(t) = archive { if let Some(u) = this.check(this.store.act(Act::Archive, &[*t]), cx) { this.undo.push(("Archived".into(), Undoable::Mail(u, vec![*t]))) } }
-                    let text = if *later { { let them = this.store.outbox().ok().and_then(|o| o.into_iter().find(|o| o.id == *id)).and_then(|o| this.for_them(&o.draft.to, *send_at)); format!("Will be sent {}{}", format::future_date(*send_at, now_ms()), them.map_or(String::new(), |t| format!(" · {t}"))) } } else if archive.is_some() { "Message sent, conversation archived".into() } else { "Message sent".into() };
+                    if let Some(t) = archive { if let Some(u) = this.check(this.store.act(Act::Archive, &[*t]), cx) { this.undo.push((t!("Archived").into(), Undoable::Mail(u, vec![*t]))) } }
+                    let text = if *later { { let them = this.store.outbox().ok().and_then(|o| o.into_iter().find(|o| o.id == *id)).and_then(|o| this.for_them(&o.draft.to, *send_at)); t!("Will be sent {}{}", format::future_date(*send_at, now_ms()), them.map_or(String::new(), |t| format!(" · {t}"))) } } else if archive.is_some() { t!("Message sent, conversation archived").into() } else { t!("Message sent").into() };
                     let held = this.store.outgoing().ok().and_then(|o| o.into_iter().find(|o| o.id == *id)).and_then(|o| this.held_up(o.account_id)).filter(|_| !*later);
                     let text = held.map_or(text, Into::into);
                     // Off means that it has gone, so there is nothing to offer.
                     this.say(text, (*later || crate::views::later::undo_seconds(&this.store) > 0).then_some(Undoable::Send(*id)), false, cx)
                 }
                 ComposerEvent::Ask(cmd) => { this.composer = Some(c.clone()); return this.run(*cmd, window, cx) }
-                ComposerEvent::Closed { saved: true } => this.say("Draft saved", None, false, cx),
+                ComposerEvent::Closed { saved: true } => this.say(t!("Draft saved"), None, false, cx),
                 ComposerEvent::Closed { saved: false } => {}
             }
             this.focus.focus(window, cx);
@@ -646,7 +651,7 @@ impl Ugot {
     pub fn link_clicked(&mut self, c: Clicked, window: &mut Window, cx: &mut Context<Self>) {
         let lower = c.url.to_ascii_lowercase();
         if let (true, Some(rest)) = (c.ours, c.url.strip_prefix("ugot-person:")) { return self.person_clicked(rest, window, cx) }
-        if self.in_spam() { return self.say("Links and files are off in Spam. If you trust this message, choose Not spam", None, false, cx) }
+        if self.in_spam() { return self.say(t!("Links and files are off in Spam. If you trust this message, choose Not spam"), None, false, cx) }
         if let (true, Some(rest)) = (c.ours, c.url.strip_prefix("ugot-file:")) {
             let ids = rest.split_once('/').and_then(|(m, n)| Some((m.parse::<i64>().ok()?, n.parse::<usize>().ok()?)));
             if let Some((message, n)) = ids { self.look(Some((message, n)), window, cx) }
@@ -671,9 +676,11 @@ impl Ugot {
         let s = cx.new(|cx| Settings::new(services, tab, window, cx));
         cx.subscribe_in(&s, window, |this, _, e: &SettingsEvent, window, cx| match e {
             SettingsEvent::Close => { this.settings = None; this.shown = None; this.focus.focus(window, cx); this.reload(cx); this.show(false, window, cx) }
+            SettingsEvent::Update => this.ask_for_update(cx),
             SettingsEvent::Say(t) => this.say(t.clone(), None, false, cx),
             SettingsEvent::Status => this.open_status(window, cx),
             SettingsEvent::Connect(p) => this.connect_account(p.clone(), window, cx),
+            SettingsEvent::Phone => this.set_up_phone(window, cx),
         }).detach();
         self.settings = Some(s);
         cx.notify();
@@ -692,6 +699,18 @@ impl Ugot {
             }
         }).detach();
         self.connect = Some(c);
+        cx.notify();
+    }
+
+    pub fn set_up_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away_composer(cx);
+        let services = self.services.clone();
+        let p = cx.new(|cx| Phone::new(services, window, cx));
+        cx.subscribe_in(&p, window, |this, _, e: &PhoneEvent, window, cx| {
+            this.phone = None;
+            match e { PhoneEvent::Close => { this.focus.focus(window, cx); cx.notify() } PhoneEvent::Connect(p) => this.connect_account(p.clone(), window, cx) }
+        }).detach();
+        self.phone = Some(p);
         cx.notify();
     }
 
@@ -762,7 +781,7 @@ impl Ugot {
         let key = crate::commands::key_label(Cmd::Palette);
         if key.is_empty() { return }
         let _ = self.store.set_setting(TOLD, &true);
-        self.say(format!("Press {key} to do anything in Ugot by typing its name"), None, false, cx)
+        self.say(t!("Press {key} to do anything in Ugot by typing its name"), None, false, cx)
     }
 }
 

@@ -84,7 +84,7 @@ define_class!(
                 let Some(c) = cmd.and_then(|cmd| COMMANDS.iter().find(|c| c.cmd == cmd)) else { menu.addItem(&NSMenuItem::separatorItem(mtm)); continue };
                 let (key, on) = crate::keys::for_menu(c.cmd).unwrap_or_default();
                 let mods = [NSEventModifierFlags::Command, NSEventModifierFlags::Control, NSEventModifierFlags::Option, NSEventModifierFlags::Shift].into_iter().zip(on).filter(|m| m.1).fold(NSEventModifierFlags::empty(), |a, m| a | m.0);
-                let label = if c.cmd == Cmd::DeleteMessage { "Delete only this message" } else { c.label };
+                let label = if c.cmd == Cmd::DeleteMessage { t!("Delete only this message") } else { ugot_core::lang::tr(c.label) };
                 // SAFETY: the action is the method below, and this view outlives its menu.
                 unsafe {
                     let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(label), Some(sel!(ugotMenu:)), &NSString::from_str(&key));

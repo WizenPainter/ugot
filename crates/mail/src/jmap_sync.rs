@@ -4,7 +4,7 @@
 //! received by the same person, but it is one row here. The row's `uid` tells
 //! which copy it follows, see [`number`].
 
-use crate::{jmap::{Answer, Events, Jmap, Scheme}, mime, sync::{Wake, MAX_SOURCE}, Error, Result, Shared};
+use crate::{jmap::{boxes, Answer, Events, Jmap, Scheme}, mime, sync::{Wake, MAX_SOURCE}, Error, Result, Shared};
 use base64::{prelude::BASE64_STANDARD, Engine as _};
 mod folders;
 
@@ -29,6 +29,7 @@ pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &m
     let mut events: Option<Events> = None;
     let mut tried: Option<Instant> = None;
     loop {
+        shared.check_begins(account.id);
         if events.is_none() && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) { events = jmap.listen().await; tried = Some(Instant::now()); }
         w.pass().await?;
         *passes += 1;
@@ -38,6 +39,7 @@ pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &m
         if std::mem::take(&mut w.changed) { shared.store.emit(Event::Changed); }
         // There is more to read in the user's mailboxes.
         if std::mem::take(&mut w.again) { continue; }
+        shared.check_done(account.id, w.notice.clone());
         let rest = if events.is_some() { RARELY } else { shared.services.pace.poll };
         let alive = || shared.heard(account.id);
         let heard = async { match &mut events { Some(e) => e.changed(alive).await, None => std::future::pending().await } };
@@ -53,8 +55,8 @@ struct Seen { id: String, role: Option<Role>, seen: bool, flagged: bool, draft: 
     filed: BTreeSet<i64> }
 
 fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect() }
-fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server("the server gave an incomplete answer".into())) }
-fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(format!("the server could not do this: {e}"))) }
+fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server(t!("the server gave an incomplete answer").into())) }
+fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(t!("the server could not do this: {e}"))) }
 
 impl Worker<'_> {
     async fn pass(&mut self) -> Result<()> {
@@ -99,7 +101,7 @@ impl Worker<'_> {
                     // Not every server lets an app give a mailbox its purpose.
                     let make = async |v: Value| Ok::<_, Error>(self.jmap.one("Mailbox/set", json!({ "create": { "m": v } })).await?["created"]["m"]["id"].as_str().map(String::from));
                     let made = match make(json!({ "name": name, "role": role.as_str() })).await? { Some(id) => Some(id), None => make(json!({ "name": name })).await? };
-                    made.ok_or_else(|| Error::Server(format!("Could not create the folder {name}")))?
+                    made.ok_or_else(|| Error::Server(t!("Could not create the folder {name}")))?
                 }
             };
             self.store.add_folder(self.account.id, &id, role)?;
@@ -110,7 +112,7 @@ impl Worker<'_> {
             if let Some(m) = list.iter().find(|m| m["role"] == "junk").or_else(|| list.iter().find(named)) { self.store.add_folder(self.account.id, &text(&m["id"])?, Role::Spam)?; }
         }
         self.folders = self.store.folders(self.account.id)?;
-        if Role::NEEDED.iter().all(|r| self.folders.iter().any(|f| f.role == *r)) { Ok(()) } else { Err(Error::Server("a mail folder is missing".into())) }
+        if Role::NEEDED.iter().all(|r| self.folders.iter().any(|f| f.role == *r)) { Ok(()) } else { Err(Error::Server(t!("a mail folder is missing").into())) }
     }
 
     fn look(&self, v: &Value) -> Option<Seen> {
@@ -167,10 +169,10 @@ impl Worker<'_> {
                 let page = strings(&v["ids"]);
                 if page.is_empty() { return Ok(ids); }
                 ids.extend(page);
-                if ids.len() > 1_000_000 { return Err(Error::Server("the server sent more than Ugot accepts".into())); }
+                if ids.len() > 1_000_000 { return Err(Error::Server(t!("the server sent more than Ugot accepts").into())); }
             }
         }
-        Err(Error::Server("the mailbox is changing too fast to read".into()))
+        Err(Error::Server(t!("the mailbox is changing too fast to read").into()))
     }
 
     /// What changed since `state`. False when the server cannot say.
@@ -233,11 +235,13 @@ impl Worker<'_> {
         self.store.unlink_remote(self.account.id, remote_id)?;
         let Some(id) = row else { return Ok(()) };
         self.changed = true;
+        // It was about to be deleted for good, and is. Another copy is not next.
+        if self.store.dirty(self.account.id)?.iter().any(|d| d.id == id && d.role == Role::Gone) { return Ok(self.store.purged(id)?); }
         let others = self.store.remote_of(id)?;
         let left: Vec<Seen> = if others.is_empty() { vec![] } else { self.get(&others).await?.0.into_iter().filter(|s| s.role.is_some()).collect() };
         match left.first() {
             // Another copy is still there, so follow that one from now on.
-            Some(s) => { let f = self.place(s).unwrap_or(self.folder(Role::Archive)); self.store.set_position(id, f.id, Some(number(&s.id)))?; self.store.moved_elsewhere(id, f, number(&s.id))?; self.store.set_filed(id, &s.filed)?; }
+            Some(s) => { let f = self.place(s).unwrap_or(self.folder(Role::Archive)); self.store.set_found(id, f.id, number(&s.id), None)?; self.store.moved_elsewhere(id, f, number(&s.id))?; self.store.set_filed(id, &s.filed)?; }
             None => {
                 if let Some(d) = self.store.dirty(self.account.id)?.into_iter().find(|d| d.id == id) { self.store.clear_dirty(id, d.version)?; }
                 self.store.removed_elsewhere(id)?;
@@ -271,9 +275,10 @@ impl Worker<'_> {
                 self.changed = true;
                 // Mail that an import brings in now but that came long ago is not news.
                 let fresh = received.is_none_or(|r| r > now_ms() - 86_400_000);
-                if let Some(id) = new.filter(|_| role == Role::Inbox && announce(&s.id)) { if fresh { self.store.announce(id)?; } else { self.store.sort_in(id)?; } }
+                if let Some(id) = new.filter(|_| role == Role::Inbox && announce(&s.id)) { if fresh { self.store.announce(id)?; self.shared.check_brings(self.account.id); } else { self.store.sort_in(id)?; } }
             }
             self.store.emit(Event::Changed);
+            self.shared.check_moves(self.account.id);
             if self.wake.local_changes() { self.push().await?; }
         }
         Ok(())
@@ -317,10 +322,15 @@ impl Worker<'_> {
                 if self.folder(Role::Inbox).last_uid.is_some() { self.store.clear_dirty(m.id, m.version)?; self.store.purged(m.id)?; }
                 continue;
             };
-            if m.role == Role::Gone { let copy = copy.clone(); self.erase(&copy, &m).await?; continue; }
+            if m.role == Role::Gone {
+                if m.uid != Some(number(copy)) { self.put_back(t!("it can no longer be told apart from other mail"), &[&m])?; continue; }
+                let copy = copy.clone();
+                self.erase(&copy, &m).await?;
+                continue;
+            }
             let mut patch = Map::new();
             let to = match m.role { Role::Folder => m.filed.iter().find_map(|f| self.own.iter().find(|o| o.id == f.0)), Role::Spam => self.spam(), r => Some(self.folder(r)) };
-            let Some(to) = to.cloned() else { self.put_back(if m.role == Role::Spam { "it has no junk folder" } else { "the folder is gone" }, &[&m])?; continue };
+            let Some(to) = to.cloned() else { self.put_back(if m.role == Role::Spam { t!("it has no junk folder") } else { t!("the folder is gone") }, &[&m])?; continue };
             // `null` takes a keyword away.
             for (on, k) in [(m.seen, "$seen"), (m.flagged, "$flagged")] { patch.insert(format!("keywords/{k}"), if on { json!(true) } else { Value::Null }); }
             if m.folder_id != Some(to.id) {
@@ -344,8 +354,8 @@ impl Worker<'_> {
                     self.lost(id).await?;
                 } else {
                     let why = &v["notUpdated"][id];
-                    if m.role == Role::Folder && m.folder_id != Some(*to) { back.entry(why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given").into()).or_default().push(m); continue; }
-                    *refused.entry(crate::one_line(why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given"), 200)).or_default() += 1;
+                    if m.role == Role::Folder && m.folder_id != Some(*to) { back.entry(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")).into()).or_default().push(m); continue; }
+                    *refused.entry(crate::one_line(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), 200)).or_default() += 1;
                 }
             }
             for (why, all) in back { self.put_back(&why, &all)?; }
@@ -354,26 +364,81 @@ impl Worker<'_> {
         self.push_folders(true).await
     }
 
-    /// Deletes for good, unless another app has taken it out of the bin since.
+    /// Deletes for good what is in a bin and nowhere else. If it is somewhere else as well, it only leaves the bin, and the person is told where it stays.
     async fn erase(&mut self, copy: &str, m: &DirtyMessage) -> Result<()> {
-        let bin = |f: Option<i64>| self.folders.iter().any(|x| Some(x.id) == f && matches!(x.role, Role::Trash | Role::Spam));
-        let (list, _) = self.get(&[copy.to_string()]).await?;
-        let Some(now) = list.first() else { return Ok(self.store.purged(m.id)?) };
-        if bin(m.folder_id) && !matches!(now.role, Some(Role::Trash | Role::Spam)) {
-            if self.store.put_back(m.id, m.version)? { Box::pin(self.apply(now)).await?; }
+        let bins: Vec<String> = self.folders.iter().filter(|f| matches!(f.role, Role::Trash | Role::Spam)).map(|f| f.path.clone()).collect();
+        let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
+        let trash = self.folder(Role::Trash).clone();
+        // Where Ugot took it from, if the server has not heard yet that it was thrown away.
+        let from = self.folders.iter().chain(&self.own).find(|f| Some(f.id) == m.folder_id).map(|f| f.path.clone()).filter(|p| !bins.contains(&p.as_str()));
+        // Anything that changes between a look and what follows from it makes the look worthless.
+        let mut last = String::from(t!("the mailbox is changing too fast to read"));
+        for _ in 0..5 {
+            let e = match self.jmap.binned(copy, &bins).await? {
+                Ok(binned) => {
+                    if m.traced && !self.is_chosen(copy, m).await? { return self.put_back(t!("it can no longer be told apart from other mail"), &[m]); }
+                    self.store.erasing(&[m.id], true)?;
+                    let v = self.jmap.erase(binned).await?;
+                    let why = v.as_ref().map(|v| v["notDestroyed"][copy].clone()).unwrap_or_default();
+                    if v.is_some_and(|v| strings(&v["destroyed"]).iter().any(|d| d == copy)) || why["type"] == "notFound" { self.store.unlink_remote(self.account.id, copy)?; self.store.purged(m.id)?; return Ok(()); }
+                    self.store.erasing(&[m.id], false)?;
+                    if why.is_null() { continue; }
+                    return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]);
+                }
+                Err(e) if e.is_null() => { self.store.unlink_remote(self.account.id, copy)?; return Ok(self.store.purged(m.id)?); }
+                Err(e) => e,
+            };
+            let there = boxes(&e);
+            // Into the bin first, but only out of the one place where it was thrown away.
+            if from.as_deref().is_some_and(|f| there == [f]) {
+                let state = self.jmap.one("Email/get", json!({ "ids": [], "properties": ["id"] })).await?;
+                let [r] = self.jmap.call([("Email/set", json!({ "ifInState": state["state"], "update": { copy: { "mailboxIds": { &trash.path: true } } } }))]).await?;
+                match r {
+                    Err(e) if e == "stateMismatch" => continue,
+                    r => { let v = said(r)?; if !v["updated"].as_object().is_some_and(|u| u.contains_key(copy)) { let why = &v["notUpdated"][copy]; return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]); } }
+                }
+                self.store.set_position(m.id, trash.id, Some(number(copy)))?;
+                continue;
+            }
+            // A server never leaves a message without a mailbox, so if it has left the others meanwhile, this is refused and it stays in the bin.
+            let leaves: Map<String, Value> = there.iter().filter(|b| bins.contains(b) || from.as_deref() == Some(**b)).map(|b| (format!("mailboxIds/{}", b.replace('~', "~0").replace('/', "~1")), Value::Null)).collect();
+            let stays: Vec<&str> = there.iter().copied().filter(|b| !bins.contains(b) && from.as_deref() != Some(*b)).collect();
+            if !leaves.is_empty() {
+                let v = self.jmap.one("Email/set", json!({ "update": { copy: leaves } })).await?;
+                if !v["updated"].as_object().is_some_and(|u| u.contains_key(copy)) {
+                    if let Some(why) = v["notUpdated"][copy]["description"].as_str() { last = why.into(); }
+                    continue;
+                }
+            }
+            let why = { let name = self.names(&stays).await?; t!("it is in “{name}” and stays there") };
+            self.put_back(&why, &[m])?;
+            if let Some(now) = self.get(&[copy.to_string()]).await?.0.first() { Box::pin(self.apply(now)).await?; }
             return Ok(());
         }
-        let v = self.jmap.one("Email/set", json!({ "destroy": [copy] })).await?;
-        let why = &v["notDestroyed"][copy];
-        if strings(&v["destroyed"]).iter().any(|d| d == copy) || why["type"] == "notFound" { self.store.unlink_remote(self.account.id, copy)?; self.store.purged(m.id)?; return Ok(()); }
-        let why = why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given").to_string();
-        self.put_back(&why, &[m])
+        self.put_back(&last, &[m])
+    }
+    /// What the person calls these mailboxes. Some are not shown in Ugot, such as the drafts.
+    async fn names(&self, boxes: &[&str]) -> Result<String> {
+        let list = self.jmap.one("Mailbox/get", json!({ "ids": null, "properties": ["id", "name"] })).await?;
+        let name = |b: &&str| self.folders.iter().find(|f| f.path == **b).and_then(|f| f.role.name().map(String::from)).or_else(|| list["list"].as_array()?.iter().find(|m| m["id"] == **b)?["name"].as_str().map(|n| crate::one_line(n, 60))).unwrap_or_default();
+        Ok(boxes.iter().map(name).collect::<Vec<_>>().join(", "))
+    }
+    /// Two can have one Message-ID, and here they are one row. Whether this copy is the one that was shown.
+    async fn is_chosen(&self, copy: &str, m: &DirtyMessage) -> Result<bool> {
+        let v = self.jmap.one("Email/get", json!({ "ids": [copy], "properties": ["id", "blobId", "mailboxIds", "keywords", "receivedAt", "size", "attachments"], "bodyProperties": ["blobId", "name", "type", "size", "cid", "disposition"] })).await?;
+        let (e, Some(known)) = (&v["list"][0], self.store.message(m.id)?) else { return Ok(false) };
+        if e["id"] != copy { return Ok(false); }
+        let source = self.source(e).await?;
+        let received = e["receivedAt"].as_str().and_then(mail_parser::DateTime::parse_rfc3339).map(|d| d.to_timestamp() * 1000);
+        let (files, inline) = files(&e["attachments"]);
+        let r = mime::read_described(&mime::Place { account_id: self.account.id, folder_id: 0, role: Role::Trash }, &source, received, files, inline);
+        Ok(mime::is_chosen(m, &known, &r))
     }
 }
 
 /// The whole message.
 pub async fn source(shared: &Shared, account: &Account, message_id: i64) -> Result<Vec<u8>> {
-    let gone = || Error::Server("The mail server no longer has this message".into());
+    let gone = || Error::Server(t!("The mail server no longer has this message").into());
     let names = shared.store.remote_of(message_id)?;
     let at = shared.store.location(message_id)?.map(|l| l.1);
     let id = names.iter().find(|n| at == Some(number(n))).or(names.first()).ok_or_else(gone)?;
@@ -403,26 +468,26 @@ pub async fn attachments(shared: &Shared, account: &Account, blobs: &[String]) -
 
 /// Who the server lets this account send as.
 pub async fn identity(jmap: &Jmap, email: &str) -> Result<String> {
-    if !jmap.can_send() { return Err(Error::SignIn("This sign-in may read mail but not send it. An API token also needs the permission to send".into())); }
+    if !jmap.can_send() { return Err(Error::SignIn(t!("This sign-in may read mail but not send it. An API token also needs the permission to send").into())); }
     let v = jmap.one("Identity/get", json!({ "ids": null })).await?;
     let list = v["list"].as_array().cloned().unwrap_or_default();
     let domain = format!("*@{}", email.rsplit('@').next().unwrap_or_default());
     let by = |want: &str| list.iter().find(|i| i["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(want))).and_then(|i| i["id"].as_str());
-    by(email).or_else(|| by(&domain)).map(Into::into).ok_or_else(|| Error::Server(format!("The mail server does not let this account send as {email}")))
+    by(email).or_else(|| by(&domain)).map(Into::into).ok_or_else(|| Error::Server(t!("The mail server does not let this account send as {email}")))
 }
 
 /// Stores the message as a draft, sends it, and lets the server move it to Sent in the same step.
 pub async fn send(shared: &Shared, account: &Account, to: &[String], raw: &[u8]) -> Result<()> {
-    if let Some(bad) = to.iter().chain([&account.email]).find(|a| !valid_email(a)) { return Err(Error::Server(format!("\"{}\" is not an email address", crate::one_line(bad, 200)))); }
+    if let Some(bad) = to.iter().chain([&account.email]).find(|a| !valid_email(a)) { return Err(Error::Server(t!("\"{}\" is not an email address", crate::one_line(bad, 200)))); }
     let jmap = shared.jmap(account).await?;
     let identity = identity(&jmap, &account.email).await?;
     let boxes = jmap.one("Mailbox/get", json!({ "ids": null, "properties": ["id", "role"] })).await?;
     let find = |role: &str| boxes["list"].as_array().into_iter().flatten().find(|m| m["role"] == role).and_then(|m| m["id"].as_str()).map(String::from);
-    let sent = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent).map(|f| f.path).or_else(|| find("sent")).ok_or_else(|| Error::Server("no Sent folder yet. Try again in a moment".into()))?;
+    let sent = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent).map(|f| f.path).or_else(|| find("sent")).ok_or_else(|| Error::Server(t!("no Sent folder yet. Try again in a moment").into()))?;
     let start = find("drafts").unwrap_or_else(|| sent.clone());
     let blob = jmap.upload(raw).await?;
     let v = jmap.one("Email/import", json!({ "emails": { "m": { "blobId": blob, "mailboxIds": { &start: true }, "keywords": { "$draft": true, "$seen": true } } } })).await?;
-    let email = v["created"]["m"]["id"].as_str().or(v["notCreated"]["m"]["existingId"].as_str()).ok_or_else(|| Error::Server("The server refused the message".into()))?.to_string();
+    let email = v["created"]["m"]["id"].as_str().or(v["notCreated"]["m"]["existingId"].as_str()).ok_or_else(|| Error::Server(t!("The server refused the message").into()))?.to_string();
 
     let mut filed = Map::from_iter([("keywords/$draft".to_string(), Value::Null), (format!("mailboxIds/{}", sent.replace('~', "~0").replace('/', "~1")), json!(true))]);
     if start != sent { filed.insert(format!("mailboxIds/{}", start.replace('~', "~0").replace('/', "~1")), Value::Null); }
@@ -433,15 +498,16 @@ pub async fn send(shared: &Shared, account: &Account, to: &[String], raw: &[u8])
         Ok([Ok(v)]) if v["notCreated"]["s"].is_object() => {
             let why = &v["notCreated"]["s"];
             let bad = strings(&why["invalidRecipients"]).join(", ");
-            Error::Server(crate::one_line(&format!("Nothing was sent, because the server refused {}: {}", if bad.is_empty() { "the message" } else { &bad }, why["description"].as_str().or(why["type"].as_str()).unwrap_or("no reason given")), 400))
+            Error::Server(crate::one_line(&t!("Nothing was sent, because the server refused {}: {}", if bad.is_empty() { t!("the message") } else { &bad }, why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given"))), 400))
         }
         // A method error other than these three means that the method did nothing.
-        Ok([Err(e)]) if !["noAnswer", "serverPartialFail", "serverFail"].contains(&e.as_str()) => Error::Server(format!("Nothing was sent: {e}")),
+        Ok([Err(e)]) if !["noAnswer", "serverPartialFail", "serverFail"].contains(&e.as_str()) => Error::Server(t!("Nothing was sent: {e}")),
         Err(e @ Error::SignIn(_)) => e,
         // From here on nobody can tell whether it went out.
-        _ => return Err(Error::Unsure("The connection broke while sending. The message may have been sent, so check Sent before trying again.".into())),
+        _ => return Err(Error::Unsure(t!("The connection broke while sending. The message may have been sent, so check Sent before trying again.").into())),
     };
-    let _ = jmap.one("Email/set", json!({ "destroy": [email] })).await;
+    // One that was there before is not ours to delete, nor one that somebody has touched since. If other mail comes in between, once more.
+    if let Some(id) = v["created"]["m"]["id"].as_str() { for _ in 0..3 { match jmap.own_draft(id, &start).await { Ok(Some(draft)) => if !matches!(jmap.erase(draft).await, Ok(None)) { break }, _ => break } } }
     Err(refused)
 }
 

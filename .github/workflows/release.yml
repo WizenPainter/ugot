@@ -36,6 +36,7 @@ jobs:
       - name: Version, notes and secrets
         env:
           GH_TOKEN: ${{ github.token }}
+          GOOGLE: ${{ secrets.UGOT_GOOGLE_SECRET != '' }}
           SIGNED: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
         run: |
           set -euo pipefail
@@ -45,6 +46,7 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$V" ] || { echo "::error::$GITHUB_REF_NAME is not v$V"; exit 1; }
           [ -s "notes/$V.md" ] || { echo "::error::notes/$V.md is missing"; exit 1; }
           [ "$SIGNED" = true ] || { echo "::error::Secrets are missing"; exit 1; }
+          [ "$GOOGLE" = true ] || { echo "::error::UGOT_GOOGLE_SECRET is missing, so nobody could sign in with Google"; exit 1; }
           ! gh release view "v$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || { echo "::error::$V is already out"; exit 1; }
       - name: Rust
         run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-apple-darwin
@@ -73,6 +75,9 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$K" >/dev/null
           security list-keychains -d user -s "$K" $(security list-keychains -d user | tr -d '"')
       - name: Build
+        env:
+          # Ugot's registration with Google, see crates/mail/build.rs. It ends up in the app, as with every desktop app.
+          UGOT_GOOGLE_SECRET: ${{ secrets.UGOT_GOOGLE_SECRET }}
         run: UGOT_UNIVERSAL=1 ./make_app.sh
       # Kept right away, so a problem with a later step does not cost the whole build again.
       - name: Keep what was built

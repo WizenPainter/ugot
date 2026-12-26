@@ -1,0 +1,43 @@
+[package]
+name = "ugot-server"
+version = "0.2.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/WizenPainter/ugot"
+description = "Proton mail on all your devices: Proton Mail Bridge behind a small IMAP and SMTP gateway"
+publish = false
+
+# On its own, so that building the app does not touch it.
+[workspace]
+
+[dependencies]
+argon2 = "0.6.0"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "form", "tokio"] }
+base64 = "0.23.1"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "service"] }
+prost = "0.14.6"
+qrcodegen = "1.8.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls-acme = { version = "0.16.0", default-features = false, features = ["tls12", "webpki-roots"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+subtle = "2.6.1"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process", "signal", "fs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tonic = { version = "0.14.11", default-features = false, features = ["channel", "codegen"] }
+tonic-prost = "0.14.11"
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+tokio = { version = "1.55.0", features = ["test-util", "macros"] }
+tokio-stream = { version = "0.1.19", features = ["net"] }
+tonic = { version = "0.14.11", default-features = false, features = ["channel", "codegen", "server", "router"] }

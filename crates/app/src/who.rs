@@ -41,14 +41,14 @@ pub fn is_mine(m: &Message, accounts: &[Account]) -> bool { m.role == Role::Sent
 pub fn summary(m: &Message, accounts: &[Account], known: &Known) -> String {
     let mine = is_mine(m, accounts);
     let all: Vec<&Address> = m.to.iter().chain(&m.cc).chain(m.bcc.iter().flatten()).collect();
-    if all.is_empty() { return "to nobody named".into() }
+    if all.is_empty() { return t!("to nobody named").into() }
     // To the user first: that is what they want to know.
     let me = !mine && all.iter().any(|a| is_me(&a.email, accounts));
     let others: Vec<String> = all.iter().filter(|a| !me || !is_me(&a.email, accounts)).map(|a| { let n = name(a, known); if a.name.is_empty() || n.contains('@') { n } else { n.split(' ').next().unwrap_or(&n).trim_end_matches(',').to_string() } }).collect();
-    let mut shown: Vec<String> = me.then(|| "me".into()).into_iter().chain(others).collect();
+    let mut shown: Vec<String> = me.then(|| t!("me").into()).into_iter().chain(others).collect();
     let more = shown.len().saturating_sub(2);
     shown.truncate(2);
-    format!("to {}{}", shown.join(", "), if more > 0 { format!(" +{more}") } else { String::new() })
+    t!("to {}{}", shown.join(", "), if more > 0 { format!(" +{more}") } else { String::new() })
 }
 
 /// An address someone put in their name.
@@ -69,8 +69,8 @@ fn domain(email: &str) -> &str { email.rsplit('@').next().unwrap_or("") }
 pub fn odd(m: &Message, accounts: &[Account]) -> Vec<String> {
     let mut out = vec![];
     if is_mine(m, accounts) { return out }
-    if let Some(a) = address_in(&m.from.name).filter(|a| !a.eq_ignore_ascii_case(&m.from.email)) { out.push(format!("The name shows {a}, but this came from {}.", clean(&m.from.email))) }
-    if let Some(r) = m.reply_to.iter().find(|r| site(domain(&r.email)) != site(domain(&m.from.email))) { out.push(format!("Answers go to {}, which is at another domain than the sender.", clean(&r.email))) }
+    if let Some(a) = address_in(&m.from.name).filter(|a| !a.eq_ignore_ascii_case(&m.from.email)) { out.push(t!("The name shows {a}, but this came from {}.", clean(&m.from.email))) }
+    if let Some(r) = m.reply_to.iter().find(|r| site(domain(&r.email)) != site(domain(&m.from.email))) { out.push(t!("Answers go to {}, which is at another domain than the sender.", clean(&r.email))) }
     out
 }
 

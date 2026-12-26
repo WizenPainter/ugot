@@ -1,10 +1,25 @@
-use crate::*;
+use crate::{script::apart, *};
 use rusqlite::{params, Connection, InterruptHandle, OptionalExtension, Row, TransactionBehavior};
 use std::{path::Path, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::broadcast;
 
 /// Each step brings the database one version further. Never change one that has shipped.
-const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql")];
+const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql")];
+
+/// For so long at least, and so many looks a minute or more apart that find nothing more, mail that is missing after a folder began anew is
+/// waited for. Proton Mail Bridge can take hours to fill its folders.
+/// Of a folder, with the present time as ?2. The day is [`WAIT`].
+/// Where no session lasts that long, a week and two looks in one of them have to do.
+const OVER: &str = "(lost_at <= ?2 - 86400000 AND looks >= 10 OR lost_at <= ?2 - 604800000 AND looks >= 2)";
+const WAIT: i64 = 24 * 3_600_000;
+/// Clocks differ, and mail that came while the last look was under way may not have been seen.
+const LEEWAY: i64 = 5 * 60_000;
+/// Mail whose number was lost in [`Store::reset_folder`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost { /// All of it was found again.
+    None, /// Some may still turn up.
+    Waiting, /// The rest was waited for long enough.
+    Over }
 
 /// The local mail database. Cheap to clone; every method is blocking but local
 /// (typically well under a millisecond), so call it from wherever is convenient.
@@ -21,23 +36,33 @@ pub enum Lane { /// Short ones, for which somebody waits.
     Warm }
 
 impl Store {
-    pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> {
+    pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> { Self::open_after(path, key, |_, _| Ok(())) }
+    /// The same, but a database from an older Ugot is copied before it changes; see [`copies`]. Without a copy it stays as it is, with [`Error::NoCopy`].
+    pub fn open_with_copy(path: &Path, key: &[u8; 32]) -> Result<Self> {
+        let room = path.parent().and_then(copies::room);
+        let s = Self::open_after(path, key, |c, step| copies::make(c, path, step, now_ms(), room, |p| unlock(p, key)).map(|_| ()))?;
+        copies::tidy(path, now_ms());
+        Ok(s)
+    }
+    /// `before` sees a database with mail that is about to be brought up to date, and its version.
+    fn open_after(path: &Path, key: &[u8; 32], before: impl FnOnce(&Connection, i64) -> Result<()>) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Error::Invalid(format!("could not create {}: {e}", dir.display())))?;
             #[cfg(unix)]
             { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
         }
         let connect = || -> Result<Connection> {
-            let c = Connection::open(path)?;
-            let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-            c.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
-            c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).map_err(|_| Error::Invalid("the mail database could not be unlocked with this key".into()))?;
-            c.busy_timeout(Duration::from_secs(10))?;
+            let c = unlock(path, key)?;
             c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -65536;")?;
             c.set_prepared_statement_cache_capacity(64);
             Ok(c)
         };
         let writer = connect()?;
+        let step: i64 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if (1..STEPS.len() as i64).contains(&step) { if let Err(e) = before(&writer, step) {
+            // Another Ugot, such as the one for AI apps, may have done all of it meanwhile.
+            if writer.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < STEPS.len() as i64 { return Err(e) }
+        } }
         migrate(&writer)?;
         // [`Store::tidy`] comes first where there is somebody to call it.
         writer.execute_batch("PRAGMA wal_autocheckpoint = 8000;")?;
@@ -67,6 +92,11 @@ impl Store {
     pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.inner.events.subscribe() }
     pub fn emit(&self, e: Event) { let _ = self.inner.events.send(e); }
 
+    /// The copies from before an update that lie next to this database, newest first.
+    pub fn copies(&self) -> Vec<copies::Kept> {
+        let db = self.write().path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+        db.map(|p| copies::kept(&p)).unwrap_or_default()
+    }
     pub(crate) fn write(&self) -> MutexGuard<'_, Connection> { self.inner.writer.lock().unwrap_or_else(|e| e.into_inner()) }
     pub(crate) fn read(&self) -> MutexGuard<'_, Connection> {
         if self.lane == Lane::Warm {
@@ -155,6 +185,15 @@ impl Store {
         self.emit(Event::Changed);
         self.account(id)?.ok_or_else(|| Error::Invalid("account was not saved".into()))
     }
+    /// Remembers what an account signed in with, for accounts from before that was kept.
+    pub fn set_account_client(&self, id: i64, client: &OAuthClient) -> Result<()> {
+        self.transact(|c| {
+            let Some(mut a) = c.query_row("SELECT * FROM accounts WHERE id = ?", [id], account_row).optional()?.filter(|a| a.auth == AuthKind::OAuth && a.settings.client.is_none()) else { return Ok(()) };
+            a.settings.client = Some(client.clone());
+            c.execute("UPDATE accounts SET settings = ? WHERE id = ?", params![serde_json::to_string(&a.settings)?, id])?;
+            Ok(())
+        })
+    }
     pub fn set_account_profile(&self, id: i64, name: &str, signature: &str) -> Result<()> {
         self.write().execute("UPDATE accounts SET name = ?, signature = ? WHERE id = ?", params![name, signature, id])?;
         self.emit(Event::Changed);
@@ -202,28 +241,91 @@ impl Store {
         Ok(())
     }
     /// The server renumbered this folder: forget positions and read it again.
-    /// Messages are matched back up by Message-ID; call [`Store::drop_unplaced`] after the full read.
+    /// Messages are matched back up by Message-ID, so that all that is known only here stays with them; see [`Store::lost`] for those that are missing.
     pub fn reset_folder(&self, folder_id: i64, uid_validity: u32) -> Result<()> {
         self.transact(|c| {
+            let now = now_ms();
             c.execute("UPDATE messages SET uid = NULL WHERE folder_id = ?", [folder_id])?;
-            c.execute("UPDATE folders SET uid_validity = ?, last_uid = NULL WHERE id = ?", params![uid_validity, folder_id])?;
+            // Whatever came before the last good look was seen then. Of a folder that is new here, nothing is news.
+            c.execute("UPDATE folders SET known_to = MAX(known_to, CASE WHEN uid_validity IS NULL THEN ?3 ELSE COALESCE((SELECT synced_at FROM accounts a WHERE a.id = account_id), ?3) END - ?4),
+                lost_at = CASE WHEN uid_validity IS NULL THEN lost_at ELSE ?3 END, looks = 0, looked_at = ?3, missing = -1, uid_validity = ?1, last_uid = NULL WHERE id = ?2", params![uid_validity, folder_id, now, LEEWAY])?;
             Ok(())
         })
     }
+    /// Whether mail of a renumbered folder is still missing. Nothing is given up before [`Lost::Over`].
+    pub fn lost(&self, folder_id: i64, now: i64) -> Result<Lost> {
+        let c = self.write();
+        let Some(over) = c.query_row(&format!("SELECT {OVER} FROM folders WHERE id = ?1 AND lost_at IS NOT NULL"), params![folder_id, now], |r| r.get::<_, bool>(0)).optional()? else { return Ok(Lost::None) };
+        let some: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE folder_id = ? AND uid IS NULL)", [folder_id], |r| r.get(0))?;
+        Ok(if !some { Lost::None } else if over { Lost::Over } else { Lost::Waiting })
+    }
+    /// The folder was read, all of it. Time alone says nothing, because Ugot may have been closed all day.
+    pub fn looked(&self, folder_id: i64, now: i64) -> Result<()> { self.transact(|c| looked(c, folder_id, now).map(|_| ())) }
+    /// A new session: looks of an earlier one do not count.
+    pub fn look_anew(&self, account_id: i64) -> Result<()> { self.write().execute("UPDATE folders SET looks = 0 WHERE account_id = ? AND looks != 0", [account_id])?; Ok(()) }
+    /// What is still missing in this folder is not waited for any longer.
+    pub fn give_up(&self, folder_id: i64) -> Result<()> { self.write().execute("UPDATE folders SET lost_at = NULL WHERE id = ?", [folder_id])?; Ok(()) }
+    /// The folder began anew a short while ago, so what comes into it may well be old.
+    pub fn renumbered(&self, folder_id: i64) -> Result<bool> { Ok(self.write().query_row("SELECT EXISTS (SELECT 1 FROM folders WHERE id = ? AND lost_at IS NOT NULL)", [folder_id], |r| r.get(0))?) }
+    /// Some folder of the account began anew and still misses mail, so what is found nowhere may only be late.
+    pub fn refilling(&self, account_id: i64, now: i64) -> Result<bool> { refilling(&self.write(), account_id, now) }
+    /// Mail that the server got before this is not news.
+    pub fn known_to(&self, folder_id: i64) -> Result<i64> { Ok(self.write().query_row("SELECT known_to FROM folders WHERE id = ?", [folder_id], |r| r.get(0)).optional()?.unwrap_or(0)) }
+    /// The folder was read here for the first time, or began anew, not long ago.
+    pub fn young(&self, folder_id: i64, now: i64) -> Result<bool> { Ok(self.known_to(folder_id)? > now - WAIT) }
     pub fn drop_unplaced(&self, folder_id: i64) -> Result<()> {
         self.write().execute("DELETE FROM messages WHERE folder_id = ? AND uid IS NULL AND dirty = 0", [folder_id])?;
         Ok(())
     }
 }
 
+/// Counts a complete look. True once nothing more is to be expected.
+pub(crate) fn looked(c: &Connection, folder: i64, now: i64) -> Result<bool> {
+    let row = c.query_row(&format!("SELECT missing, looked_at, {OVER} FROM folders WHERE id = ?1 AND lost_at IS NOT NULL"), params![folder, now], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?))).optional()?;
+    let Some((missing, at, over)) = row else { return Ok(false) };
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM messages WHERE folder_id = ? AND uid IS NULL", [folder], |r| r.get(0))?;
+    if n != missing { c.execute("UPDATE folders SET missing = ?, looks = 0, looked_at = ? WHERE id = ?", params![n, now, folder])?; return Ok(false); }
+    if n == 0 && over { c.execute("UPDATE folders SET lost_at = NULL WHERE id = ?", [folder])?; }
+    if now - at >= 60_000 { c.execute("UPDATE folders SET looks = looks + 1, looked_at = ? WHERE id = ?", params![now, folder])?; }
+    Ok(over)
+}
+pub(crate) fn refilling(c: &Connection, account: i64, now: i64) -> Result<bool> {
+    Ok(c.query_row(&format!("SELECT EXISTS (SELECT 1 FROM folders f WHERE account_id = ?1 AND lost_at IS NOT NULL AND NOT {OVER} AND EXISTS (SELECT 1 FROM messages m WHERE m.folder_id = f.id AND m.uid IS NULL))"), params![account, now], |r| r.get(0))?)
+}
+
+/// Mail from before the index took Chinese, Japanese and Korean apart.
+fn reindex(c: &Connection) -> Result<()> {
+    let mut all = c.prepare("SELECT rowid, subject, sender, recipients, body FROM fts")?;
+    let mut put = c.prepare("UPDATE fts SET subject = ?2, sender = ?3, recipients = ?4, body = ?5 WHERE rowid = ?1")?;
+    let mut old: Vec<(i64, [String; 4])> = vec![];
+    let mut rows = all.query([])?;
+    while let Some(r) = rows.next()? {
+        let texts = [r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?];
+        if texts.iter().any(|t| crate::script::needs(t)) { old.push((r.get(0)?, texts)) }
+    }
+    for (id, [subject, sender, recipients, body]) in &old { put.execute(params![id, apart(subject), apart(sender), apart(recipients), apart(body)])?; }
+    Ok(())
+}
+
+fn unlock(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+    let c = Connection::open(path)?;
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    c.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
+    c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).map_err(|_| Error::Invalid(t!("the mail database could not be unlocked with this key").into()))?;
+    c.busy_timeout(Duration::from_secs(10))?;
+    Ok(c)
+}
+
 fn migrate(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if v > STEPS.len() as i64 { return Err(Error::Invalid("this mail database was made by a newer version of Ugot".into())); }
+    if v > STEPS.len() as i64 { return Err(Error::Invalid(t!("this mail database was made by a newer version of Ugot").into())); }
     if v == STEPS.len() as i64 { return Ok(()); }
     // The MCP server may open the database at the same moment, so look again once nobody else can write.
     let tx = rusqlite::Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
     let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for step in STEPS.iter().skip(v as usize) { tx.execute_batch(step)?; }
+    // A new database has no mail yet.
+    if (1..11).contains(&v) { reindex(&tx)? }
     tx.pragma_update(None, "user_version", STEPS.len() as i64)?;
     tx.commit()?;
     Ok(())
@@ -251,6 +353,80 @@ fn account_row(r: &Row) -> rusqlite::Result<Account> {
 mod tests {
     use super::*;
 
+    /// A database as version 11 kept it, with one message and with something still in its log.
+    fn eleven(path: &Path, key: &[u8; 32]) -> Connection {
+        let c = unlock(path, key).unwrap();
+        c.execute_batch(&format!("PRAGMA journal_mode = WAL; {} PRAGMA user_version = 11;", STEPS[..11].concat())).unwrap();
+        c.execute_batch(r#"INSERT INTO accounts (id, email, provider, auth, settings) VALUES (1, 'me@test.dev', 'imap', '"password"', '{"imap":{"host":"localhost","port":1,"security":"tls"},"smtp":{"host":"localhost","port":1,"security":"tls"},"username":"me"}');
+            INSERT INTO settings VALUES ('looks', '"mine"'); CREATE TABLE much (x); INSERT INTO much VALUES (randomblob(3000000));"#).unwrap();
+        c
+    }
+    /// For crates/app/tests/updates.py: `UGOT_OLD_DB=FILE cargo test -p ugot-core --lib an_old_database -- --ignored`.
+    #[test]
+    #[ignore = "writes a file for the window test"]
+    fn an_old_database() { drop(eleven(Path::new(&std::env::var("UGOT_OLD_DB").unwrap()), &[7; 32])) }
+    #[test]
+    fn a_database_from_before_is_copied_before_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("mail.db"), [7; 32]);
+        // Another connection has it open, as an AI app may.
+        let other = eleven(&path, &key);
+        let s = Store::open_with_copy(&path, &key).unwrap();
+        assert_eq!(s.accounts().unwrap().len(), 1);
+        let kept = copies::kept(&path);
+        assert_eq!((kept.len(), kept[0].step, kept[0].bytes > 3_000_000), (1, 11, true));
+        // Nothing of it can be read without the key, and with it all is as it was.
+        let raw = std::fs::read(&kept[0].path).unwrap();
+        assert!(!raw.starts_with(b"SQLite format 3") && !raw.windows(11).any(|w| w == b"me@test.dev"));
+        assert!(unlock(&kept[0].path, &[8; 32]).is_err());
+        let old = unlock(&kept[0].path, &key).unwrap();
+        assert_eq!(old.query_row("SELECT user_version, (SELECT email FROM accounts), (SELECT length(x) FROM much) FROM pragma_user_version", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).unwrap(), (11, "me@test.dev".into(), 3_000_000));
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(&kept[0].path).unwrap().permissions().mode() & 0o777, 0o600); }
+        drop((s, other, old));
+        // No second one once it is up to date, and none of a new database.
+        drop(Store::open_with_copy(&path, &key).unwrap());
+        assert_eq!(copies::kept(&path).len(), 1);
+        // The copy opens as mail itself.
+        let back = dir.path().join("back.db");
+        std::fs::copy(&kept[0].path, &back).unwrap();
+        assert_eq!(Store::open_with_copy(&back, &key).unwrap().accounts().unwrap()[0].email, "me@test.dev");
+        let new = dir.path().join("new.db");
+        drop(Store::open_with_copy(&new, &key).unwrap());
+        assert!(copies::kept(&new).is_empty());
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains("part")).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+    #[test]
+    fn without_a_copy_the_database_stays_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("mail.db"), [7; 32]);
+        let c = eleven(&path, &key);
+        // No room for it.
+        let full = |c: &Connection, step| copies::make(c, &path, step, 5, Some(1 << 20), |p| unlock(p, &key)).map(|_| ());
+        let Err(Error::NoCopy(why)) = Store::open_after(&path, &key, full).map(|_| ()) else { panic!("it was changed") };
+        assert!(why.contains(" MB ") && why.contains(" 1 MB"), "{why}");
+        // It cannot be read back.
+        assert!(matches!(copies::make(&c, &path, 12, 5, None, |p| unlock(p, &key)), Err(Error::NoCopy(_))));
+        assert_eq!((c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), copies::kept(&path).len()), (11, 0));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("copy")).count(), 0);
+        // Whoever goes on without one gets on.
+        assert_eq!(Store::open(&path, &key).unwrap().accounts().unwrap().len(), 1);
+    }
+    #[test]
+    fn two_copies_are_kept_and_none_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, day) = (dir.path().join("mail.db"), 24 * 3_600_000);
+        for (step, at) in [(9, 1), (10, 60), (11, 70), (12, 80)] { std::fs::write(dir.path().join(format!("mail-copy-v{step}-{}.db", at * day)), "x").unwrap() }
+        for other in ["mail-copy-mine.db", "mail-copy-v1.db", "post-copy-v1-5.db"] { std::fs::write(dir.path().join(other), "x").unwrap() }
+        copies::tidy(&path, 81 * day);
+        assert_eq!(copies::kept(&path).iter().map(|k| k.step).collect::<Vec<_>>(), [12, 11]);
+        copies::tidy(&path, 113 * day);
+        assert_eq!(copies::kept(&path).iter().map(|k| k.step).collect::<Vec<_>>(), [12]);
+        copies::tidy(&path, 200 * day);
+        assert_eq!((copies::kept(&path).len(), std::fs::read_dir(dir.path()).unwrap().count()), (0, 3), "only its own");
+    }
+
     #[test]
     fn flat_groups_become_real_ones() {
         let dir = tempfile::tempdir().unwrap();
@@ -272,6 +448,19 @@ mod tests {
         assert_eq!(groups::tree(&s.groups().unwrap(), &a).into_iter().map(|l| (l.depth, name(l.item))).collect::<Vec<_>>(),
             [(0, "Work"), (1, "b@x.dev"), (1, "d@x.dev"), (0, "Home-Garden"), (1, "c@x.dev"), (0, "a@x.dev")].map(|(d, n)| (d, n.to_string())));
         assert_eq!(s.read().query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+    #[test]
+    fn mail_in_chinese_is_found_after_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("mail.db"), [7; 32]);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; {} PRAGMA user_version = 10;", "07".repeat(32), STEPS[..10].concat())).unwrap();
+            c.execute("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (1, '明天的会议安排', 'ana@people.dev', '', '请查收'), (2, 'Lunch', 'bo@people.dev', '', 'See you')", []).unwrap();
+        }
+        let s = Store::open(&path, &key).unwrap();
+        let found = |q: &str| s.read().query_row("SELECT count(*) FROM fts WHERE fts MATCH ?1", [q], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((found("\"会 议\""), found("\"议 会\""), found("lunch"), found("ana")), (1, 0, 1, 1));
     }
     #[test]
     fn a_database_from_version_1_keeps_its_mail() {
@@ -300,5 +489,69 @@ mod tests {
         }
         Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA key = \"x'{}'\"; PRAGMA user_version = 99;", "07".repeat(32))).unwrap();
         assert!(Store::open(&path, &key).is_err());
+    }
+    /// A mailbox of a real size from the version before: nothing in it changes, and opening it does not take long.
+    #[test]
+    fn review2_a_large_database_from_version_11() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("mail.db"), [7; 32]);
+        let pragma = format!("PRAGMA key = \"x'{}'\"; PRAGMA foreign_keys = ON;", "07".repeat(32));
+        const TABLES: [&str; 6] = ["messages", "filed", "bodies", "threads", "folders", "drafts"];
+        let old_columns: Vec<String>;
+        // What there was, in one number per table. New columns are left out.
+        let print = |c: &Connection, columns: &[String]| -> Vec<(i64, i64)> { TABLES.iter().zip(columns).map(|(t, cols)| {
+            let mut s = c.prepare(&format!("SELECT {cols} FROM {t} ORDER BY 1, 2")).unwrap();
+            let n = s.column_count();
+            let (mut rows, mut count, mut hash) = (s.query([]).unwrap(), 0i64, 7i64);
+            while let Some(r) = rows.next().unwrap() { count += 1; for i in 0..n { for b in format!("{:?}", r.get_ref(i).unwrap()).bytes() { hash = hash.wrapping_mul(1_099_511_628_211) ^ i64::from(b); } } }
+            (count, hash)
+        }).collect() };
+        let before = {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(&format!("{pragma} {} PRAGMA user_version = 11;", STEPS[..11].concat())).unwrap();
+            c.execute_batch(r#"BEGIN;
+                INSERT INTO accounts (email, provider, auth, settings) VALUES ('me@test.dev', 'imap', '"password"', '{"imap":{"host":"h","port":993,"security":"tls"},"smtp":{"host":"h","port":465,"security":"tls"},"username":"me"}');
+                INSERT INTO folders (id, account_id, path, role, uid_validity, last_uid, name) VALUES (1, 1, 'INBOX', 'inbox', 9, 100000, ''), (2, 1, 'Sent', 'sent', 9, 100000, ''), (3, 1, 'Archive', 'archive', 9, 100000, ''), (4, 1, 'Trash', 'trash', NULL, NULL, ''),
+                    (5, 1, 'Folders/Work', 'folder', 9, 100000, 'Folders/Work'), (6, 1, 'Labels/Blue', 'folder', 9, 100000, 'Labels/Blue');
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000) INSERT INTO threads (id, account_id, snoozed_until, muted) SELECT i, 1, CASE WHEN i % 5000 = 0 THEN 99999999999999 END, i % 7000 = 0 FROM n;
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+                    INSERT INTO messages (id, account_id, thread_id, folder_id, uid, role, seen, flagged, dirty, message_id, refs, subject, from_name, from_email, reply_to, to_json, cc_json, date, snippet, attachments, category, category_by_server)
+                    SELECT i, 1, 1 + i % 60000, 1 + i % 6, i, CASE i % 6 WHEN 0 THEN 'inbox' WHEN 1 THEN 'sent' WHEN 2 THEN 'archive' WHEN 3 THEN 'trash' ELSE 'folder' END, i % 3 != 0, i % 50 = 0, i % 9973 = 0,
+                        CASE WHEN i % 40 = 0 THEN '<' || i || '@ugot.local>' ELSE '<' || i || '@x>' END, '[]', 'Subject ' || i, 'Ana', 'ana' || (i % 900) || '@people.dev', '[]', '[]', '[]', 1700000000000 + i * 60000, 'Hello', '[]', 'primary', 0 FROM n;
+                INSERT INTO bodies SELECT id, printf('%.*c', 1500, 'x') || id, '' FROM messages;
+                INSERT INTO fts (rowid, subject, sender, recipients, body) SELECT id, subject, from_email, '', 'hello ' || id FROM messages;
+                INSERT INTO filed (folder_id, message_id) SELECT folder_id, id FROM messages WHERE role = 'folder';
+                INSERT INTO drafts (account_id, json, author, updated_at) VALUES (1, '{}', 'user', 5);
+                COMMIT;"#).unwrap();
+            old_columns = TABLES.iter().map(|t| { let mut s = c.prepare(&format!("SELECT name FROM pragma_table_info('{t}')")).unwrap(); let v: Vec<String> = s.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| format!("\"{}\"", r.unwrap())).collect(); v.join(", ") }).collect();
+            print(&c, &old_columns)
+        };
+        eprintln!("{} MB", std::fs::metadata(&path).unwrap().len() / 1_000_000);
+        let t = Instant::now();
+        let s = Store::open(&path, &key).unwrap();
+        let took = t.elapsed();
+        eprintln!("opened and brought up to date in {took:?}");
+        {
+            let c = s.write();
+            assert_eq!(print(&c, &old_columns), before);
+            assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+            assert!(!c.prepare("PRAGMA foreign_key_check").unwrap().exists([]).unwrap());
+            assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 13);
+            // No position from before proves anything, and no folder is taken for one that began anew.
+            assert_eq!(c.query_row("SELECT (SELECT COUNT(*) FROM messages WHERE validity IS NOT NULL) + (SELECT COUNT(*) FROM folders WHERE lost_at IS NOT NULL OR absent OR looks != 0 OR missing != -1)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+        // What the first connection to Bridge does: the label is one from now on. Then all of the inbox is numbered anew.
+        use crate::folders::{FolderStyle, FoundFolder, Kind};
+        let step = |what: &str, f: &dyn Fn()| { let t = Instant::now(); f(); eprintln!("{what}: {:?}", t.elapsed()); };
+        s.set_folder_style(1, &FolderStyle { delimiter: "/".into(), prefix: "Folders/".into(), labels: "Labels/".into() }, false).unwrap();
+        step("folders and labels", &|| assert!(s.found_folders(1, &[FoundFolder { path: "Folders/Work".into(), name: "Work".into(), kind: Kind::Folder }, FoundFolder { path: "Labels/Blue".into(), name: "Blue".into(), kind: Kind::Label }]).unwrap()));
+        step("adrift", &|| assert_eq!(s.adrift(1).unwrap().len(), 16_666 - s.dirty(1).unwrap().iter().filter(|m| m.role == Role::Folder && m.folder_id.is_none()).count()));
+        step("numbered anew", &|| s.reset_folder(1, 10).unwrap());
+        step("refilling", &|| assert!(s.refilling(1, now_ms()).unwrap()));
+        step("looked", &|| s.looked(1, now_ms()).unwrap());
+        step("the list", &|| drop(s.threads(&ThreadQuery::new(View::Inbox)).unwrap()));
+        assert_eq!(s.read().query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0)).unwrap(), 100_000);
+        assert!(took.as_secs() < 5, "{took:?}");
     }
 }
