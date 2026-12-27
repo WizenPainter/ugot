@@ -42,6 +42,14 @@ pub struct DirtyMessage { /// The user's folders it is in, and with labels: 1 fo
     pub doubtful: bool, /// The server was asked to erase it, and the answer never came.
     pub erasing: bool, pub message_id: String, pub role: Role, pub seen: bool, pub flagged: bool, pub version: i64 }
 
+/// Messages on their way from one folder to another, written down before the server is asked, in case its answer never comes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Copying { pub from: i64, pub to: i64, /// How the other folder was numbered before, if they are copied and not moved.
+    pub next: Option<u32>, pub validity: u32, /// How often this was taken up again.
+    pub tries: u32, /// Each with its number before, and the new one as soon as the server has said it. With JMAP that is the folder it goes to, or `None` if the person has put it somewhere since.
+    pub all: Vec<(i64, u32, Option<i64>)> }
+pub(crate) fn copying_key(account: i64) -> String { format!("copying:{account}") }
+
 /// A stored message at a known place on the server, for comparing flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedMessage { pub id: i64, pub uid: u32, pub message_id: String, pub seen: bool, pub flagged: bool }
@@ -105,6 +113,7 @@ impl Store {
                     _ => {}
                 }
             }
+            chosen(c, &undo.messages)?;
             Ok((undo, touched))
         })?;
         self.announce_local(touched);
@@ -114,6 +123,7 @@ impl Store {
     pub fn undo(&self, u: &Undo) -> Result<()> {
         let touched = self.transact(|c| {
             let mut touched = BTreeSet::new();
+            let was = u.messages.iter().filter_map(|m| state_of(c, m.0).transpose()).collect::<Result<Vec<_>>>()?;
             let mut s = c.prepare_cached(&format!("UPDATE messages SET {DIRTY}, role = ?2, seen = ?3, flagged = ?4 WHERE id = ?1 AND role != 'gone' AND (role != ?2 OR seen != ?3 OR flagged != ?4) RETURNING account_id"))?;
             for (id, role, seen, flagged, folders) in &u.messages {
                 if let Some(a) = set_filed(c, *id, folders)? { touched.insert(a); }
@@ -121,6 +131,7 @@ impl Store {
             }
             for (id, until, muted) in &u.threads { c.prepare_cached("UPDATE threads SET snoozed_until = ?, muted = ? WHERE id = ?")?.execute(params![until, muted, id])?; }
             crate::later::restore(c, &u.reminders)?;
+            chosen(c, &was)?;
             Ok(touched)
         })?;
         self.announce_local(touched);
@@ -188,6 +199,13 @@ impl Store {
     pub fn erasing(&self, ids: &[i64], on: bool) -> Result<()> {
         self.transact(|c| { for id in ids { c.prepare_cached("UPDATE messages SET erasing = ? WHERE id = ?")?.execute(params![on, id])?; } Ok(()) })
     }
+    pub fn set_copying(&self, account_id: i64, what: &Copying) -> Result<()> {
+        if *what != Copying::default() { return self.set_setting(&copying_key(account_id), what); }
+        self.write().execute("DELETE FROM settings WHERE key = ?", [copying_key(account_id)])?;
+        Ok(())
+    }
+    /// Damaged means that nothing is known.
+    pub fn copying(&self, account_id: i64) -> Copying { self.setting(&copying_key(account_id)).ok().flatten().unwrap_or_default() }
     /// About to be deleted for good, but found where nobody deletes it. So it stays, is shown there, and the person is told.
     pub fn rescued(&self, id: i64, folder: &Folder, uid: u32) -> Result<()> {
         self.transact(|c| { let flags = c.query_row("SELECT seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?; crate::folders::rescue(c, id, (folder.id, folder.role), uid, flags) })?;
@@ -354,6 +372,20 @@ fn filed(c: &Connection, message: i64) -> Result<BTreeSet<i64>> {
 pub(crate) fn state_of(c: &Connection, id: i64) -> Result<Option<Before>> {
     let r = c.query_row("SELECT role, seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     Ok(match r { Some((role, seen, flagged)) => Some((id, role, seen, flagged, filed(c, id)?)), None => None })
+}
+/// Once the person has put a message somewhere, it no longer matters where Ugot had sent it before. Read or starred is no such choice.
+fn chosen(c: &Connection, was: &[Before]) -> Result<()> {
+    let notes: Vec<(String, String)> = c.prepare_cached("SELECT key, value FROM settings WHERE key LIKE 'copying:%'")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (key, note) in notes {
+        // With IMAP it names the copy, and that stays true.
+        let Some(mut n) = serde_json::from_str::<Copying>(&note).ok().filter(|n| n.from == 0) else { continue };
+        for x in &mut n.all {
+            let Some(b) = was.iter().find(|b| b.0 == x.0) else { continue };
+            if state_of(c, b.0)?.is_some_and(|s| (s.1, &s.4) != (b.1, &b.4)) { x.2 = None; }
+        }
+        c.execute("UPDATE settings SET value = ? WHERE key = ?", params![serde_json::to_string(&n)?, key])?;
+    }
+    Ok(())
 }
 /// Makes these the folders of a message. Of labels the differences are kept for the server; it does no harm to tell it twice.
 fn set_filed(c: &Connection, message: i64, want: &BTreeSet<i64>) -> Result<Option<i64>> {

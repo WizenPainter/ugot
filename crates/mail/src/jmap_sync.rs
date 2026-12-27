@@ -8,7 +8,7 @@ use crate::{jmap::{boxes, Answer, Events, Jmap, Scheme}, mime, sync::{Wake, MAX_
 use base64::{prelude::BASE64_STANDARD, Engine as _};
 mod folders;
 
-use ugot_core::{actions::{valid_email, DirtyMessage}, now_ms, Account, AccountStatus, Attachment, Event, Folder, Role, Store};
+use ugot_core::{actions::{valid_email, Copying, DirtyMessage}, now_ms, Account, AccountStatus, Attachment, Event, Folder, Role, Store};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeSet, HashMap, HashSet}, sync::atomic::Ordering::SeqCst, time::{Duration, Instant}};
@@ -314,7 +314,8 @@ impl Worker<'_> {
             let v = self.jmap.one("Mailbox/set", json!({ "create": { "m": { "name": "Junk", "role": "junk" } } })).await?;
             if let Some(id) = v["created"]["m"]["id"].as_str() { self.store.add_folder(self.account.id, id, Role::Spam)?; self.folders = self.store.folders(self.account.id)?; }
         }
-        let mut patches: Vec<(String, Value, DirtyMessage, i64)> = vec![];
+        let doubt = self.doubt(&dirty).await?;
+        let mut patches: Vec<(String, Value, DirtyMessage, i64, bool)> = vec![];
         for m in dirty {
             let copies = self.store.remote_of(m.id)?;
             let Some(copy) = copies.iter().find(|c| m.uid == Some(number(c))).or(copies.first()) else {
@@ -325,7 +326,7 @@ impl Worker<'_> {
             if m.role == Role::Gone {
                 if m.uid != Some(number(copy)) { self.put_back(t!("it can no longer be told apart from other mail"), &[&m])?; continue; }
                 let copy = copy.clone();
-                self.erase(&copy, &m).await?;
+                self.erase(&copy, &m, doubt.contains_key(&m.id)).await?;
                 continue;
             }
             let mut patch = Map::new();
@@ -333,20 +334,27 @@ impl Worker<'_> {
             let Some(to) = to.cloned() else { self.put_back(if m.role == Role::Spam { t!("it has no junk folder") } else { t!("the folder is gone") }, &[&m])?; continue };
             // `null` takes a keyword away.
             for (on, k) in [(m.seen, "$seen"), (m.flagged, "$flagged")] { patch.insert(format!("keywords/{k}"), if on { json!(true) } else { Value::Null }); }
-            if m.folder_id != Some(to.id) {
+            // Where it really is counts. What another app did with it since stays, unless the person has chosen a place after that move.
+            let moves = match doubt.get(&m.id) {
+                None => m.folder_id != Some(to.id),
+                Some((sent, now)) if !sent.contains(&to.path) => !now.contains(&to.path) || m.folder_id != Some(to.id) && now.len() > 1,
+                Some((sent, now)) => !now.contains(&to.path) && (matches!(&now[..], [one] if sent.contains(one)) || self.folders.iter().chain(&self.own).any(|f| Some(f.id) == m.folder_id && now.contains(&f.path))),
+            };
+            if moves {
                 if matches!(m.role, Role::Trash | Role::Spam) { patch.insert("mailboxIds".into(), json!({ &to.path: true })); }
                 else { for f in &self.folders { patch.insert(format!("mailboxIds/{}", f.path.replace('~', "~0").replace('/', "~1")), if f.role == m.role { json!(true) } else { Value::Null }); } }
                 // It may have been in several mailboxes, and now it is where the user put it.
                 if !matches!(m.role, Role::Trash | Role::Spam) { for f in &self.own { patch.insert(format!("mailboxIds/{}", f.path.replace('~', "~0").replace('/', "~1")), if m.filed.iter().any(|x| x.0 == f.id) { json!(true) } else { Value::Null }); } }
             }
-            patches.push((copy.clone(), patch.into(), m, to.id));
+            patches.push((copy.clone(), patch.into(), m, to.id, moves));
         }
         for chunk in patches.chunks(self.jmap.max_set) {
             let update: Map<String, Value> = chunk.iter().map(|(id, p, ..)| (id.clone(), p.clone())).collect();
+            self.moving(chunk.iter().filter(|x| x.4).map(|(id, _, m, to, _)| (m.id, number(id), Some(*to))).collect())?;
             let v = self.jmap.one("Email/set", json!({ "update": update })).await?;
             let mut refused: HashMap<String, usize> = HashMap::new();
             let mut back: HashMap<String, Vec<&DirtyMessage>> = HashMap::new();
-            for (id, _, m, to) in chunk {
+            for (id, _, m, to, _) in chunk {
                 if v["updated"].as_object().is_some_and(|u| u.contains_key(id)) {
                     self.store.set_position(m.id, *to, Some(number(id)))?;
                     self.store.clear_dirty(m.id, m.version)?;
@@ -358,19 +366,67 @@ impl Worker<'_> {
                     *refused.entry(crate::one_line(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), 200)).or_default() += 1;
                 }
             }
+            self.moved(&chunk.iter().map(|x| x.2.id).collect::<Vec<_>>())?;
             for (why, all) in back { self.put_back(&why, &all)?; }
             for (why, n) in refused { self.notice = Some(crate::sync::not_accepted(&why, n)); }
         }
+        self.store.set_copying(self.account.id, &Copying::default())?;
         self.push_folders(true).await
     }
 
+    /// Before these are moved, so that this is known if the answer never comes.
+    fn moving(&self, all: Vec<(i64, u32, Option<i64>)>) -> Result<()> {
+        let mut c = self.store.copying(self.account.id);
+        for x in all { if !c.all.contains(&x) { c.all.push(x); } }
+        Ok(self.store.set_copying(self.account.id, &c)?)
+    }
+    /// The server has answered for these.
+    fn moved(&self, rows: &[i64]) -> Result<()> {
+        let mut c = self.store.copying(self.account.id);
+        c.all.retain(|x| !rows.contains(&x.0));
+        Ok(self.store.set_copying(self.account.id, &c)?)
+    }
+    /// Messages whose move was never answered, or that are to be deleted for good but are not in a bin yet, if somebody has changed them since
+    /// Ugot last looked, perhaps itself: where they were sent, unless the person has put them somewhere since, and where they are.
+    async fn doubt(&self, dirty: &[DirtyMessage]) -> Result<HashMap<i64, (Vec<String>, Vec<String>)>> {
+        let mut c = self.store.copying(self.account.id);
+        let binned = |m: &DirtyMessage| self.folders.iter().any(|f| Some(f.id) == m.folder_id && matches!(f.role, Role::Trash | Role::Spam));
+        c.all.extend(dirty.iter().filter(|m| m.role == Role::Gone && !binned(m)).filter_map(|m| Some((m.id, m.uid?, None))));
+        if c.all.is_empty() { return Ok(HashMap::new()); }
+        let mut touched: Option<HashSet<String>> = Some(HashSet::new());
+        let mut state: Option<String> = self.store.setting(&self.state_key)?.flatten();
+        while let Some(all) = &mut touched {
+            let Some(since) = state.take() else { touched = None; break };
+            let [v] = self.jmap.call([("Email/changes", json!({ "sinceState": since, "maxChanges": self.jmap.max_get }))]).await?;
+            // Then any of them may have been.
+            let Ok(v) = v else { touched = None; break };
+            for k in ["created", "updated", "destroyed"] { all.extend(strings(&v[k])); }
+            if v["hasMoreChanges"] != true { break; }
+            if v["newState"] == since.as_str() { touched = None; break; }
+            state = v["newState"].as_str().map(String::from);
+        }
+        let mut rows: HashMap<String, i64> = HashMap::new();
+        for (row, n, _) in &c.all { if let Some(id) = self.store.remote_of(*row)?.into_iter().find(|id| number(id) == *n) { if touched.as_ref().is_none_or(|t| t.contains(&id)) { rows.insert(id, *row); } } }
+        let ids: Vec<&String> = rows.keys().collect();
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(self.jmap.max_get) {
+            let v = self.jmap.one("Email/get", json!({ "ids": chunk, "properties": ["id", "mailboxIds"] })).await?;
+            for e in v["list"].as_array().into_iter().flatten() {
+                let Some(row) = e["id"].as_str().and_then(|id| rows.get(id)) else { continue };
+                let sent = c.all.iter().filter(|x| x.0 == *row).filter_map(|x| self.folders.iter().chain(&self.own).find(|f| Some(f.id) == x.2)).map(|f| f.path.clone()).collect();
+                out.insert(*row, (sent, boxes(e).into_iter().map(String::from).collect()));
+            }
+        }
+        Ok(out)
+    }
+
     /// Deletes for good what is in a bin and nowhere else. If it is somewhere else as well, it only leaves the bin, and the person is told where it stays.
-    async fn erase(&mut self, copy: &str, m: &DirtyMessage) -> Result<()> {
+    async fn erase(&mut self, copy: &str, m: &DirtyMessage, doubt: bool) -> Result<()> {
         let bins: Vec<String> = self.folders.iter().filter(|f| matches!(f.role, Role::Trash | Role::Spam)).map(|f| f.path.clone()).collect();
         let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
         let trash = self.folder(Role::Trash).clone();
-        // Where Ugot took it from, if the server has not heard yet that it was thrown away.
-        let from = self.folders.iter().chain(&self.own).find(|f| Some(f.id) == m.folder_id).map(|f| f.path.clone()).filter(|p| !bins.contains(&p.as_str()));
+        // Where Ugot took it from, if the server has not heard yet that it was thrown away. If it may have, or was seen in a bin when the line dropped, another app has put it back there.
+        let mut from = self.folders.iter().chain(&self.own).find(|f| Some(f.id) == m.folder_id).map(|f| f.path.clone()).filter(|p| !doubt && !m.erasing && !bins.contains(&p.as_str()));
         // Anything that changes between a look and what follows from it makes the look worthless.
         let mut last = String::from(t!("the mailbox is changing too fast to read"));
         for _ in 0..5 {
@@ -392,12 +448,16 @@ impl Worker<'_> {
             // Into the bin first, but only out of the one place where it was thrown away.
             if from.as_deref().is_some_and(|f| there == [f]) {
                 let state = self.jmap.one("Email/get", json!({ "ids": [], "properties": ["id"] })).await?;
+                self.moving(vec![(m.id, number(copy), Some(trash.id))])?;
                 let [r] = self.jmap.call([("Email/set", json!({ "ifInState": state["state"], "update": { copy: { "mailboxIds": { &trash.path: true } } } }))]).await?;
+                self.moved(&[m.id])?;
                 match r {
                     Err(e) if e == "stateMismatch" => continue,
                     r => { let v = said(r)?; if !v["updated"].as_object().is_some_and(|u| u.contains_key(copy)) { let why = &v["notUpdated"][copy]; return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]); } }
                 }
                 self.store.set_position(m.id, trash.id, Some(number(copy)))?;
+                // Found there again, another app has put it back.
+                from = None;
                 continue;
             }
             // A server never leaves a message without a mailbox, so if it has left the others meanwhile, this is refused and it stays in the bin.

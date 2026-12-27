@@ -173,8 +173,8 @@ impl Store {
                 c.execute("UPDATE messages SET role = 'archive' WHERE account_id = ? AND role = 'folder'", [old.id])?;
                 c.execute("DELETE FROM folders WHERE account_id = ?", [old.id])?;
                 c.execute("DELETE FROM remote WHERE account_id = ?", [old.id])?;
-                // With POP there is no server to tell.
-                c.execute("UPDATE messages SET uid = NULL, dirty = CASE WHEN ? THEN 0 ELSE dirty END WHERE account_id = ?", params![a.settings.protocol == Protocol::Pop, old.id])?;
+                // With POP there is no server to tell. -1: its place was on another server, until it is found on this one.
+                c.execute("UPDATE messages SET uid = NULL, traced = -1, dirty = CASE WHEN ? THEN 0 ELSE dirty END WHERE account_id = ?", params![a.settings.protocol == Protocol::Pop, old.id])?;
             }
             Ok(c.query_row(
             "INSERT INTO accounts (email, name, provider, auth, settings, labels) VALUES (?1, ?2, ?3, ?4, ?5, ?3 = 'google')
@@ -218,7 +218,7 @@ impl Store {
     /// Removes the account and its local mail. The caller deletes its secret.
     pub fn delete_account(&self, id: i64) -> Result<()> {
         self.write().execute("DELETE FROM accounts WHERE id = ?", [id])?;
-        self.write().execute("DELETE FROM settings WHERE key = ?", [format!("health:{id}")])?;
+        self.write().execute("DELETE FROM settings WHERE key IN (?, ?)", [format!("health:{id}"), crate::actions::copying_key(id)])?;
         self.emit(Event::Changed);
         Ok(())
     }

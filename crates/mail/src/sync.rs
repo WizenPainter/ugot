@@ -17,7 +17,7 @@ pub(crate) fn folder_kept(change: Option<ugot_core::FolderChange>, name: &str, w
     }
 }
 
-use ugot_core::{actions::DirtyMessage, folders::Adopted, now_ms, store::Lost, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
+use ugot_core::{actions::{Copying, DirtyMessage}, folders::Adopted, now_ms, store::Lost, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc},
@@ -226,6 +226,7 @@ impl Worker<'_> {
         trouble.map_or(Ok(()), |e| Err(Error::Server(e)))
     }
     async fn push_mail(&mut self, imap: &mut Imap, folders: &[Folder], trouble: &mut Option<String>) -> Result<()> {
+        self.finish_moves(imap, folders).await?;
         // Messages in the same place that want the same thing go in one command.
         let mut groups: BTreeMap<_, Vec<Placed>> = BTreeMap::new();
         let (gone, dirty): (Vec<_>, Vec<_>) = self.store.dirty(self.account.id)?.into_iter().partition(|m| m.role == Role::Gone);
@@ -246,7 +247,7 @@ impl Worker<'_> {
                 // It may only not be there yet.
                 if self.store.refilling(self.account.id, now_ms())? { self.missing.remove(&m.id); continue; }
                 // With no known place, it came from a server this account no longer uses. There is nothing to change here, and it may be the only copy.
-                if m.folder_id.is_none() { if !self.own.unsettled() { self.store.settle(m.id, m.version)?; } continue; }
+                if m.folder_id.is_none() { if self.own.unsettled() { self.again |= self.may_repeat(); } else { self.store.settle(m.id, m.version)?; } continue; }
                 if !mime::is_made_up(&m.message_id) { self.given_up(&m)?; continue; }
                 // Without an id it cannot be looked for, so it would wait for ever.
                 if let Some(f) = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned() { self.unsure(&f, [&(0, m)])?; }
@@ -270,7 +271,7 @@ impl Worker<'_> {
             if to.is_none() && role == Role::Spam { self.put_back(if imap.has("X-GM-EXT-1") { ugot_core::lang::tr(bins::HIDDEN_SPAM) } else { t!("it has no junk folder") }, &from, &all)?; continue; }
             let Some(to) = to else { self.put_back(t!("the folder is gone"), &from, &all)?; continue };
             for batch in all.chunks(200) {
-                match self.push_batch(imap, &from, &to, (seen, flagged), &labels, batch).await { Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); } r => r? }
+                match self.push_batch(imap, &from, &to, (seen, flagged), &labels, batch).await { Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); self.finish_moves(imap, folders).await?; } r => r? }
             }
         }
         self.erase_all(imap, folders, gone).await
@@ -281,7 +282,8 @@ impl Worker<'_> {
         if self.missing.entry(m.id).or_insert_with(Instant::now).elapsed() <= self.shared.services.pace.grace { return Ok(()); }
         self.store.clear_dirty(m.id, m.version)?;
         self.store.removed_elsewhere(m.id)?;
-        self.store.purged(m.id)?;
+        // Deleted for good only a moment ago, it still has to be looked for in every folder.
+        if m.role == Role::Gone { self.store.purged(m.id)?; }
         self.changed = true;
         Ok(())
     }
@@ -352,14 +354,17 @@ impl Worker<'_> {
         let copies = tag || !imap.has("MOVE");
         let (r, there) = if copies {
             let done = imap.copy_over(self.store, from, to, &batch, tag).await?;
+            if !tag { self.store.set_copying(from.account_id, &Default::default())?; }
             // Not again and again, or each time leaves one more copy.
             if let Some(why) = done.stuck { self.put_back(&why, from, batch)?; return Ok(arrived); }
             (done.reply, done.there)
         } else {
             let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
+            self.store.set_copying(from.account_id, &Copying { from: from.id, to: to.id, tries: self.store.copying(from.account_id).tries, all: batch.iter().map(|(u, m)| (m.id, *u, None)).collect(), ..Default::default() })?;
             let r = imap.run(Cmd::new(format!("UID MOVE {set} ")).string(&to.path)).await?;
             let (map, under) = (copied_uids(&r).unwrap_or_default(), copied_under(&r));
-            (r, map.into_iter().map(|(old, new)| (old, (new, under))).collect())
+            self.store.set_copying(from.account_id, &Default::default())?;
+            (r, map.into_iter().map(|(old, new)| (old, (new, under, true))).collect())
         };
         if !r.ok {
             if to.role == Role::Folder { self.own.look_again(); self.put_back(&r.text, from, batch)?; return Ok(arrived); }
@@ -369,13 +374,13 @@ impl Worker<'_> {
         }
         for p in batch {
             let (uid, m) = p;
-            if let Some((new, validity)) = there.get(uid).copied() {
-                self.store.set_place(m.id, to.id, Some(new), validity)?;
-                arrived.push((new, DirtyMessage { validity, folder_id: Some(to.id), uid: Some(new), ..m.clone() }));
+            if let Some((new, validity, named)) = there.get(uid).copied() {
+                if named { self.store.set_place(m.id, to.id, Some(new), validity)?; } else { self.store.set_found(m.id, to.id, new, validity)?; }
+                arrived.push((new, DirtyMessage { validity, traced: m.traced || !named, folder_id: Some(to.id), uid: Some(new), ..m.clone() }));
                 continue;
             }
-            // Whether the copy worked nobody can tell. The original is still where it was.
-            if copies { self.put_back(t!("the copy could not be found afterwards"), from, [p])?; continue; }
+            // Where the copy is nobody can tell. The original is still where it was.
+            if copies { self.store.put_back(m.id, m.version)?; self.look_in(to, 1)?; continue; }
             // With UIDPLUS, silence means that nothing was there to move, so another app was faster: find out where it is now, then try again.
             if imap.has("UIDPLUS") && !mime::is_made_up(&m.message_id) { self.store.set_position(m.id, from.id, None)?; self.again = self.may_repeat(); continue; }
             match locate(imap, to, &m.message_id).await? {
@@ -384,6 +389,69 @@ impl Worker<'_> {
             }
         }
         Ok(arrived)
+    }
+
+    /// The line dropped, or Ugot was closed, while messages were moved. What the server had said by then is finished. Of the rest nobody can tell
+    /// whether something in the other folder came from here, so that is left alone, and the person is told to look. They are moved once more, but
+    /// not again and again, because each time may leave a copy, and mail cannot be received before this is over.
+    async fn finish_moves(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
+        let mut c = self.store.copying(self.account.id);
+        if c == Copying::default() { return Ok(()); }
+        let of = |id| folders.iter().chain(&self.own.list).find(|f| f.id == id).cloned();
+        let all: Vec<Placed> = self.store.dirty(self.account.id)?.into_iter().filter(|m| m.folder_id == Some(c.from)).filter_map(|m| Some((m.uid?, m))).filter(|(u, m)| c.all.iter().any(|x| (x.0, x.1) == (m.id, *u))).collect();
+        let (Some(from), Some(to), false) = (of(c.from), of(c.to), all.is_empty()) else { return Ok(self.store.set_copying(self.account.id, &Default::default())?) };
+        let all: Vec<&Placed> = all.iter().collect();
+        c.tries += 1;
+        self.store.set_copying(self.account.id, &c)?;
+        let (mut look, mut stop) = (vec![], c.tries > 2);
+        if !stop {
+            match self.finish(imap, &from, &to, &all, &c).await {
+                Err(Error::Server(e)) if !imap.lost => { log::warn!("account {}: a move could not be finished: {e}", self.account.id); stop = true; }
+                r => look = r?,
+            }
+        }
+        if stop {
+            if c.next.is_some() && c.tries < 4 { imap.unmark(&from, &all).await?; }
+            look = all;
+        }
+        let n = look.len();
+        // The second time as well: then it stays where it is.
+        if stop || c.tries > 1 { for (_, m) in look { self.store.put_back(m.id, m.version)?; } }
+        self.look_in(&to, n)?;
+        // How often it was tried counts until they have arrived.
+        Ok(self.store.set_copying(self.account.id, &if stop { Copying::default() } else { Copying { tries: c.tries, ..Default::default() } })?)
+    }
+    fn look_in(&mut self, to: &Folder, n: usize) -> Result<()> {
+        if n > 0 {
+            let name = match to.role.name() { Some(n) => n.into(), None => self.store.user_folders()?.into_iter().find(|f| f.id == to.id).map_or(to.path.clone(), |f| f.name) };
+            self.took_back(n!(n, "It is not certain whether {n} message was moved. Please look in “{name}”: it may be there twice, or only there", "It is not certain whether {n} messages were moved. Please look in “{name}”: they may be there twice, or only there"));
+            self.changed = true;
+        }
+        Ok(())
+    }
+    /// Returns those that may have left something in the other folder.
+    async fn finish<'b>(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, all: &[&'b Placed], c: &Copying) -> Result<Vec<&'b Placed>> {
+        let r = imap.resume(self.store, from, to, all, c).await?;
+        let (done, rest): (Vec<_>, Vec<_>) = all.iter().copied().zip(r.there).partition(|(p, _)| r.done.contains_key(&p.0));
+        if let Some(why) = r.stuck { self.put_back(&why, from, done.into_iter().map(|x| x.0))?; } else { for ((u, m), _) in done { self.store.set_place(m.id, to.id, Some(r.done[u]), Some(c.validity))?; } }
+        // Moved by the server they are either gone from there or were never touched.
+        let rest: Vec<(&Placed, There)> = rest.into_iter().filter(|(_, t)| c.next.is_some() || *t == There::Nothing).collect();
+        if rest.is_empty() { return Ok(vec![]); }
+        let found = imap.everywhere(std::slice::from_ref(to), &rest.iter().map(|(p, _)| p.1.message_id.clone()).collect()).await?;
+        imap.enter(&to.path).await?;
+        let next = c.next.filter(|_| imap.validity == Some(c.validity)).unwrap_or(1);
+        let other = rest.iter().any(|(p, _)| mime::is_made_up(&p.1.message_id)) && imap.search(Cmd::new(format!("UID {next}:*"))).await?.iter().any(|u| *u >= next);
+        let mut look = vec![];
+        for (p, t) in rest {
+            let m = &p.1;
+            let new: Vec<_> = found.get(&m.message_id).into_iter().flatten().filter(|x| x.2 >= next).collect();
+            if new.is_empty() && !(other && mime::is_made_up(&m.message_id)) { continue; }
+            let wants = |f: &Folder| m.role == f.role && (f.role != Role::Folder || m.filed.iter().any(|x| x.0 == f.id && x.1 >= 0));
+            // It went, and it is wanted where one with its id is now. Nothing has to be moved for that, least of all another one with its id.
+            if let (There::Nothing, true, [.., (_, validity, uid)]) = (t, wants(to), &new[..]) { self.store.set_found(m.id, to.id, *uid, *validity)?; continue; }
+            if t != There::Nothing || wants(from) { look.push(p); }
+        }
+        Ok(look)
     }
 
     /// Takes labels off messages, once each was seen where it is. If the line drops before that, the messages still wait and this is done over.

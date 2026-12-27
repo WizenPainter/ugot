@@ -76,6 +76,10 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       return { oldState: a.sinceState, newState: `${from + part.length}`, hasMoreChanges: from + part.length < changes.length, created: of('created'), updated: of('updated'), destroyed: of('destroyed') }
     },
     'Email/set': async (a) => {
+      if (o.broken) fail('serverFail')
+      if ((a.update || a.destroy) && o.loseAll === 2) throw 'vanish'
+      // The line drops at the n-th change, which is not carried out. A while later, so that a test can close the gate.
+      if ((a.update || a.destroy) && o.loseAt && !--o.loseAt) { await new Promise((r) => setTimeout(r, o.loseAfter ?? 700)); throw 'vanish' }
       // What another app does at the worst moment, after the look and before the erasing.
       if (a.destroy && o.between) { const [id, p] = o.between; o.between = null; for (const e of byId(id)) patch(e, p) }
       if (a.ifInState != null && a.ifInState !== `${changes.length}`) fail('stateMismatch')
@@ -83,7 +87,8 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       const no = {}
       for (const id of a.destroy ?? []) if (o.refuse) no[id] = { type: 'forbidden', description: o.refuse }; else if (emails.delete(id)) changed('destroyed', id); else no[id] = { type: 'notFound' }
       // Done, but the answer gets lost.
-      if (a.destroy && o.vanish) { o.vanish = false; throw 'vanish' }
+      if ((a.update || a.destroy) && o.loseAll) throw 'vanish'
+      if (a.destroy && o.vanish || a.update && o.lose) { o.vanish = o.lose = false; throw 'vanish' }
       return { updated, notUpdated, destroyed: a.destroy?.filter((id) => !no[id]) ?? null, notDestroyed: Object.keys(no).length ? no : null }
     },
     'Email/import': async (a) => { const [created, notCreated] = await each(a.emails, async (_k, v) => { const b = blobs.get(v.blobId) ?? fail('blobNotFound'); return { id: await add(b.toString('latin1'), v.mailboxIds, v.keywords, Date.now()) } }); return { created, notCreated } },
@@ -135,7 +140,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
   const byId = (id) => [...emails.values()].filter((e) => e.messageId === id)
   const box = (name) => boxes.find((b) => b.name === name)?.id
   const ops = {
-    jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); Object.assign(o, { refuse: null, vanish: false, between: null }) },
+    jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); Object.assign(o, { refuse: null, vanish: false, lose: false, between: null }) },
     jmapEverything: () => [...emails.values()].map((e) => [Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name), blobs.get(e.blobId).toString('latin1')]),
     // What another app does to one message, known by what is in it. Tells whether it was there.
     jmapShift: ({ from, has, to, both }) => {

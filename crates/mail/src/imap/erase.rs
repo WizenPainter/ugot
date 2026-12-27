@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::mime;
-use ugot_core::{actions::DirtyMessage, Folder, Role, Store};
+use ugot_core::{actions::{Copying, DirtyMessage}, Folder, Role, Store};
 
 /// A changed message and its number on the server.
 pub type Placed = (u32, DirtyMessage);
@@ -27,9 +27,14 @@ pub struct Proof { path: String, validity: u32, uids: Vec<u32>, /// Those that a
 pub struct Kept { path: String, all: HashMap<String, (String, DirtyMessage)> }
 
 /// What came of moving messages without MOVE.
-pub struct Moved { pub reply: Reply, /// Those that certainly arrived, by their old number, with the new one and its UIDVALIDITY.
-    pub there: HashMap<u32, (u32, Option<u32>)>, /// They were copied, but the server will not erase the originals.
+pub struct Moved { pub reply: Reply, /// Those that arrived, by their old number, with the new one and its UIDVALIDITY, and whether the server named it or it was found by its id.
+    pub there: HashMap<u32, (u32, Option<u32>, bool)>, /// They were copied, but the server will not erase the originals.
     pub stuck: Option<String> }
+
+/// What is known of a move after the line dropped.
+pub struct Resumed { /// What is where they were.
+    pub there: Vec<There>, /// Those whose copy is certain, by their old number, with the new one. Their originals are gone, unless `stuck`.
+    pub done: HashMap<u32, u32>, pub stuck: Option<String> }
 
 /// Whether this erases, or prepares it.
 pub(super) fn erases(cmd: &[Vec<u8>]) -> bool {
@@ -129,17 +134,25 @@ impl Imap {
         self.enter(&from.path).await?;
         let validity = self.validity;
         let set = uid_set(&all.iter().map(|x| x.0).collect::<Vec<_>>());
+        let (next, was) = before.unwrap_or((1, 0));
+        let mut note = Copying { from: from.id, to: to.id, next: Some(next), validity: was, tries: store.copying(from.account_id).tries, all: all.iter().map(|(u, m)| (m.id, *u, None)).collect() };
+        if !leave { store.set_copying(from.account_id, &note)?; }
         let reply = self.run(Cmd::new(format!("UID COPY {set} ")).string(&to.path)).await?;
         let mut there = HashMap::new();
         if !reply.ok { return Ok(Moved { reply, there, stuck: None }); }
         let (map, under) = (copied_uids(&reply).unwrap_or_default(), copied_under(&reply));
+        if let Some(under) = under.filter(|_| !leave) {
+            note.validity = under;
+            for x in &mut note.all { x.2 = map.get(&x.1).map(|n| i64::from(*n)); }
+            store.set_copying(from.account_id, &note)?;
+        }
         for (uid, m) in all {
-            if let Some(new) = map.get(uid) { there.insert(*uid, (*new, under)); continue; }
+            if let Some(new) = map.get(uid) { there.insert(*uid, (*new, under, true)); continue; }
             let Some((next, was)) = before.filter(|_| !mime::is_made_up(&m.message_id) && m.message_id.is_ascii()) else { continue };
             self.enter(&to.path).await?;
             if self.validity != Some(was) { continue; }
-            let found = self.search(Cmd::new("HEADER Message-ID ").string(&m.message_id)).await?.into_iter().rfind(|u| *u >= next);
-            if let Some(new) = found { there.insert(*uid, (new, self.validity)); }
+            let found = match self.search(Cmd::new("HEADER Message-ID ").string(&m.message_id)).await { Err(Error::Server(_)) if !self.lost => None, r => r?.into_iter().rfind(|u| *u >= next) };
+            if let Some(new) = found { there.insert(*uid, (new, self.validity, false)); }
         }
         let mut stuck = None;
         if !leave && !there.is_empty() {
@@ -148,6 +161,32 @@ impl Imap {
             stuck = self.erase(store, Proof { path: from.path.clone(), validity: validity.unwrap_or(0), uids: there.keys().copied().collect(), rows: vec![] }).await?;
         }
         Ok(Moved { reply, there, stuck })
+    }
+
+    /// The line dropped while these were moved. Only a copy that the server named itself is certain, if it is still there: then the original goes.
+    /// Any other stays, and is no longer marked as deleted.
+    pub async fn resume(&mut self, store: &Store, from: &Folder, to: &Folder, all: &[&Placed], note: &Copying) -> Result<Resumed> {
+        let named: Vec<(u32, Placed)> = all.iter().filter_map(|(old, m)| {
+            let new = note.all.iter().find(|x| (x.0, x.1) == (m.id, *old))?.2?;
+            Some((*old, (new as u32, DirtyMessage { validity: Some(note.validity), traced: false, ..m.clone() })))
+        }).collect();
+        let copies = if named.is_empty() { vec![] } else { self.recognise(store, to, &named.iter().map(|x| &x.1).collect::<Vec<_>>()).await? };
+        let mut done: HashMap<u32, u32> = named.iter().zip(copies).filter(|(_, t)| *t == There::Same).map(|((old, (new, _)), _)| (*old, *new)).collect();
+        let there = self.recognise(store, from, all).await?;
+        let (sure, stay): (Vec<&Placed>, Vec<&Placed>) = all.iter().zip(&there).filter(|(_, t)| **t == There::Same).map(|(p, _)| *p).partition(|p| done.contains_key(&p.0));
+        let sure: Vec<u32> = sure.into_iter().map(|p| p.0).collect();
+        done.retain(|u, _| sure.contains(u) || all.iter().zip(&there).any(|((x, _), t)| x == u && *t == There::Nothing));
+        if note.next.is_some() { self.unmark(from, &stay).await?; }
+        let stuck = self.erase(store, Proof { path: from.path.clone(), validity: self.validity.unwrap_or(0), uids: sure, rows: vec![] }).await?;
+        Ok(Resumed { there, done, stuck })
+    }
+    /// These stay, so no other app may erase them because of a mark that Ugot has left.
+    pub async fn unmark(&mut self, f: &Folder, all: &[&Placed]) -> Result<()> {
+        if all.is_empty() { return Ok(()); }
+        self.enter(&f.path).await?;
+        let uids: Vec<u32> = all.iter().filter(|(_, m)| m.validity.is_some() && m.validity == self.validity).map(|x| x.0).collect();
+        if !uids.is_empty() { self.send(Cmd::new(format!("UID STORE {} -FLAGS.SILENT (\\Deleted)", uid_set(&uids)))).await?; }
+        Ok(())
     }
 
     /// Looks at messages where they are kept, so that a label can be taken off them. Only those that are there.

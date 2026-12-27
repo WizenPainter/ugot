@@ -40,6 +40,8 @@ const gate = async (name, port, busy) => {
   g.port = await listen(g.server)
   return g.port
 }
+// How often the line was dropped for longer.
+let cuts = 0
 const setGate = async ({ what, mode }) => {
   for (const name of what ? [what] : Object.keys(gates)) {
     const g = gates[name], was = g.mode
@@ -98,6 +100,7 @@ const asBridge = (line, open) => {
 // Sits in front of the server to record what the client says and to cut its line.
 let log = []
 let refuse = null // [command, answer, only in this folder]
+let before = null // [command, folder, mail]: another app puts it there just before the server hears this command, once
 const sockets = new Set()
 const front = net.createServer((c) => {
   const s = net.connect(realPort, '127.0.0.1')
@@ -108,9 +111,10 @@ const front = net.createServer((c) => {
     for (const l of lines) open = l.match(/^\S+ (?:SELECT|EXAMINE) "(.*)"$/)?.[1] ?? open
     const own = opt.bridge && lines.map((l) => asBridge(l, open)).find(Boolean)
     if (own) return c.write(own)
+    if (before && lines.some((l) => new RegExp(`^\\S+ (?:${before[0]})`).test(l))) { const [, path, raw] = before; before = null; return ops.append({ path, raw }).then(() => s.write(d)) }
     const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
-    // The line drops when this is asked, before or after the server does it. With CUT DOWN there is no other line until the gate opens.
-    if (no && refuse[1].startsWith('CUT')) { const after = refuse[1] === 'CUT AFTER'; if (refuse[1] === 'CUT DOWN') setGate({ what: 'imap', mode: 'down' }); refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(() => c.destroy(), 100) } return c.destroy() }
+    // The line drops when this is asked, before or after the server does it. With DOWN there is no other line until the gate opens.
+    if (no && refuse[1].startsWith('CUT')) { const after = refuse[1].startsWith('CUT AFTER'), down = refuse[1].endsWith('DOWN'), cut = async () => { c.destroy(); if (down) { await setGate({ what: 'imap', mode: 'down' }); cuts += 1 } }; if (!refuse[1].endsWith('ALWAYS')) refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(cut, 100) } return cut() }
     // An answer of its own.
     if (no && refuse[1].startsWith('* ')) return c.write(`${refuse[1]}\r\n${no.split(' ')[0]} OK FETCH\r\n`)
     no ? c.write(`${no.split(' ')[0]} ${refuse[1]}\r\n`) : s.write(d)
@@ -118,6 +122,7 @@ const front = net.createServer((c) => {
   c.on('end', () => s.end())
   // Bridge says what it is before anything else.
   if (opt.bridge) s.once('data', (d) => { c.write(d.toString('latin1').replace('Hoodiecrow ready for rumble', 'Proton Mail Bridge 03.23.01 - gluon session ID 1'), 'latin1'); s.pipe(c) })
+  else if (opt.nocopyuid) s.on('data', (d) => c.write(d.toString('latin1').replace(/\[COPYUID [^\]]*\] ?/g, ''), 'latin1'))
   else s.pipe(c)
   for (const [a, b] of [[c, s], [s, c]]) { a.on('error', () => b.destroy()); a.on('close', () => { b.destroy(); sockets.delete(c) }) }
 })
@@ -254,13 +259,22 @@ const other = async (path, f) => {
   await c.connect()
   try { if (path) await c.mailboxOpen(path); return await f(c) } finally { await c.logout() }
 }
-const emptied = {}
+const emptied = {}, hidden = {}
 const byId = (id) => ({ header: { 'message-id': id } })
 const ops = {
   append: ({ path, raw }) => other(null, async (c) => { await c.append(path, Buffer.from(raw, 'latin1')) }),
   list: ({ path }) => other(path, async (c) => c.mailbox.exists ? (await c.fetchAll('1:*', { uid: true, envelope: true, flags: true })).map((m) => ({ id: m.envelope.messageId ?? '', uid: m.uid, flags: [...m.flags] })) : []),
   flag: ({ path, id, flag }) => other(path, (c) => c.messageFlagsAdd(byId(id), [flag])),
   move: ({ path, id, to }) => other(path, async (c) => { await c.messageMove(byId(id), to) }),
+  copy: ({ path, id, to }) => other(path, async (c) => { await c.messageCopy(byId(id), to) }),
+  moveUid: ({ path, uid, to }) => other(path, async (c) => { await c.messageMove(`${uid}`, to, { uid: true }) }),
+  // The server gives copies a new time of arrival.
+  redate: ({ path }) => { for (const m of imap.getMailbox(path).messages) m.internaldate = imap.formatInternalDate(new Date(new Date(m.internaldate.replace(/^(\d+)-(\w+)-(\d+)/, '$1 $2 $3')).getTime() + 1234000)) },
+  // Its mail shows only later, under the numbers it has.
+  hide: ({ path }) => { const box = imap.getMailbox(path); hidden[path] = box.messages; box.messages = [] },
+  show: ({ path }) => { const box = imap.getMailbox(path); box.messages = [...(hidden[path] ?? []), ...box.messages]; for (const s of sockets) s.destroy() },
+  // Another app erases what is marked.
+  expunge: ({ path }) => { const box = imap.getMailbox(path); box.messages = box.messages.filter((m) => !m.flags.includes('\\Deleted')); for (const s of sockets) s.destroy() },
   delete: ({ path, id }) => other(path, (c) => c.messageDelete(byId(id))),
   folders: () => other(null, async (c) => (await c.list()).map((l) => l.path)),
   make: ({ path }) => other(null, async (c) => { await c.mailboxCreate(path) }),
@@ -300,9 +314,9 @@ const ops = {
   // Every message in every folder.
   everything: () => Object.values(imap.folderCache).flatMap((f) => (f.messages ?? []).map((m) => [[f.path], m.raw.toString()])),
   // What another app does to one message, known by what is in it. Tells whether it was there.
-  shift: ({ path, has, to }) => other(path, async (c) => {
+  shift: ({ path, has, to, copy }) => other(path, async (c) => {
     const uid = imap.getMailbox(path).messages.find((m) => m.raw.toString().includes(has))?.uid
-    return uid ? !!(await c.messageMove(`${uid}`, to, { uid: true })) && imap.getMailbox(to).messages.some((m) => m.raw.toString().includes(has)) : false
+    return uid ? !!(await c[copy ? 'messageCopy' : 'messageMove'](`${uid}`, to, { uid: true })) && imap.getMailbox(to).messages.some((m) => m.raw.toString().includes(has)) : false
   }),
   raws: ({ path }) => imap.getMailbox(path)?.messages.map((m) => m.raw.toString()) ?? null,
   // Everything is numbered anew, and comes back bit by bit: `n` more messages, the latest first. As Bridge does after it lost its cache.
@@ -314,8 +328,10 @@ const ops = {
   },
   drop: () => { for (const s of sockets) s.destroy() },
   gate: setGate,
+  cuts: () => cuts,
   tries: ({ what }) => gates[what].tries,
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
+  before: ({ command, path, raw }) => { before = [command, path, raw] },
   cert: ({ name }) => { for (const t of encrypted) t.setSecureContext(cert(name)); smtp.updateSecureContext(cert(name)) },
   ...jmap.ops,
   popAdd: ({ id, raw }) => { pop.box.push({ id, raw }) },

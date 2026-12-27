@@ -491,6 +491,17 @@ impl Store {
             Ok(())
         })
     }
+    /// To be deleted for good, but nobody knows where it is. So it stays, is looked for, and shown where it turns up.
+    /// False if its place was on a server that this account no longer uses: then it is gone. With labels as well, because there nobody looks for it,
+    /// and it would come back in the archive each time.
+    pub fn unplaced(&self, id: i64) -> Result<bool> {
+        self.transact(|c| {
+            if c.execute("DELETE FROM messages WHERE id = ? AND role = 'gone' AND (traced < 0 OR (SELECT labels FROM accounts a WHERE a.id = account_id))", [id])? > 0 { return Ok(false); }
+            c.execute(&format!("UPDATE messages SET role = CASE WHEN (SELECT labels FROM accounts a WHERE a.id = account_id) THEN 'archive' ELSE 'folder' END, dirty = 0, {} WHERE id = ? AND role = 'gone'", crate::actions::ANEW), [id])?;
+            refile(c, id, Role::Folder, None)?;
+            Ok(true)
+        })
+    }
     pub fn set_adrift(&self, id: i64) -> Result<()> {
         self.transact(|c| {
             if c.execute("UPDATE messages SET folder_id = NULL, uid = NULL, role = 'folder' WHERE id = ? AND dirty = 0", [id])? > 0 { c.execute(&format!("DELETE FROM filed WHERE message_id = ? AND {PLACE}"), [id])?; }

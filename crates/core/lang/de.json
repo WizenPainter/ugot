@@ -535,6 +535,10 @@
  "It installs nothing by itself.": "Es installiert nichts von selbst.",
  "It is 16 letters long, and changing your Google password cancels it.": "Es hat 16 Buchstaben, und wenn du dein Google-Passwort änderst, wird es ungültig.",
  "It is at the end of what the setup printed, and in the log of the server. It works once.": "Er steht am Ende dessen, was die Einrichtung ausgegeben hat, und im Protokoll des Servers. Er gilt einmal.",
+ "It is not certain whether {n} messages were moved. Please look in “{name}”: they may be there twice, or only there": [
+  "Es ist nicht sicher, ob {n} Nachricht verschoben wurde. Bitte sieh in „{name}“ nach: Sie ist dort vielleicht doppelt oder nur noch dort",
+  "Es ist nicht sicher, ob {n} Nachrichten verschoben wurden. Bitte sieh in „{name}“ nach: Sie sind dort vielleicht doppelt oder nur noch dort"
+ ],
  "It may also manage the server": "Es darf auch den Server verwalten",
  "It needs you to sign in again.": "Du musst dich neu anmelden.",
  "It waits in the outbox: sending does not work right now": "Sie wartet im Postausgang: Senden geht gerade nicht",
@@ -1660,7 +1664,6 @@
  "take its name away": "Namen entfernen",
  "the JMAP address has moved. Add the account again to find it": "die JMAP-Adresse ist umgezogen. Füge das Konto neu hinzu, um sie zu finden",
  "the account it is in": "seinem eigenen Konto",
- "the copy could not be found afterwards": "die Kopie war danach nicht zu finden",
  "the copy could not be read back": "die Kopie ließ sich nicht wieder lesen",
  "the database is busy": "die Datenbank ist beschäftigt",
  "the database key is damaged": "der Schlüssel der Datenbank ist beschädigt",

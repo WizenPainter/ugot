@@ -4,29 +4,37 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 @font-face{font-family:Grotesk;src:url(/grotesk.woff2) format("woff2");font-weight:300 900;font-display:swap}
-body{margin:0;background:#fff;color:#1C1713;font:18px/1.6 Grotesk,system-ui,sans-serif}main{max-width:40em;margin:0 auto;padding:48px 24px 96px}
-h1{font-size:40px;line-height:1.1;margin:32px 0 8px}h2{font-size:22px;margin:40px 0 8px}p{margin:0 0 12px}a{color:inherit}.when{opacity:.7}
+:root{color-scheme:light dark}body{margin:0;background:#fff;color:#1C1713;font:18px/1.6 Grotesk,system-ui,sans-serif}main{max-width:40em;margin:0 auto;padding:48px 24px 96px}
+h1{font-size:40px;line-height:1.1;margin:32px 0 8px}h2{font-size:22px;margin:40px 0 8px}p{margin:0 0 12px}a{color:inherit}.when{opacity:.7}:focus-visible{outline:3px solid #ee4b2b;outline-offset:3px}@media(prefers-color-scheme:dark){body{background:#15110e;color:#f6f1ec}}
 </style></head><body><main>
 <p><a href="/">Ugot</a></p>
 <h1>Support</h1>
 <p>Write to <!--email_off--><a href="mailto:hello@ugotmai.co">hello@ugotmai.co</a><!--/email_off-->. Say which mail provider you use, and which system you have. Please never send a password.</p>
 <p>Found a bug, or have an idea? You can also <a href="https://github.com/WizenPainter/ugot/issues">open an issue on GitHub</a>. Everyone can read it, so leave out anything private.</p>
 <h2>Gmail does not accept my password</h2>
-<p>Choose “Sign in with Google”, and you sign in on Google’s own page in your browser. Google is still checking Ugot, so it shows a warning first and lets in a limited number of people for now.</p>
-<p>If that does not work, use an app password instead of your normal one. Turn on 2-Step Verification in your Google account, make an app password at <a href="https://myaccount.google.com/apppasswords">myaccount.google.com/apppasswords</a>, and paste it into Ugot.</p>
+<p>On the Mac, choose “Sign in with Google”, and you sign in on Google’s own page in your browser. Google is still checking Ugot, so it shows a warning first and lets in a limited number of people for now.</p>
+<p>On Windows and Linux, or if that does not work, use an app password instead of your normal one. Turn on 2-Step Verification in your Google account, make an app password at <a href="https://myaccount.google.com/apppasswords">myaccount.google.com/apppasswords</a>, and paste it into Ugot.</p>
 <h2>Why other providers want a step more</h2>
-<p>iCloud, Yahoo and others want an app password. Some, such as GMX, WEB.DE and Naver, keep other mail apps out until you allow them in their settings. That is the provider’s rule. Ugot shows it when you add the account, with a link to the provider’s own page.</p>
+<p>iCloud, Yahoo and others want an app password. Some, such as GMX, WEB.DE and Naver, keep other mail apps out until you allow them in their settings. That is the provider’s rule. On the Mac, Ugot shows it when you add the account, with a link to the provider’s own page.</p>
 <h2>Proton Mail</h2>
-<p>Proton lets other mail apps in only through its own app, <a href="https://proton.me/mail/bridge">Proton Mail Bridge</a>, and only on a paid plan. Install Bridge, sign in to it, and give Ugot the password that Bridge shows, not your Proton password. Bridge answers only on the computer it runs on, while that is on and awake. Phones and other computers cannot use it.</p>
+<p>Proton lets other mail apps in only through its own app, <a href="https://proton.me/mail/bridge">Proton Mail Bridge</a>, and only on a paid plan. In Ugot this works on the Mac, from version 0.1.4. Install Bridge, sign in to it, and give Ugot the password that Bridge shows, not your Proton password. Bridge answers only on the computer it runs on, while that is on and awake. Phones and other computers cannot use it.</p>
 <!-- server:start -->
 <p>For other devices you can run Bridge on a machine of your own that stays on, with the open source <a href="https://github.com/WizenPainter/ugot/tree/main/server">Ugot Server</a>. This is early. Whoever runs it can read the mail, because Bridge decrypts it there.</p>
 <!-- server:end -->
 <h2>Tuta, HEY and plans without IMAP</h2>
 <p>Tuta and HEY offer no way in for other mail apps, so Ugot cannot open them. The same goes for the free plans of Proton and mail.com, new free accounts at Zoho, and Fastmail’s Basic plan.</p>
+<h2>New mail does not arrive</h2>
+<p>Click the line with the dot at the bottom of the sidebar. It opens Sync status. Press “Check all”, and Ugot asks every account and says what came of it. “Copy report” copies servers, states and times for us, without addresses, passwords or mail.</p>
+<h2>Update Ugot on the Mac</h2>
+<p>Click “Update” at the bottom of the sidebar when it is there, or press “Check for updates”. From version 0.1.4 that button is in Settings, under General, next to your version. Older versions have it in the command palette.</p>
+<p>Ugot copies its database before it changes it, and keeps the copy on your computer for up to six weeks. After the update to 0.1.4, older versions of Ugot cannot open the database any more.</p>
+<p>If you use a mailbox on your own domain, please update before you empty its Trash. Version 0.1.4 makes sure that it erases the right message. Mail without an ID of its own that has been in the Trash since before may have to be deleted at your provider.</p>
+<h2>Windows and Linux</h2>
+<p>Both are in beta, at version 0.1.3. They are in English and do not update themselves. The <a href="/#new">new things in 0.1.4</a> are only on the Mac so far.</p>
 <h2>My message did not go out at the time I chose</h2>
 <p>Your computer sends it, so it must be awake with Ugot open. If it is up to 3 hours late, it goes out as soon as Ugot runs again. Later than that, Ugot asks you first.</p>
 <h2>Find any command</h2>
-<p>Press Command-K, or Ctrl-K on Windows and Linux, and type what you want to do. Every shortcut can be changed in Settings.</p>
+<p>Press Command-K, or Ctrl-K on Windows and Linux, and type what you want to do. Press ? to see all shortcuts. Each one can be changed in Settings.</p>
 <h2>A translation sounds wrong</h2>
 <p>AI made the translations, and native speakers have not reviewed them yet. Write to us with a better wording, or <a href="https://github.com/WizenPainter/ugot/tree/main/crates/core/lang">correct the file on GitHub</a>.</p>
 <h2>Remove an account</h2>

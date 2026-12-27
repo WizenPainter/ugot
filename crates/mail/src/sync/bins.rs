@@ -48,8 +48,7 @@ impl Worker<'_> {
         let (mut placed, mut lost) = (BTreeMap::<i64, Vec<Placed>>::new(), vec![]);
         for m in gone {
             match (m.folder_id, m.uid) {
-                // It came from a server that this account no longer uses.
-                (None, _) if !refilling => self.store.purged(m.id)?,
+                (None, _) if !refilling => self.nowhere(&m)?,
                 // More with its id may still turn up.
                 (Some(_), Some(_)) if m.traced && refilling => {}
                 (Some(f), Some(uid)) => placed.entry(f).or_default().push((uid, m)),
@@ -76,6 +75,12 @@ impl Worker<'_> {
         Ok(())
     }
 
+    /// Another app moved it, and Ugot has not found it yet. The person is told, unless it was on a server that this account no longer uses.
+    fn nowhere(&mut self, m: &DirtyMessage) -> Result<()> {
+        if self.store.unplaced(m.id)? { self.took_back(not_accepted(t!("it can no longer be told apart from other mail"), 1)); }
+        self.changed = true;
+        Ok(())
+    }
     /// Those without a known number. Only in a bin may one be found that is then erased. Anywhere else somebody has rescued it.
     async fn find_again(&mut self, imap: &mut Imap, folders: &[Folder], bins: &[Folder], lost: Vec<DirtyMessage>, refilling: bool) -> Result<()> {
         if lost.is_empty() { return Ok(()); }
@@ -86,7 +91,7 @@ impl Worker<'_> {
             match twins.get(&m.message_id).map(Vec::as_slice) {
                 Some([(f, validity, uid)]) if !m.erasing => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
                 Some([(f, ..), ..]) => { let bin = bins.iter().find(|b| b.id == *f).cloned().expect("only bins were asked"); self.unsure(&bin, [&(0, m)])?; }
-                _ if mime::is_made_up(&m.message_id) => if let Some(f) = from { self.unsure(&f, [&(0, m)])?; } else { self.store.purged(m.id)?; },
+                _ if mime::is_made_up(&m.message_id) => if let Some(f) = from { self.unsure(&f, [&(0, m)])?; } else { self.nowhere(&m)?; },
                 _ => nowhere.push(m),
             }
         }

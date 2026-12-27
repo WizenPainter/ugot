@@ -9127,7 +9127,7 @@ dependencies = [
 
 [[package]]
 name = "ugot"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -9163,7 +9163,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-ai"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "ego-tree",
@@ -9180,7 +9180,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9201,7 +9201,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-mail"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "futures-executor",
@@ -9235,7 +9235,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-mcp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "rmcp",
  "schemars",
@@ -9249,7 +9249,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-page"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -9257,7 +9257,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-page-linux"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairo-rs",
  "gdk",
@@ -9270,7 +9270,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-say"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "unarray"
