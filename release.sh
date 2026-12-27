@@ -11,7 +11,7 @@ V=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/'); NOTES="notes
 [ -z "$(git status --porcelain)" ] || { echo "Commit first"; exit 1; }
 git fetch -q origin main; [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "Push first"; exit 1; }
 ! gh release view "v$V" -R $REPO >/dev/null 2>&1 || { echo "$V is already out: raise the version in Cargo.toml"; exit 1; }
-UGOT_UNIVERSAL=1 ./make_app.sh
+UGOT_TRIAL= UGOT_UNIVERSAL=1 ./make_app.sh
 [ "$(lipo -archs Ugot.app/Contents/MacOS/ugot | wc -w | tr -d ' ')" = 2 ] || { echo "Not for both kinds of Mac"; exit 1; }
 ./make_dmg.sh
 xcrun stapler validate -q "Ugot-$V.dmg"; spctl -a -t open --context context:primary-signature "Ugot-$V.dmg"

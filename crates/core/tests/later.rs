@@ -62,7 +62,7 @@ fn only_a_person_answers() {
     let t = b.add(b.mail(Role::Sent, "1", &["0"], b.t));
     b.s.remind(t, b.t + D).unwrap();
     let left = || b.s.reminders().unwrap().len();
-    let away = IncomingMessage { extra: Extra { automatic: Automatic::Reply, utc_offset: None }, ..b.mail(Role::Inbox, "away", &["1"], b.t + H) };
+    let away = IncomingMessage { extra: Extra { automatic: Automatic::Reply, utc_offset: None, ..Extra::default() }, ..b.mail(Role::Inbox, "away", &["1"], b.t + H) };
     b.add(away);
     assert_eq!(left(), 1, "out of office");
     b.s.ingest(&b.mail(Role::Spam, "junk", &["1"], b.t + H)).unwrap();
@@ -83,7 +83,7 @@ fn a_bounce_brings_it_back_at_once() {
     let b = Mailbox::new(Provider::Imap);
     let t = b.add(b.mail(Role::Sent, "1", &[], b.t));
     b.s.remind(t, b.t + 5 * D).unwrap();
-    b.add(IncomingMessage { from: Address::new("", "mailer-daemon@test.dev"), extra: Extra { automatic: Automatic::Bounce, utc_offset: None }, ..b.mail(Role::Inbox, "b", &["1"], b.t + 1) });
+    b.add(IncomingMessage { from: Address::new("", "mailer-daemon@test.dev"), extra: Extra { automatic: Automatic::Bounce, utc_offset: None, ..Extra::default() }, ..b.mail(Role::Inbox, "b", &["1"], b.t + 1) });
     let due = b.s.wake_reminders(now_ms()).unwrap();
     assert!(due.len() == 1 && due[0].bounced && b.inbox() == [t]);
 }
@@ -165,7 +165,7 @@ fn a_planned_message_that_is_too_late_waits_for_the_users_word() {
 #[test]
 fn remembers_where_someone_writes_from() {
     let b = Mailbox::new(Provider::Imap);
-    let from = |id: &str, o, date, list| { b.add(IncomingMessage { list_id: list, extra: Extra { utc_offset: Some(o), automatic: Automatic::No }, ..b.mail(Role::Inbox, id, &[], date) }); b.s.offset_of("Ana@people.dev").unwrap().map(|o| o.0) };
+    let from = |id: &str, o, date, list| { b.add(IncomingMessage { list_id: list, extra: Extra { utc_offset: Some(o), automatic: Automatic::No, ..Extra::default() }, ..b.mail(Role::Inbox, id, &[], date) }); b.s.offset_of("Ana@people.dev").unwrap().map(|o| o.0) };
     assert_eq!(from("1", 0, 10, false), None, "UTC says nothing");
     assert_eq!(from("2", 480, 20, false), Some(480));
     assert_eq!(from("3", 60, 15, false), Some(480), "older");

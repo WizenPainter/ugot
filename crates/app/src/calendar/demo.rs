@@ -1,0 +1,78 @@
+//! Made-up weeks for `ugot --demo`, around today: calendars of Ugot's own and of a service, which knows the guests of one event.
+
+use super::{date, moment, spot, whole};
+use crate::zones::Zone;
+use chrono::Datelike;
+use std::collections::HashMap;
+use ugot_core::calendar::{sync::{Item, Remote, Source, What}, Answer, Entry, EventDraft, Found, Guest, Origin};
+use ugot_core::{actions::Action, now_ms, Address, Draft, IncomingMessage, Result, Role, Store, ThreadQuery, View};
+
+/// `planned`: with mail that goes out or comes back on these days as well.
+pub fn fill(s: &Store, planned: bool) -> Result<()> {
+    let z = Zone::here();
+    let today = spot(&z, now_ms()).0;
+    let monday = today - date(today).weekday().num_days_from_monday() as i32;
+    let studio = s.calendars()?[0].id;
+    s.change_calendar(studio, "Studio", 0x3B82F6)?;
+    let home = s.add_calendar("Home")?;
+    s.change_calendar(home, "Home", 0x22A06B)?;
+    let me = "alex.demo@example.org";
+    let source = s.save_calendar_source(&Source { id: 0, origin: Origin::Google, account_id: s.accounts()?.iter().find(|a| a.email == me).map(|a| a.id), title: "Google".into(), address: String::new(), username: me.into(), secret: String::new(), mails: true, checked_at: None, error: None })?;
+    let there = s.found_calendars(source.id, &[Remote { remote_id: "clients".into(), name: "Clients".into(), color: Some(0xD97706), writable: true }, Remote { remote_id: "holidays".into(), name: "Holidays".into(), color: Some(0x8B5CF6), writable: false }])?;
+    let of = |name: &str| there.iter().find(|c| c.name == name).map_or(studio, |c| c.id);
+    let (clients, holidays) = (of("Clients"), of("Holidays"));
+
+    let guest = |name: &str, email: &str, answer| Guest { email: email.into(), name: name.into(), answer, organizer: false };
+    let draft = |cal: i64, title: &str, day: i32, from: i32, long: i32, repeats: &str, place: &str, guests: Vec<Guest>| {
+        let all_day = long >= 1440;
+        let (start, end) = if all_day { (whole(monday + day), whole(monday + day + long / 1440)) } else { let t = moment(&z, monday + day, from); (t, t + i64::from(long) * 60_000) };
+        EventDraft { calendar_id: cal, title: title.into(), start, end, all_day, zone: if all_day { String::new() } else { z.id.clone() }, place: place.into(), notes: String::new(), repeats: repeats.into(), guests, alerts: if all_day { vec![] } else { vec![10] }, free: false }
+    };
+    let call = "https://meet.ugotmai.co/demo-studio";
+    let mut ids = HashMap::new();
+    for d in [
+        draft(studio, "Stand-up", -28, 555, 15, "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", call, vec![]),
+        draft(studio, "Weekly plan", -28, 600, 45, "FREQ=WEEKLY;BYDAY=MO", "Room 2", vec![guest("Marta Lind", "marta@studio.example", Answer::Yes)]),
+        draft(clients, "Site visit, Harbour Street", 1, 600, 150, "", "Harbour Street 12", vec![guest("Ines Moreau", "ines@moreau.example", Answer::Yes), guest("Tom Becker", "tom@becker.example", Answer::Waiting)]),
+        draft(studio, "Floor plan review", 1, 660, 60, "", "", vec![guest("Marta Lind", "marta@studio.example", Answer::Yes)]),
+        draft(clients, "Call with Priya", 2, 540, 45, "", call, vec![guest("Priya Nair", "priya@nair.example", Answer::Yes)]),
+        draft(studio, "Samples", 2, 570, 60, "", "", vec![]),
+        draft(home, "Lunch with Olu", 2, 780, 60, "", "Café Sol", vec![]),
+        draft(studio, "Drawing", 3, 540, 180, "", "", vec![]),
+        draft(studio, "Photos", 3, 870, 45, "", "", vec![]),
+        draft(home, "Swimming", -28 + 3, 1110, 60, "FREQ=WEEKLY;BYDAY=TH", "", vec![]),
+        draft(studio, "Contract, second draft", 4, 600, 90, "", "", vec![]),
+        draft(home, "Dinner with Jonas", 4, 1170, 120, "", "By the harbour", vec![guest("Jonas Weber", "jonas@weber.example", Answer::Maybe)]),
+        draft(home, "Market", 5, 600, 75, "", "", vec![]),
+        draft(home, "Night train", 6, 1350, 480, "", "Platform 4", vec![]),
+        draft(studio, "Trade fair", 1, 0, 3 * 1440, "", "", vec![]),
+        draft(home, "Hugo stays over", 4, 0, 3 * 1440, "", "", vec![]),
+    ] { let id = s.add_event(&d)?; ids.insert(d.title, id); }
+    // The service has them, and mails the guests of the call by itself whatever is changed.
+    for p in s.calendar_uploads(clients)? { s.went_up(&p, &format!("made-{}", p.id), "1", None, ids.get("Call with Priya") == Some(&p.id), &[])? }
+    let came = |name: &str, d: EventDraft| Item { remote_id: name.into(), etag: "1".into(), raw: None, what: What::Event { found: Found { uid: format!("{name}@example.com"), entry: Entry::new(d), times: vec![] }, whole: true } };
+    let host = Guest { organizer: true, ..guest("Tom Becker", "tom@becker.example", Answer::Yes) };
+    s.came_down(clients, &[came("budget", draft(clients, "Budget review", 3, 840, 60, "", "Room 1", vec![host, guest("Alex Rivera", me, Answer::Waiting)]))], None, "")?;
+    s.came_down(holidays, &[came("holiday", EventDraft { free: true, ..draft(holidays, "Town holiday", 4, 0, 1440, "", "", vec![]) })], None, "")?;
+    if !planned { return Ok(()) }
+
+    let account_id = s.accounts()?[0].id;
+    let mail = |to: &str, subject: &str, day: i32, minute: i32| s.schedule(&Draft { account_id, to: vec![to.into()], subject: subject.into(), body: "See you then.\n\nAlex".into(), ..Default::default() }, moment(&z, monday + 7 + day, minute));
+    mail("jonas@weber.example", "Table for Friday", 1, 510)?;
+    mail("priya@nair.example", "Numbers for the review", 3, 960)?;
+    let threads = s.threads(&ThreadQuery { limit: 8, ..ThreadQuery::new(View::Inbox) })?.threads;
+    if let Some(t) = threads.get(6) { s.act(Action::Snooze(moment(&z, monday + 9, 480)), &[t.id])?; }
+    let folder_id = s.folders(account_id)?.iter().find(|f| f.role == Role::Sent).map_or(0, |f| f.id);
+    let sent = IncomingMessage { account_id, folder_id, uid: 90_000, role: Role::Sent, seen: true, flagged: false, message_id: "<demo-offer@example.com>".into(), references: vec![], subject: "Offer for the stairs".into(), from: Address::new("Alex Rivera", "alex@example.com"), reply_to: vec![],
+        to: vec![Address::new("Carla Ruiz", "carla@ruiz.example")], cc: vec![], bcc: vec![], date: now_ms() - 2 * super::MS, text: "Here is the offer. Does the date suit you?".into(), html: String::new(), attachments: vec![], category: None, unsubscribe: None, list_id: false, bulk: false, extra: Default::default() };
+    if let Some(t) = s.ingest(&sent)?.and_then(|id| s.message(id).ok().flatten()) { s.remind(t.thread_id, moment(&z, monday + 11, 540))?; }
+    // Two invitations: one from its host, and one whose sender is somebody else and claims to change an event that is here.
+    let inbox = s.folders(account_id)?.iter().find(|f| f.role == Role::Inbox).map_or(0, |f| f.id);
+    let own = s.accounts()?[0].email.clone();
+    let z_time = |day: i32, minute: i32| format!("{}", z.clock(moment(&z, monday + 7 + day, minute)).format("%Y%m%dT%H%M%S"));
+    let ics = |uid: &str, title: &str, name: &str, host: &str, day: i32, minute: i32| format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Demo//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\nSEQUENCE:1\r\nDTSTART;TZID={0}:{1}\r\nDTEND;TZID={0}:{2}\r\nSUMMARY:{title}\r\nLOCATION:Room 4\r\nORGANIZER;CN={name}:mailto:{host}\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{own}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", z.id, z_time(day, minute), z_time(day, minute + 60));
+    let mail = |uid: u32, from: Address, subject: &str, ics: String| IncomingMessage { uid, folder_id: inbox, role: Role::Inbox, seen: false, message_id: format!("<demo-invite-{uid}@example.com>"), subject: subject.into(), from, to: vec![Address::new("Alex Rivera", own.clone())], date: now_ms() - i64::from(uid - 90_000) * 60_000, text: "Can you make it?".into(), extra: ugot_core::Extra { invitation: Some(ics), ..Default::default() }, ..sent.clone() };
+    s.ingest(&mail(90_001, Address::new("Ines Moreau", "ines@moreau.example"), "Invitation: Kitchen samples", ics("kitchen@moreau.example", "Kitchen samples", "Ines Moreau", "ines@moreau.example", 2, 630)))?;
+    s.ingest(&mail(90_002, Address::new("Tom Becker", "tom@evil.example"), "Changed: Budget review", ics("budget@example.com", "Budget review", "Tom Becker", "tom@becker.example", 3, 1200)))?;
+    Ok(())
+}

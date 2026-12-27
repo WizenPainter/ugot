@@ -157,7 +157,7 @@ fn for_address(url: &str, email: &str) -> String {
     if url.starts_with("https://myaccount.google.com/") && email.contains('@') { format!("{url}?authuser={}", email.replace('%', "%25").replace('+', "%2B").replace('&', "%26").replace('#', "%23")) } else { url.into() }
 }
 /// Opens a sign-in page. A test takes the address from the file `UGOT_TEST_BROWSER` and is the browser itself.
-fn browse(url: &str, cx: &App) {
+pub(super) fn browse(url: &str, cx: &App) {
     #[cfg(feature = "driver")]
     if let Some(file) = std::env::var_os("UGOT_TEST_BROWSER") { return std::fs::write(file, url).unwrap_or_default() }
     cx.open_url(url)

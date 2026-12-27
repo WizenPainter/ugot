@@ -26,7 +26,7 @@ fn nothing_here_can_send_or_change_mail() {
             for call in ["remind", "change_reminder", "schedule", "reschedule", "block", "unblock", "set_sender_category", "purge", "trash_messages", "arrange", "add_group", "save_account", "delete_account"] { assert!(!source.contains(&format!(".{call}(")), "{call} is called in {}", path.display()); }
             for call in ["save_draft", "delete_draft", "set_account_place"] { assert!(server || !source.contains(&format!(".{call}(")), "{call} is called in {}", path.display()); }
             for word in words(&source) {
-                assert!(!["enqueue", "undo", "cancel_send", "send_again", "hurry_postponed", "send_postponed", "create_folder", "rename_folder", "delete_folder", "set_filed", "found_folders"].contains(&&*word), "{word} appears in {}", path.display());
+                assert!(!["enqueue", "undo", "cancel_send", "send_again", "hurry_postponed", "send_postponed", "create_folder", "rename_folder", "delete_folder", "set_filed", "found_folders", "add_event_and_tell", "change_event_and_tell", "remove_event_and_tell", "undo_event_and_tell", "answer_invitation", "answer_event", "invite_guests", "news_for_guests", "take_invitation", "begin_calendar_oauth", "add_caldav", "add_calendar_link", "add_system_calendars", "remove_calendars"].contains(&&*word), "{word} appears in {}", path.display());
                 assert!(server || !["act", "Action"].contains(&&*word), "{word} appears in {}", path.display());
             }
             if server {

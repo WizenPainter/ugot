@@ -101,7 +101,7 @@ async fn ask(url: &Url, allowed: fn(IpAddr) -> bool, judge: &Judge) -> bool {
 }
 
 /// On the internet, and not in this house, this computer or some cloud's inside.
-fn is_public(ip: IpAddr) -> bool {
+pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let [x, y, z, _] = a.octets();

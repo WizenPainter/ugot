@@ -1,4 +1,5 @@
 pub mod arrange;
+pub mod calendar;
 pub mod clock;
 pub mod ask;
 mod asked;
@@ -27,7 +28,7 @@ pub mod status;
 mod tick;
 mod zero;
 
-use crate::app::Ugot;
+use crate::app::{Place, Ugot};
 use crate::commands::{key_label, Cmd};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -62,22 +63,31 @@ impl Render for Ugot {
         if let Some(c) = &self.connect { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(c.clone()).map(|d| crate::window::framed(d, window)) }
         if let Some(p) = &self.phone { return div().size_full().text_color(cx.theme().foreground).text_size(px(13.5)).child(p.clone()).map(|d| crate::window::framed(d, window)) }
         self.tell_ask(cx);
+        let calendar = self.place == Place::Calendar && self.query.is_empty();
+        // Something beside the calendar, or over it where there is no room for both.
+        let over = self.composer.is_some() || self.settings.is_some() || self.status.open || self.asking && self.ask.is_some();
+        let beside = window.viewport_size().width >= px(1100.);
+        let choosing = calendar && self.offering();
         let side = match (&self.composer, &self.settings, &self.ask) {
             (Some(c), ..) => c.clone().into_any_element(),
             (_, Some(s), _) => s.clone().into_any_element(),
             _ if self.status.open => self.status_panel(cx).into_any_element(),
             (_, _, Some(a)) if self.asking => a.clone().into_any_element(),
             // The field is outside the reader, whose single keys would otherwise answer to what is typed.
+            _ if calendar => Empty.into_any_element(),
             _ => v_flex().size_full().children(self.find_bar(cx)).child(div().flex_1().min_h_0().child(self.reader(window, cx))).into_any_element(),
         };
         h_flex().size_full().items_start().bg(cx.theme().background).text_color(cx.theme().foreground).text_size(px(13.5))
             .key_context("Ugot")
+            // A calendar file dropped anywhere is offered to the calendar; the message being written takes its own.
+            .can_drop(|d, _, _| d.downcast_ref::<ExternalPaths>().is_none_or(|p| p.paths().iter().any(|p| Ugot::is_calendar_file(p))))
+            .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.calendar_dropped(p.paths(), window, cx)))
             .on_action(cx.listener(Self::on_do))
             .on_action(cx.listener(|this, a: &crate::keys::DoAfterPage, window, cx| if a.0 != Cmd::MarkAll || !this.page.as_ref().is_some_and(|p| p.select_all()) { this.on_do(&crate::commands::Do(a.0), window, cx) }))
             .on_action(cx.listener(Self::on_entry))
             .child(self.sidebar(cx))
-            .child(self.list_column(window, cx))
-            .child(div().id("side-column").test_support().flex_1().min_w_0().h_full().border_l_1().border_color(cx.theme().border).child(side))
+            .map(|d| if !calendar { d.child(self.list_column(window, cx)) } else if over && !beside && !choosing { d } else { d.child(self.calendar_pane(window, cx)) })
+            .when(!calendar || over && (beside || !choosing), |d| d.child(div().id("side-column").test_support().map(|d| if calendar && beside { d.w(crate::theme::column(500.)).flex_none() } else { d.flex_1().min_w_0() }).h_full().border_l_1().border_color(cx.theme().border).child(side)))
             .children(self.person_card(window, cx))
             // Heard and not seen: what a check came to, wherever the user is.
             .child(LiveRegion::new("check-told", self.check_told()).absolute().size_0().overflow_hidden())

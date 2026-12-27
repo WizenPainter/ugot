@@ -101,7 +101,7 @@ pub fn default_mail_app() -> Option<(String, bool)> {
 }
 /// macOS asks the user itself. `done` gets what went wrong.
 pub fn become_default(done: impl Fn(Option<String>) + 'static) {
-    let Some(own) = bundle() else { return done(Some(t!("Only the installed app can be the default").into())) };
+    let Some(own) = bundle().filter(|_| !crate::TRIAL) else { return done(Some(t!("Only the installed app can be the default").into())) };
     let block = block2::RcBlock::new(move |e: *mut NSError| {
         // SAFETY: null or a live error for the length of the call.
         done(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()))

@@ -44,7 +44,7 @@ pub fn start(services: Services, mut from: UnboundedReceiver<Outside>, open: imp
 }
 
 fn closed(store: Store, cx: &mut App) {
-    let (began, mut events) = (Instant::now(), store.subscribe());
+    let (began, mut events, mut looked) = (Instant::now(), store.subscribe(), 0);
     cx.spawn(async move |cx| loop {
         let more = cx.update(|cx| {
             if !cx.windows().is_empty() { return false }
@@ -53,6 +53,10 @@ fn closed(store: Store, cx: &mut App) {
             let minute = now.hour() * 60 + now.minute();
             let _ = store.wake_snoozed(now_ms());
             for r in store.wake_reminders(now_ms()).unwrap_or_default() { if let Some(n) = later::notice(&r, &store, &prefs, minute) { crate::notify::show(n, cx) } }
+            if looked != now_ms() / 60_000 {
+                looked = now_ms() / 60_000;
+                for a in store.due_alerts(now_ms()).unwrap_or_default() { if let Some(n) = crate::views::calendar::next::notice(&a, &prefs) { crate::notify::show(n, cx) } }
+            }
             loop {
                 use tokio::sync::broadcast::error::TryRecvError;
                 match events.try_recv() {

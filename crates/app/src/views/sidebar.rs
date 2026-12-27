@@ -59,7 +59,12 @@ impl Ugot {
         let compose = Button::new("compose").primary().icon(IconName::Pencil).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Compose, window, cx)));
         let foot = |id: &'static str, name: &'static str, icon: IconName, on: bool, cmd: Cmd, cx: &mut Context<Self>| row(id.into(), name, on).child(Icon::new(icon).small().flex_none())
             .when(!rail, |d| d.child(div().flex_1().min_w_0().truncate().child(name))).tooltip(tip(with(name, 0, key_label(cmd)))).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
+        let calendar = foot("calendar", t!("Calendar"), IconName::CalendarDays, self.place == Place::Calendar, Cmd::GoCalendar, cx);
         let (ask, settings) = (foot("ask", t!("Ask your mail"), IconName::Sparkles, self.asking, Cmd::Ask, cx), foot("settings", t!("Settings"), IconName::Settings, self.settings.is_some(), Cmd::Settings, cx));
+
+        // So that nobody takes it for the real one.
+        let trial = crate::TRIAL.then(|| h_flex().id("trial").role(Role::Label).aria_label(t!("Trial")).flex_none().h(px(24.)).px_2().mb_1().rounded_md().bg(theme.primary.opacity(0.14)).text_color(theme.primary).text_xs().font_weight(FontWeight::SEMIBOLD).when(rail, |d| d.justify_center().px_0())
+            .child(div().min_w_0().truncate().child(t!("Trial"))).tooltip(tip(t!("This is a trial of Ugot. Its mail, calendars and passwords are apart from those of the Ugot you installed.").into())).test_support());
 
         v_flex().id("sidebar").test_support().w(if rail { RAIL } else { crate::theme::column(212.) }).flex_none().h_full().bg(theme.sidebar).text_color(theme.sidebar_foreground)
             // Room for the window buttons; also where the window is dragged from.
@@ -76,10 +81,11 @@ impl Ugot {
                         .on_click(cx.listener(move |this, _, window, cx| this.go(p, this.scope.clone(), window, cx)))
                         .context_menu(menu::place(p, &me))
                 })))
-                .child(h_flex().flex_none().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).map(|d| if rail { d.justify_center() } else { d.pl_5().pr_3().child(div().flex_1().min_w_0().truncate().child(t!("Accounts"))) })
+                .when(self.place == Place::Calendar, |d| d.child(self.calendar_list(cx)))
+                .when(self.place != Place::Calendar, |d| d.child(h_flex().flex_none().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).map(|d| if rail { d.justify_center() } else { d.pl_5().pr_3().child(div().flex_1().min_w_0().truncate().child(t!("Accounts"))) })
                     .child(Button::new("add").ghost().xsmall().icon(IconName::Plus).tooltip(t!("Add an account or group")).accessibility_label(t!("Add account or group")).dropdown_menu(menu::add(&me))))
-                .child(self.account_list(cx)))
-            .child(v_flex().flex_none().px_3().py_3().gap(px(1.)).children(self.update_line(rail, cx)).children(self.status_line(cx)).child(ask).child(settings))
+                .child(self.account_list(cx))))
+            .child(v_flex().flex_none().px_3().py_3().gap(px(1.)).children(trial).children(self.update_line(rail, cx)).children(self.next_line(cx)).children(self.status_line(cx)).child(calendar).child(ask).child(settings))
     }
 
     fn account_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

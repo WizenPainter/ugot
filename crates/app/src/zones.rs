@@ -19,6 +19,12 @@ impl Zone {
     /// By its name in the zone files, called as such.
     pub fn named(id: &str, name: &str) -> Option<Self> { Some(Self { tz: TimeZone::get(id).ok()?, id: id.into(), name: name.into() }) }
     pub fn by_id(id: &str) -> Option<Self> { Self::named(id, &city(id)) }
+    /// Where this computer is.
+    pub fn here() -> Self {
+        let tz = TimeZone::system();
+        let id = tz.iana_name().unwrap_or_default().to_string();
+        Self { name: if id.is_empty() || id == "UTC" { "UTC".into() } else { city(&id) }, tz, id }
+    }
     pub fn fixed(minutes: i32) -> Option<Self> {
         if minutes.abs() > 14 * 60 { return None }
         let (h, m) = (minutes.abs() / 60, minutes.abs() % 60);

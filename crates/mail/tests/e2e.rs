@@ -102,7 +102,7 @@ impl Fixture {
     fn jmap_settings(&self) -> ServerSettings { ServerSettings { protocol: Protocol::Jmap, jmap_url: Some(format!("http://127.0.0.1:{}/.well-known/jmap", self.jmap)), ..self.settings() } }
     fn services(&self) -> Services {
         let s = Service { auth_url: "https://accounts.test/auth".into(), token_url: format!("http://127.0.0.1:{}/token", self.web), imap: Self::endpoint(self.imap), smtp: Self::endpoint(self.smtp) };
-        Services { microsoft: s.clone(), outlook_smtp: s.smtp.clone(), google: s, graph_send: format!("http://127.0.0.1:{}/graph", self.web), pace: Default::default() }
+        Services { microsoft: s.clone(), outlook_smtp: s.smtp.clone(), google: s, graph_send: format!("http://127.0.0.1:{}/graph", self.web), pace: Default::default(), ..Services::default() }
     }
 }
 
@@ -3472,6 +3472,57 @@ fn an_unreadable_answer_is_not_an_empty_place() {
         assert_eq!((a.server.ids("Trash").len(), a.subjects(View::Trash).len(), refusals(|| events.try_recv().ok()).len()), (1, 1, 1), "{answer}");
     }
 }
+
+#[test]
+fn an_invitation_is_known_on_arrival_and_the_answer_has_its_buttons() {
+    use ugot_core::calendar::{Answer, InvitationState};
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:lunch-1@people.dev\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nSUMMARY:Lunch at the café\r\nORGANIZER;CN=Ana:mailto:ana@people.dev\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@test.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let invited = || {
+        use base64::{prelude::BASE64_STANDARD, Engine as _};
+        mail("i1", "Ana <ana@people.dev>", "Invitation", 1.0).extra("MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=B")
+            .body(&format!("--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nCome\r\n--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Come</p>\r\n--B\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n--B--\r\n", BASE64_STANDARD.encode(ics)))
+    };
+    for kind in ["imap", "pop", "jmap"] {
+        let mail = [invited(), usual().remove(1)];
+        let a = match kind { "imap" => start(FULL, &mail), "pop" => App::pop(Fixture::pop(&mail)), _ => App::jmap(Fixture::jmap(&mail)) };
+        a.until("the mail", |a| a.find("Invitation").is_some());
+        let m = a.messages(a.id("Invitation")).remove(0);
+        let i = block_on(a.engine.invitation(m.id)).unwrap().unwrap_or_else(|| panic!("nothing over {kind}"));
+        assert!(i.state == InvitationState::New && i.event.title == "Lunch at the café" && i.by_organizer && i.answer == Some(Answer::Waiting), "{i:?}");
+        assert!(block_on(a.engine.invitation(a.messages(a.id("Lunch"))[0].id)).unwrap().is_none());
+        if kind != "imap" { continue }
+        let (d, _) = block_on(a.engine.answer_invitation(m.id, Answer::Maybe, None)).unwrap();
+        // Again from the calendar, without the mail.
+        let id = block_on(a.engine.invitation(m.id)).unwrap().unwrap().event_id.unwrap();
+        let (no, u) = block_on(a.engine.answer_event(id, None, Answer::No)).unwrap();
+        assert!(no.to == ["ana@people.dev"] && a.store.invitation(m.id).unwrap().unwrap().answer == Some(Answer::No));
+        a.store.undo_event(u).unwrap();
+        assert_eq!(a.store.invitation(m.id).unwrap().unwrap().answer, Some(Answer::Maybe));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(a.server.received().is_empty() && a.store.outbox().unwrap().is_empty(), "only the user's click sends");
+        a.send(d);
+        a.until("the answer", |a| a.server.received().len() == 1);
+        let sent = a.server.received()[0].to_string();
+        let raw = sent.replace("\\r\\n", "\n").replace("\\\"", "\"");
+        assert!(raw.contains("multipart/alternative") && !raw.contains("multipart/mixed") && !raw.to_lowercase().contains("content-disposition: attachment") && raw.contains("ana@people.dev"), "{raw}");
+        let flat = raw.replace("\n\t", " ").replace("\n ", " ");
+        assert!(flat.lines().any(|l| l.to_lowercase().starts_with("content-type: text/calendar") && l.contains("REPLY") && l.contains("utf-8")), "{raw}");
+    }
+}
+
+/// An invitation from before Ugot kept them is still in the mail as a file.
+#[test]
+fn an_old_invitation_is_read_from_its_file() {
+    let ics = "BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nBEGIN:VEVENT\r\nUID:1@x\r\nDTSTART:20260105T090000Z\r\nSUMMARY:Gone\r\nORGANIZER:mailto:bo@people.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let a = start(FULL, &[mail("i1", "Bo <bo@people.dev>", "Old", 1.0).extra("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B").body(&format!("--B\r\nContent-Type: text/plain\r\n\r\nx\r\n--B\r\nContent-Type: text/calendar; name=\"invite.ics\"\r\nContent-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n{ics}\r\n--B--\r\n"))]);
+    let m = a.messages(a.id("Old")).remove(0);
+    a.store.forget_invitations().unwrap();
+    assert!(a.store.invitation(m.id).unwrap().is_none());
+    assert_eq!(block_on(a.engine.invitation(m.id)).unwrap().unwrap().state, ugot_core::calendar::InvitationState::Gone);
+    assert!(a.store.invitation(m.id).unwrap().is_some());
+}
+
+
 
 #[path = "review/walk.rs"]
 mod review_walk;

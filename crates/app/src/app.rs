@@ -26,7 +26,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place { Mail(View), /// One of the user's folders or labels.
     Folder(i64), Drafts, Outbox, /// Mail the user waits for an answer to.
-    Reminders }
+    Reminders, Calendar }
 
 /// Whose mail is shown.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -39,7 +39,10 @@ pub enum Undoable { Mail(Undo, Vec<i64>), Send(i64), /// Back to the time it had
     Sorted(String, Option<Category>), /// An empty folder made.
     Folder(i64), /// An account, its name and its group.
     Account(groups::Arrangement, i64, String, String), /// A step the assistant prepared, by its number.
-    Asked(u64, Box<Undoable>) }
+    Asked(u64, Box<Undoable>), /// An event as it was, and one just made.
+    Event(ugot_core::calendar::EventUndo, crate::views::calendar::Heard), NewEvent(crate::views::calendar::Heard), /// The mail that answers an invitation, and what the answer did here.
+    /// What was queued, and what it changed.
+    Answer(i64, ugot_core::calendar::EventUndo) }
 
 pub struct Toast { pub text: SharedString, pub undo: bool, pub bad: bool, /// A file just saved.
     pub show: Option<std::path::PathBuf>, /// What to do next, if the user likes.
@@ -96,11 +99,12 @@ pub struct Ugot {
     pub card: Option<crate::views::person::Shown>,
     pub blind: crate::views::person::Blind,
     pub daily: crate::views::daily::Daily,
+    pub cal: crate::views::calendar::Cal,
     pub(crate) fresh: crate::fresh::Fresh,
     pub(crate) undo: Vec<(SharedString, Undoable)>,
     toasts: usize,
     shown: Option<(i64, usize, bool, u64, u64)>,
-    composer_sub: Option<Subscription>,
+    pub composer_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -144,6 +148,7 @@ impl Ugot {
                     }).await;
                     let ok = this.update_in(cx, |this, window, cx| {
                         this.wake_reminders(cx);
+                        this.tick_calendar(cx);
                         // Another process, such as an AI client over MCP, wrote to the store.
                         if seen.is_some() && seen != v { this.on_events(vec![Event::Changed], window, cx) }
                         seen = v;
@@ -162,7 +167,7 @@ impl Ugot {
             Self::follow_status(cx),
         ];
         let mut this = Self {
-            side: Side::new(&store), daily: crate::views::daily::Daily::new(&store), services, store, focus: cx.focus_handle(), accounts: vec![], groups: vec![], unread: vec![], drafts: vec![], outbox: vec![], waiting: vec![], folders: Default::default(),
+            side: Side::new(&store), cal: crate::views::calendar::Cal::new(&store), daily: crate::views::daily::Daily::new(&store), services, store, focus: cx.focus_handle(), accounts: vec![], groups: vec![], unread: vec![], drafts: vec![], outbox: vec![], waiting: vec![], folders: Default::default(),
             place: Place::Mail(View::Inbox), scope: Scope::All, category: Some(Category::Primary), only_unread: None, pinned: None,
             rows: vec![], next: None, at: 0, marked: Selection::default(), open: None, images: HashSet::new(),
             scroll: UniformListScrollHandle::new(), tab_scroll: ScrollHandle::new(), search, query: String::new(), page, composer: None,
@@ -194,6 +199,8 @@ impl Ugot {
             }
             self.notify(e, cx);
         }
+        self.cal.stale = true;
+        self.cal.changes += 1;
         self.refresh(window, cx);
         let services = self.services.clone();
         if let Some(s) = &self.settings { s.update(cx, |s, cx| s.refresh(services, cx)) }
@@ -430,6 +437,7 @@ impl Ugot {
                 self.show(false, window, cx);
                 return true
             }
+            Undoable::Event(..) | Undoable::NewEvent(_) => return self.undo_event(text, u, window, cx),
             Undoable::Groups(a) => {
                 if self.check(self.store.arrange(&a), cx).is_none() { return false }
                 self.say(t!("Undone: {text}"), None, false, cx)
@@ -442,6 +450,18 @@ impl Ugot {
                 for (email, to) in &were { if self.check(match to { Some(r) => self.store.block(email, *r), None => self.store.unblock(email) }, cx).is_none() { return false } }
                 self.say(t!("Undone: {text}"), None, false, cx);
                 return true
+            }
+            Undoable::Answer(id, u) => {
+                let due = self.store.outbox().ok().and_then(|o| o.into_iter().find(|o| o.id == id)).map_or(0, |o| o.send_at);
+                match self.check(self.store.cancel_send(id), cx) {
+                    Some(Some(d)) => match self.store.undo_event(u) {
+                        Ok(_) => { self.cal.changes += 1; self.say(t!("Undone: {text}"), None, false, cx) }
+                        // The answer stays, so the host has to hear it after all, when it would have gone.
+                        Err(e) => { if self.check(self.store.enqueue(&d, due.max(now_ms())), cx).is_some() { self.say(e.to_string(), None, true, cx) } return false }
+                    },
+                    Some(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
+                    None => return false,
+                }
             }
             Undoable::Send(id) => match self.check(self.store.cancel_send(id), cx) {
                 Some(Some(d)) => { self.toast = None; self.compose(d, window, cx) }
@@ -476,7 +496,7 @@ impl Ugot {
     pub fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
         crate::timings::name(cmd);
         if !matches!(cmd, Cmd::Back | Cmd::Search | Cmd::Palette) { self.settle(window, cx) }
-        if self.run_elsewhere(cmd, window, cx) { return }
+        if self.run_calendar(cmd, window, cx) || self.run_elsewhere(cmd, window, cx) { return }
         let one = self.rows.get(self.at).filter(|_| !self.daily.resting || !self.marked.is_empty()).cloned();
         match cmd {
             // Nothing is open: the next one is the one the list has come to.

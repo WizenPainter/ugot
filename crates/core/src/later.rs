@@ -43,6 +43,8 @@ fn remove(c: &Connection, r: &Reminder) -> Result<()> {
     c.execute("DELETE FROM reminders WHERE account_id = ? AND message_id = ?", params![r.account_id, r.message_id])?;
     Ok(())
 }
+/// Those still to come in this time, for the calendar.
+pub(crate) fn between(c: &Connection, from: i64, to: i64) -> Result<Vec<Reminder>> { find(c, "NOT r.due AND r.due_at >= ? AND r.due_at < ?", [from, to]) }
 pub(crate) type Before = (i64, String, Option<Reminder>);
 fn before(r: Reminder) -> Before { (r.account_id, r.message_id.clone(), Some(r)) }
 

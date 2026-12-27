@@ -58,7 +58,7 @@ pub type Answer = std::result::Result<Value, String>;
 
 fn is_loopback(u: &Url) -> bool { match u.host() { Some(url::Host::Ipv4(a)) => a.is_loopback(), Some(url::Host::Ipv6(a)) => a.is_loopback(), _ => false } }
 /// Encrypted, or on this computer.
-fn is_safe(u: &Url) -> bool { u.scheme() == "https" || u.scheme() == "http" && is_loopback(u) }
+pub(crate) fn is_safe(u: &Url) -> bool { u.scheme() == "https" || u.scheme() == "http" && is_loopback(u) }
 
 fn client(url: &Url, trusted: Option<&str>) -> Result<(reqwest::Client, Judge)> {
     let judge = Judge::new(url.host_str().unwrap_or_default(), trusted)?;

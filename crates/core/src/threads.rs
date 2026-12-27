@@ -142,6 +142,7 @@ impl Store {
             let people: String = m.to.iter().chain(&m.cc).map(|a| format!("{} {} ", a.name, a.email)).collect();
             let body: String = m.text.chars().take(200_000).collect();
             c.prepare_cached("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)")?.execute(params![id, apart(&m.subject), apart(&format!("{} {from}", m.from.name)), apart(&people), apart(&body)])?;
+            if let Some(i) = &m.extra.invitation { crate::calendar::invitations::keep(c, id, i)? }
             // Nobody writes to those who send spam.
             if m.role == Role::Spam { return Ok(Some(id)); }
             crate::people::note(c, id, m)?;

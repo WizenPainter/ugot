@@ -7,6 +7,7 @@ extern crate self as ugot_core;
 extern crate ugot_say;
 
 pub mod actions;
+pub mod calendar;
 pub mod classify;
 pub mod copies;
 mod daily;

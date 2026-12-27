@@ -2,7 +2,7 @@
 
 use crate::{escape_html, jmap_sync, mime, one_line, pop_sync, rich, smtp, sync, Error, Result, Shared};
 use ugot_core::{actions::valid_email, now_ms, Account, AuthKind, Message, OutboxItem, Protocol, Provider, ReplyMode, Role};
-use mail_builder::{headers::{address::Address, message_id::MessageId}, MessageBuilder};
+use mail_builder::{headers::{address::Address, content_type::ContentType, message_id::MessageId}, mime::MimePart, MessageBuilder};
 use std::{sync::{atomic::Ordering::SeqCst, Arc}, time::Duration};
 use tokio::{sync::Semaphore, time::sleep};
 
@@ -155,13 +155,25 @@ async fn compose(shared: &Shared, account: &Account, item: &OutboxItem) -> Resul
             ReplyMode::New => {}
         }
     }
-    m = m.text_body(text).html_body(html);
+    // Other mail apps show the buttons for an invitation only when it is another form of the text, not a file beside it.
+    let call = files.iter().position(|f| f.0.starts_with("text/calendar; method=")).map(|i| files.remove(i));
+    let mut parts = vec![];
     for (mime, filename, data) in files {
         let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b));
         // Composite types must not be base64; servers and clients choke on that.
         let ok = mime.len() < 128 && mime.split_once('/').is_some_and(|(a, b)| plain(a) && plain(b) && !["multipart", "message"].contains(&a.to_ascii_lowercase().as_str()));
         let name = Some(mime::safe_name(&filename)).filter(|n| !n.is_empty()).unwrap_or_else(|| "attachment".into());
-        m = m.attachment(if ok { mime } else { "application/octet-stream".into() }, name, data);
+        parts.push((if ok { mime } else { "application/octet-stream".into() }, name, data));
+    }
+    if let Some((mime, _, data)) = call {
+        let kind = ContentType::new("text/calendar").attribute("method", mime.rsplit('=').next().unwrap_or_default().to_string()).attribute("charset", "utf-8");
+        let calendar = MimePart::new(kind, String::from_utf8_lossy(&data).into_owned());
+        let mut all = vec![MimePart::new("multipart/alternative", vec![MimePart::new("text/plain", text), MimePart::new("text/html", html), calendar])];
+        all.extend(parts.into_iter().map(|(mime, name, data)| MimePart::new(mime, data).attachment(name)));
+        m = m.body(if all.len() == 1 { all.remove(0) } else { MimePart::new("multipart/mixed", all) });
+    } else {
+        m = m.text_body(text).html_body(html);
+        for (mime, name, data) in parts { m = m.attachment(mime, name, data) }
     }
     Ok(smtp::crlf(&m.write_to_vec().map_err(|e| Error::Invalid(e.to_string()))?))
 }

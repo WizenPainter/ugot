@@ -115,6 +115,10 @@ fn parse(source: &[u8], mut m: IncomingMessage, inline: Option<Vec<(String, Atta
         for i in all() { if kind(p.parts[i].content_type(), "message", "rfc822") || kind(p.parts[i].content_type(), "text", "rfc822-headers") { if let Some(id) = id_of(part(i)).filter(|id| !m.references.contains(id)) { m.references.push(id); } } }
     }
     m.extra.utc_offset = p.date().filter(|d| d.is_valid()).map(|d| (i32::from(d.tz_hour) * 60 + i32::from(d.tz_minute)) * if d.tz_before_gmt { -1 } else { 1 });
+    m.extra.invitation = p.parts.iter().filter(|x| kind(x.content_type(), "text", "calendar") || kind(x.content_type(), "application", "ics")).take(10).find_map(|x| {
+        let text = match &x.body { PartType::Text(t) => t.to_string(), PartType::Binary(b) | PartType::InlineBinary(b) => String::from_utf8_lossy(b).into_owned(), _ => return None };
+        ugot_core::calendar::is_invitation(&text).then_some(text)
+    });
     m.bulk = ["bulk", "list", "junk"].contains(&raw("Precedence").trim().to_ascii_lowercase().as_str());
 
     for part in p.text_bodies() {

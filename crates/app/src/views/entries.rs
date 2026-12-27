@@ -60,7 +60,12 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
             Cmd::Palette | Cmd::Back | Cmd::ToggleTheme | Cmd::Switch | Cmd::Settings | Cmd::MarkRead | Cmd::MarkUnread | Cmd::Timings => continue,
             // About what is being written, if anything is.
             Cmd::SendLater | Cmd::Remind | Cmd::Snippets if this.composer.is_some() => { let cmd = c.cmd; entries.push(Entry::new(t!("Message"), if cmd == Cmd::Remind { t!("Remind me if nobody replies to this…") } else { tr(c.label) }, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label)); continue }
-            Cmd::SendLater => continue,
+            Cmd::FreeTimes if this.composer.is_some() => { entries.push(Entry::new(t!("Message"), tr(c.label), |this, window, cx| this.run(Cmd::FreeTimes, window, cx)).hint(key_label(c.cmd)).words(c.words).id(c.label)); continue }
+            Cmd::SendLater | Cmd::FreeTimes => continue,
+            // Those that mean nothing where the user is.
+            x if crate::commands::in_calendar(x) && !matches!(x, Cmd::CalCreate | Cmd::CalDate | Cmd::CalAdd) && this.place != Place::Calendar => continue,
+            Cmd::CalEdit | Cmd::CalDelete | Cmd::CalEarlier | Cmd::CalLater | Cmd::CalDayBefore | Cmd::CalDayAfter | Cmd::CalShorter | Cmd::CalLonger if this.chosen_event().is_none() => continue,
+            _ if this.place == Place::Calendar && matches!(group, "Move||through the list" | "Select") => continue,
             Cmd::Snippets => { entries.push(Entry::new(t!("Mail"), t!("New message from a snippet…"), |this, window, cx| this.run(Cmd::Snippets, window, cx)).words(c.words).id(c.label)); continue }
             Cmd::Newsletters | Cmd::Zero => {
                 let step: fn(&Ugot) -> Step = if c.cmd == Cmd::Zero { super::zero::ages } else { super::zero::newsletters };
@@ -69,8 +74,10 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
             }
             _ if mail && ids.is_empty() => continue,
             Cmd::Remind if one.is_none() || !this.waits() => continue,
+            Cmd::CalJoin if this.next_call().is_none() => continue,
+            Cmd::InviteYes | Cmd::InviteMaybe | Cmd::InviteNo if !this.may_answer() => continue,
             Cmd::IntroReply if one.is_none() || this.intro().is_none() => continue,
-            Cmd::Reply | Cmd::ReplyAll | Cmd::Forward | Cmd::Summarize | Cmd::Person | Cmd::Details | Cmd::CopySender | Cmd::CopyPeople | Cmd::CopySubject if one.is_none() => continue,
+            Cmd::Reply | Cmd::ReplyAll | Cmd::Forward | Cmd::Summarize | Cmd::Person | Cmd::Details | Cmd::CopySender | Cmd::CopyPeople | Cmd::CopySubject | Cmd::BlockTime if one.is_none() => continue,
             x if ABOUT_ONE.contains(&x) && one.is_none() => continue,
             Cmd::FindNext | Cmd::FindPrevious if this.daily.find.is_none() => continue,
             Cmd::Look | Cmd::SaveFiles if !this.has_files() || this.in_spam() => continue,
@@ -102,7 +109,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
         };
         let cmd = c.cmd;
         if mail { on_mail.push(on(&ids, &about, label, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label)); continue }
-        let section = match (group, cmd) { (_, Cmd::Compose | Cmd::Undo | Cmd::ReadAll | Cmd::EmptyTrash | Cmd::EmptySpam | Cmd::WithFiles | Cmd::Unread | Cmd::Search | Cmd::Refresh | Cmd::Ask) => t!("Mail"), ("Go to", _) => t!("Go to"), ("Move||through the list" | "Select", _) => t!("In the list"), _ => "Ugot" };
+        let section = match (group, cmd) { (_, Cmd::Compose | Cmd::Undo | Cmd::ReadAll | Cmd::EmptyTrash | Cmd::EmptySpam | Cmd::WithFiles | Cmd::Unread | Cmd::Search | Cmd::Refresh | Cmd::Ask) => t!("Mail"), ("Go to", _) => t!("Go to"), ("Calendar", _) => t!("Calendar"), ("Move||through the list" | "Select", _) => t!("In the list"), _ => "Ugot" };
         entries.push(Entry::new(section, label, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label));
     }
     if let Some(t) = one {
@@ -115,6 +122,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
             on_mail.push(on(&ids, &about, s.name.clone(), { let s = s.clone(); move |this, _, cx| this.run_script(s.clone(), &of, cx) }).hint(t!("Script")).words("script action run").id(format!("script {}", s.name)));
         }
     }
+    if this.place == Place::Calendar { entries.extend(this.calendar_entries()) }
     entries.extend(scopes(this).entries.into_iter().map(|e| Entry { section: t!("Go to").into(), label: t!("Go to {}", e.label).into(), words: format!("account group inbox switch {}", e.words).into(), ..e }));
     entries.extend(this.folder_step(For::Go, &[]).unwrap_or_default().entries.into_iter().map(|e| Entry { section: t!("Folders").into(), label: t!("Go to {}", e.label).into(), words: format!("folder label {}", e.words).into(), ..e }));
     let ugot = |label: &'static str, words: &'static str, run: fn(&mut Ugot, &mut Window, &mut Context<Ugot>)| Entry::new("Ugot", tr(label), run).words(words).id(label);
@@ -131,7 +139,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
     // The English names are found in every language.
     if !ugot_core::lang::is_english() { for e in entries.iter_mut().chain(&mut on_mail).filter(|e| COMMANDS.iter().any(|c| e.id == c.label) || e.id.starts_with("Settings: ")) { e.words = format!("{} {}", e.words, e.id).into() } }
     // By section, each where its first entry was.
-    let mut order: Vec<SharedString> = [t!("Message"), t!("Mail"), t!("Go to"), "Ugot", t!("In the list"), t!("Folders")].map(Into::into).into();
+    let mut order: Vec<SharedString> = [t!("Message"), if this.place == Place::Calendar { t!("Calendar") } else { t!("Mail") }, t!("Mail"), t!("Go to"), "Ugot", t!("In the list"), t!("Folders")].map(Into::into).into();
     for e in &entries { if !order.contains(&e.section) { order.push(e.section.clone()) } }
     entries.sort_by_key(|e| order.iter().position(|s| *s == e.section));
     on_mail.extend(entries);

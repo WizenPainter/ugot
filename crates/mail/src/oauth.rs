@@ -1,9 +1,9 @@
 //! Sign-in with Google and Microsoft: authorization code with PKCE, in the
 //! user's own browser, returning to a one-time address on this computer.
 
-use crate::{one_line, trust::Judge, Config, Error, OAuthClient, Result};
+use crate::{calendar::Kept, one_line, trust::Judge, Config, Error, OAuthClient, Result, Shared};
 use base64::{prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD}, Engine as _};
-use ugot_core::{actions::valid_email, Account, AccountStatus, Endpoint, Provider, SecretStore, Security, ServerSettings, Store};
+use ugot_core::{actions::valid_email, calendar::{sync::Source, Origin}, lang::{self, mark}, Account, AccountStatus, Endpoint, Provider, SecretStore, Security, ServerSettings, Store};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
@@ -34,6 +34,9 @@ fn client(id: &str, secret: &str) -> Option<OAuthClient> { (!id.is_empty()).then
 // A Microsoft token works for one service, so every request names the one it is for.
 const MAIL_SCOPES: &str = "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
+/// Asked for only when the user connects a calendar, with a sign-in and a token of its own: Google adds no permission to one that is there.
+const GOOGLE_CALENDARS: [(&str, &str); 2] = [("https://www.googleapis.com/auth/calendar.calendarlist.readonly", mark("to see the list of your calendars")), ("https://www.googleapis.com/auth/calendar.events", mark("to view and edit your events"))];
+const GRAPH_CALENDARS: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
 /// Graph takes 4 MB a request, and base64 adds a third.
 const GRAPH_MAX: usize = 2_900_000;
 
@@ -46,6 +49,10 @@ pub struct Services { pub google: Service, pub microsoft: Service,
     pub outlook_smtp: Endpoint,
     /// Sends for Microsoft mailboxes that may not use SMTP.
     pub graph_send: String,
+    pub google_calendar: String, pub graph_calendar: String,
+    /// Shared calendars may come from this computer. Only for tests.
+    pub any_address: bool,
+    pub system: crate::calendar::system::System,
     pub pace: crate::health::Pace }
 impl Default for Services {
     fn default() -> Self {
@@ -61,6 +68,7 @@ impl Default for Services {
             },
             outlook_smtp: ep("smtp-mail.outlook.com", 587, Security::StartTls),
             graph_send: "https://graph.microsoft.com/v1.0/me/sendMail".into(),
+            google_calendar: "https://www.googleapis.com/calendar/v3/".into(), graph_calendar: "https://graph.microsoft.com/v1.0/me/".into(), any_address: false, system: Default::default(),
             pace: Default::default(),
         }
     }
@@ -104,9 +112,17 @@ pub struct SignedIn { pub email: String, pub name: String, pub settings: ServerS
 
 struct Cached { refresh: String, access: String, until: Instant }
 
-pub struct Tokens { http: reqwest::Client, services: Services, google: Option<OAuthClient>, microsoft: Option<OAuthClient>, cache: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<Option<Cached>>>>> }
+pub struct Tokens { http: reqwest::Client, services: Services, google: Option<OAuthClient>, microsoft: Option<OAuthClient>, cache: Slots, calendars: Slots }
+type Slots = Mutex<HashMap<i64, Arc<tokio::sync::Mutex<Option<Cached>>>>>;
 
 pub struct Pending { pub url: String, provider: Provider, client: OAuthClient, listener: std::net::TcpListener, redirect: String, state: String, verifier: String }
+
+struct Asked { provider: Provider, client: OAuthClient }
+/// Received straight from the token endpoint over TLS, so the signature needs no check.
+fn claims(t: &TokenAnswer, client: &OAuthClient) -> Result<Claims> {
+    t.id_token.as_deref().and_then(|t| t.split('.').nth(1)).and_then(|b| BASE64_URL_SAFE_NO_PAD.decode(b.trim_end_matches('=')).ok()).and_then(|b| serde_json::from_slice::<Claims>(&b).ok())
+        .filter(|c| c.aud == client.id).ok_or_else(|| Error::Invalid(t!("The provider did not say who signed in").into()))
+}
 
 /// Whether two addresses open the same mailbox: Gmail ignores dots and what follows a plus.
 pub(crate) fn same_google(a: &str, b: &str) -> bool {
@@ -131,7 +147,7 @@ fn refusal(name: &str, code: &str) -> Option<String> {
 }
 fn name(p: Provider) -> &'static str { if p == Provider::Microsoft { "Microsoft" } else { "Google" } }
 
-fn random() -> Result<String> {
+pub(crate) fn random() -> Result<String> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| Error::Invalid(t!("no randomness: {e}")))?;
     Ok(BASE64_URL_SAFE_NO_PAD.encode(b))
@@ -140,7 +156,7 @@ fn random() -> Result<String> {
 impl Tokens {
     pub fn new(config: &Config, services: Services) -> Result<Self> {
         let http = reqwest::Client::builder().tls_backend_preconfigured(Judge::new("", None)?.config()?).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build();
-        Ok(Self { http: http.map_err(|e| Error::Server(e.to_string()))?, services, google: config.google.clone(), microsoft: config.microsoft.clone(), cache: Mutex::default() })
+        Ok(Self { http: http.map_err(|e| Error::Server(e.to_string()))?, services, google: config.google.clone(), microsoft: config.microsoft.clone(), cache: Mutex::default(), calendars: Mutex::default() })
     }
 
     fn client(&self, p: Provider) -> Result<&OAuthClient> {
@@ -149,6 +165,14 @@ impl Tokens {
     }
 
     pub fn begin(&self, provider: Provider, login_hint: Option<&str>) -> Result<Pending> {
+        let scopes = if provider == Provider::Google { format!("openid email profile {GMAIL_SCOPE}") } else { format!("openid email profile offline_access {MAIL_SCOPES} {GRAPH_SCOPE}") };
+        self.begin_with(provider, login_hint, &scopes)
+    }
+    pub fn begin_calendar(&self, provider: Provider, email: &str) -> Result<Pending> {
+        let scopes = if provider == Provider::Google { GOOGLE_CALENDARS.map(|s| s.0).join(" ") } else { format!("openid email profile offline_access {GRAPH_CALENDARS}") };
+        self.begin_with(provider, Some(email), &scopes)
+    }
+    fn begin_with(&self, provider: Provider, login_hint: Option<&str>, scopes: &str) -> Result<Pending> {
         let client = self.client(provider)?.clone();
         let io = |e: std::io::Error| Error::Network(t!("could not wait for the browser: {e}"));
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(io)?;
@@ -164,11 +188,11 @@ impl Tokens {
                 .append_pair("code_challenge", &BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier))).append_pair("code_challenge_method", "S256");
             if provider == Provider::Google {
                 // Without consent Google gives a refresh token only the first time.
-                q.append_pair("scope", &format!("openid email profile {GMAIL_SCOPE}")).append_pair("access_type", "offline")
+                q.append_pair("scope", scopes).append_pair("access_type", "offline")
                     // Whoever is already signed in there may want to add another account.
                     .append_pair("prompt", if login_hint.is_some() { "consent" } else { "select_account consent" });
             } else {
-                q.append_pair("scope", &format!("openid email profile offline_access {MAIL_SCOPES} {GRAPH_SCOPE}")).append_pair("prompt", "select_account");
+                q.append_pair("scope", scopes).append_pair("prompt", "select_account");
             }
             if let Some(h) = login_hint { q.append_pair("login_hint", h); }
         }
@@ -176,28 +200,65 @@ impl Tokens {
     }
 
     pub async fn finish(&self, p: Pending) -> Result<(Provider, SignedIn)> {
-        let listener = TcpListener::from_std(p.listener).map_err(|e| Error::Network(e.to_string()))?;
-        let code = timeout(PATIENCE, wait_for_code(listener, &p.state, name(p.provider))).await.map_err(|_| Error::Invalid(t!("The sign-in was not finished in time. Try again.").into()))??;
-        let scope = format!("openid email profile offline_access {MAIL_SCOPES}");
-        let mut ask = vec![("grant_type", "authorization_code"), ("code", code.as_str()), ("code_verifier", &p.verifier), ("redirect_uri", &p.redirect)];
-        if p.provider == Provider::Microsoft { ask.push(("scope", &scope)); }
-        let t = self.request(p.provider, &p.client, &ask).await?;
+        let (t, p) = self.exchange(p, MAIL_SCOPES).await?;
         // Google lets people untick single permissions.
         if p.provider == Provider::Google && t.scope.as_deref().is_some_and(|s| !s.split(' ').any(|s| s == GMAIL_SCOPE)) {
             return Err(Error::Invalid(t!("Google did not give Ugot access to your mail. Try again and leave the Gmail box ticked.").into()));
         }
-        let refresh_token = t.refresh_token.ok_or_else(|| Error::Invalid(t!("The provider did not grant lasting access. Try again.").into()))?;
-        // Received straight from the token endpoint over TLS, so the signature needs no check.
-        let claims = t.id_token.as_deref().and_then(|t| t.split('.').nth(1)).and_then(|b| BASE64_URL_SAFE_NO_PAD.decode(b.trim_end_matches('=')).ok()).and_then(|b| serde_json::from_slice::<Claims>(&b).ok())
-            .filter(|c| c.aud == p.client.id).ok_or_else(|| Error::Invalid(t!("The provider did not say who signed in").into()))?;
+        let refresh_token = t.refresh_token.clone().ok_or_else(|| Error::Invalid(t!("The provider did not grant lasting access. Try again.").into()))?;
+        let claims = claims(&t, &p.client)?;
         let clean = |s: Option<String>| s.map(|s| s.trim().to_lowercase()).filter(|s| valid_email(s));
         let (email, login) = (clean(claims.email), clean(claims.preferred_username));
         let email = email.or_else(|| login.clone()).ok_or_else(|| Error::Invalid(t!("The provider did not say which address signed in").into()))?;
         // At Microsoft a mailbox opens under its sign-in name, which can differ from the address.
         let username = login.filter(|_| p.provider == Provider::Microsoft).unwrap_or_else(|| email.clone());
-        let settings = ServerSettings { client: Some(p.client), ..self.services.settings(p.provider, &username, claims.tid.as_deref() == Some(PERSONAL)) };
+        let settings = ServerSettings { client: Some(p.client.clone()), ..self.services.settings(p.provider, &username, claims.tid.as_deref() == Some(PERSONAL)) };
         Ok((p.provider, SignedIn { email, name: one_line(&claims.name.unwrap_or_default(), 200), settings, access_token: t.access_token, refresh_token }))
     }
+
+    async fn exchange(&self, p: Pending, scopes: &str) -> Result<(TokenAnswer, Asked)> {
+        let listener = TcpListener::from_std(p.listener).map_err(|e| Error::Network(e.to_string()))?;
+        let code = timeout(PATIENCE, wait_for_code(listener, &p.state, name(p.provider))).await.map_err(|_| Error::Invalid(t!("The sign-in was not finished in time. Try again.").into()))??;
+        let scope = format!("openid email profile offline_access {scopes}");
+        let mut ask = vec![("grant_type", "authorization_code"), ("code", code.as_str()), ("code_verifier", &p.verifier), ("redirect_uri", &p.redirect)];
+        if p.provider == Provider::Microsoft { ask.push(("scope", &scope)); }
+        Ok((self.request(p.provider, &p.client, &ask).await?, Asked { provider: p.provider, client: p.client }))
+    }
+
+    /// What to keep, a first token, and under which names Microsoft knows who signed in. Google was not asked for that.
+    pub async fn finish_calendar(&self, p: Pending) -> Result<(Kept, String, Vec<String>)> {
+        let (t, p) = self.exchange(p, GRAPH_CALENDARS).await?;
+        // People can untick each of them. Better said now than found out later. No list at all means that all were given.
+        let given = |s: &str| t.scope.as_deref().is_none_or(|g| g.split(' ').any(|g| g.eq_ignore_ascii_case(s) || g.eq_ignore_ascii_case(s.rsplit('/').next().unwrap_or(s))));
+        if p.provider == Provider::Google {
+            let missing: Vec<&str> = GOOGLE_CALENDARS.iter().filter(|s| !given(s.0)).map(|s| lang::tr(s.1)).collect();
+            if let [first, more @ ..] = &missing[..] {
+                return Err(Error::Invalid(match more { [] => t!("Google did not give Ugot permission {first}. Connect the calendar again and leave that box ticked."), _ => t!("Google did not give Ugot permission {first}, and also not {}. Connect the calendar again and leave both boxes ticked.", more[0]) }))
+            }
+        } else if !given(GRAPH_CALENDARS) { return Err(Error::Invalid(t!("Microsoft did not give Ugot access to your calendars. Try again and accept it.").into())) }
+        let who = if p.provider == Provider::Google { vec![] } else { let c = claims(&t, &p.client)?; [c.email, c.preferred_username].into_iter().flatten().map(|s| s.trim().to_lowercase()).collect() };
+        let refresh = t.refresh_token.ok_or_else(|| Error::Invalid(t!("The provider did not grant lasting access. Try again.").into()))?;
+        Ok((Kept { refresh, client: p.client }, t.access_token, who))
+    }
+    /// A working token for the calendars of this source.
+    pub async fn calendar_access(&self, shared: &Shared, s: &Source, renew: bool) -> Result<String> {
+        let slot = self.calendars.lock().unwrap_or_else(|e| e.into_inner()).entry(s.id).or_default().clone();
+        let mut slot = slot.lock().await;
+        let kept: Kept = serde_json::from_str(&shared.secret_of(s)?).map_err(|_| Error::SignIn(t!("The sign-in for this calendar is missing. Connect it again.").into()))?;
+        if let Some(c) = slot.as_ref().filter(|c| !renew && c.refresh == kept.refresh && c.until > Instant::now()) { return Ok(c.access.clone()) }
+        *slot = None;
+        let p = if s.origin == Origin::Google { Provider::Google } else { Provider::Microsoft };
+        let t = self.renew(p, Some(&kept.client), &kept.refresh, GRAPH_CALENDARS).await?;
+        let next = t.refresh_token.unwrap_or_else(|| kept.refresh.clone());
+        // Not for one that was removed meanwhile.
+        if next != kept.refresh && shared.store.calendar_source(s.id)?.is_some_and(|n| n.secret == s.secret) {
+            let text = serde_json::to_string(&Kept { refresh: next.clone(), client: kept.client }).map_err(|e| Error::Invalid(e.to_string()))?;
+            tokio::task::block_in_place(|| shared.secrets.set(&s.secret, &text))?;
+        }
+        *slot = Some(Cached { refresh: next, access: t.access_token.clone(), until: Instant::now() + Duration::from_secs(t.expires_in.unwrap_or(300).clamp(60, 86_400) - 60) });
+        Ok(t.access_token)
+    }
+    pub fn forget_calendar(&self, source: i64) { self.calendars.lock().unwrap_or_else(|e| e.into_inner()).remove(&source); }
 
     async fn request(&self, p: Provider, client: &OAuthClient, params: &[(&str, &str)]) -> Result<TokenAnswer> {
         let url = Url::parse(&self.services.of(p).token_url).map_err(|e| Error::Invalid(e.to_string()))?;

@@ -9,6 +9,7 @@
 extern crate ugot_say;
 
 mod bcc;
+pub mod calendar;
 pub mod check;
 mod discover;
 pub mod hosts;
@@ -112,13 +113,16 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Config {
     pub google: Option<OAuthClient>,
     pub microsoft: Option<OAuthClient>,
+    /// Whether Google may be asked for calendars. Google wants to approve an app for that first, so it is on only in a build made with
+    /// `UGOT_GOOGLE_CALENDAR=1`.
+    pub google_calendar: bool,
     /// How far back the first sync reads.
     pub sync_days: u32,
     /// Where the page of a Ugot Server is looked for. 443 is often taken, and then setup.sh there goes on from 8443.
     pub pages: Vec<u16>,
 }
 impl Default for Config {
-    fn default() -> Self { Self { google: built_in(Provider::Google), microsoft: built_in(Provider::Microsoft), sync_days: 90, pages: [443].into_iter().chain(8443..=8450).chain([9443]).collect() } }
+    fn default() -> Self { Self { google: built_in(Provider::Google), microsoft: built_in(Provider::Microsoft), google_calendar: option_env!("UGOT_GOOGLE_CALENDAR") == Some("1"), sync_days: 90, pages: [443].into_iter().chain(8443..=8450).chain([9443]).collect() } }
 }
 
 /// Why a server's certificate was refused, for the user to judge.
@@ -191,6 +195,9 @@ struct Shared {
     probing: Mutex<HashSet<i64>>,
     checks: Mutex<HashMap<i64, check::Check>>,
     outbox: Notify,
+    calendars: Notify,
+    system_changed: Arc<Notify>,
+    calendar_turns: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     sending: AtomicUsize,
     closing: AtomicBool,
 }
@@ -318,7 +325,7 @@ impl Engine {
         let handle = runtime.handle().clone();
         let _in_runtime = handle.enter();
         let tokens = oauth::Tokens::new(&config, services.clone())?;
-        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false) });
         shared.store.recover_outbox()?;
         // What was so when Ugot was last open is not known to be so now. What failed is still to be mended.
         for a in shared.store.accounts()? { shared.store.update_health(a.id, |h| { if h.receiving.trouble.is_none() { h.receiving.state = ugot_core::health::State::Connecting; } h.progress = None; })?; }
@@ -326,6 +333,7 @@ impl Engine {
         handle.spawn(outbox::run(shared.clone()));
         handle.spawn(wake_snoozed(shared.store.clone()));
         handle.spawn(health::watch(shared.clone()));
+        handle.spawn(calendar::run(shared.clone()));
         for a in shared.store.accounts()? { let s = shared.clone(); handle.spawn(async move { s.start_worker(a.id).await }); }
         drop(_in_runtime);
         Ok(Engine { inner: Arc::new(Inner { shared, handle, runtime: Mutex::new(Some(runtime)) }) })
@@ -415,6 +423,7 @@ impl Engine {
             shared.stop_worker(id).await;
             lock(&shared.checks).remove(&id);
             let still = shared.leave_server(&account).await;
+            shared.forget_calendars(&shared.store.calendar_sources()?.into_iter().filter(|s| s.account_id == Some(id)).collect::<Vec<_>>())?;
             shared.store.delete_account(id)?;
             shared.tokens.forget(id);
             tokio::task::block_in_place(|| shared.secrets.delete(&account.secret_key()).and(shared.secrets.delete(&account.outgoing_secret_key())))?;

@@ -35,7 +35,7 @@ pub struct Ways { pub after: After, pub compact: bool, /// Start where the app w
     pub resume: bool }
 
 #[derive(Serialize, Deserialize)]
-enum Left { Mail(View), Folder(i64), Drafts }
+enum Left { Mail(View), Folder(i64), Drafts, Calendar }
 #[derive(Serialize, Deserialize)]
 enum Whose { All, Group(i64), Account(i64) }
 
@@ -79,7 +79,7 @@ pub fn left(store: &Store) -> Option<(Place, Scope)> {
     if back { let _ = store.set_setting(COME_BACK, &false); }
     if !back && !store.setting::<Ways>("ways").ok().flatten().unwrap_or_default().resume { return None }
     let (p, s) = store.setting::<(Left, Whose)>("left").ok()??;
-    Some((match p { Left::Mail(v) => Place::Mail(v), Left::Folder(f) => Place::Folder(f), Left::Drafts => Place::Drafts }, match s { Whose::All => Scope::All, Whose::Group(g) => Scope::Group(g), Whose::Account(a) => Scope::Account(a) }))
+    Some((match p { Left::Mail(v) => Place::Mail(v), Left::Folder(f) => Place::Folder(f), Left::Drafts => Place::Drafts, Left::Calendar => Place::Calendar }, match s { Whose::All => Scope::All, Whose::Group(g) => Scope::Group(g), Whose::Account(a) => Scope::Account(a) }))
 }
 
 impl Ugot {
@@ -122,7 +122,7 @@ impl Ugot {
     pub(crate) fn come_back_here(&self) { self.keep_place(); let _ = self.store.set_setting(COME_BACK, &true); }
     pub(crate) fn remember_place(&self) { if self.daily.ways.resume { self.keep_place() } }
     fn keep_place(&self) {
-        let p = match self.place { Place::Mail(v) => Left::Mail(v), Place::Folder(f) => Left::Folder(f), Place::Drafts => Left::Drafts, Place::Outbox | Place::Reminders => return };
+        let p = match self.place { Place::Mail(v) => Left::Mail(v), Place::Folder(f) => Left::Folder(f), Place::Drafts => Left::Drafts, Place::Calendar => Left::Calendar, Place::Outbox | Place::Reminders => return };
         let s = match self.scope { Scope::All => Whose::All, Scope::Group(g) => Whose::Group(g), Scope::Account(a) => Whose::Account(a) };
         let _ = self.store.set_setting("left", &(p, s));
     }
@@ -263,11 +263,14 @@ impl Ugot {
             this.show(false, window, cx);
         }, window, cx)
     }
-    pub(super) fn confirm(&mut self, title: impl Into<SharedString>, text: impl Into<SharedString>, ok: &'static str, run: impl Fn(&mut Ugot, &mut Window, &mut Context<Ugot>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm(&mut self, title: impl Into<SharedString>, text: impl Into<SharedString>, ok: &'static str, run: impl Fn(&mut Ugot, &mut Window, &mut Context<Ugot>) + 'static, window: &mut Window, cx: &mut Context<Self>) { self.confirm_as(ButtonVariant::Danger, title, text, ok, run, window, cx) }
+    /// The same for what takes nothing away.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn confirm_as(&mut self, how: ButtonVariant, title: impl Into<SharedString>, text: impl Into<SharedString>, ok: &'static str, run: impl Fn(&mut Ugot, &mut Window, &mut Context<Ugot>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let (me, title, text, run) = (cx.weak_entity(), title.into(), text.into(), Rc::new(run));
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (me, run) = (me.clone(), run.clone());
-            dialog.title(title.clone()).description(text.clone()).button_props(DialogButtonProps::default().ok_text(ok).ok_variant(ButtonVariant::Danger).show_cancel(true))
+            dialog.title(title.clone()).description(text.clone()).button_props(DialogButtonProps::default().ok_text(ok).ok_variant(how).show_cancel(true))
                 .on_ok(move |_, window, cx| { let _ = me.update(cx, |this, cx| run(this, window, cx)); true })
         });
     }
@@ -424,7 +427,7 @@ impl Ugot {
                 window.activate_window()
             },
             Outside::Notice(tag, action) => {
-                if self.alert_clicked(&tag, window, cx) { cx.activate(true); return window.activate_window() }
+                if self.event_alert_clicked(&tag, action.as_deref() == Some("join"), window, cx) || self.alert_clicked(&tag, window, cx) { cx.activate(true); return window.activate_window() }
                 let Some(id) = tag.strip_prefix("thread:").and_then(|t| t.parse::<i64>().ok()) else { return };
                 match action.as_deref() {
                     Some("archive") => self.act_on(&[id], Act::Archive, t!("Archived"), window, cx),

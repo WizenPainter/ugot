@@ -60,7 +60,8 @@ impl Settings {
                 .when(p.on, |d| d.when(accounts.len() > 1, |d| d.child(h_flex().flex_wrap().pl_4().gap_x_4().gap_y_2().children(accounts.iter().map(|a| { let id = a.id; yes_no(("notify", id as usize), !p.silent.contains(&id), &a.title(), cx.listener(move |this, v: &bool, _, cx| { let v = *v; this.set_prefs(|p| { p.silent.retain(|x| *x != id); if !v { p.silent.push(id) } }, cx) })) }))))
                     .child(yes_no("discreet", p.discreet, t!("Show only who wrote, not what"), cx.listener(|this, v: &bool, _, cx| { let v = *v; this.set_prefs(|p| p.discreet = v, cx) })))
                     .child(yes_no("quiet", p.quiet, t!("Quiet hours"), cx.listener(|this, v: &bool, _, cx| { let v = *v; this.set_prefs(|p| p.quiet = v, cx) })))
-                    .children(quiet))
+                    .children(quiet)
+                    .when(p.quiet, |d| d.child(hint(t!("Alerts of events in the calendar are silent in these hours too.")))))
                 .child(hint(t!("Muted conversations, blocked senders and spam never notify.")))
                 .when(cfg!(not(target_os = "macos")), |d| d.child(yes_no("stay", self.services.store.setting::<bool>("stay").ok().flatten().unwrap_or(false), t!("Keep getting mail after the window is closed"), cx.listener(|this, v: &bool, _, cx| { if let Err(e) = this.services.store.set_setting("stay", v) { cx.emit(SettingsEvent::Say(e.to_string())) } cx.notify() })))
                     .child(hint(&t!("Snoozed mail and messages for later need this too. Start Ugot again to see its window. {} quits.", crate::keys::label("ugot::Quit")))))
@@ -69,7 +70,7 @@ impl Settings {
                 .when(blocked.is_empty(), |d| d.child(hint(&crate::keys::tip(t!("Nobody. To block someone, right-click a conversation or use the command palette on it."), "palette"))))
                 .children(blocked.into_iter().enumerate().map(|(i, b)| h_flex().gap_2().child(div().flex_1().min_w_0().truncate().child(b.email.clone())).child(div().flex_none().text_color(c.muted_foreground).child(if b.goes_to == Box_::Spam { t!("to Spam") } else { t!("to Trash") }))
                     .child(Button::new(("unblock", i)).small().label(t!("Unblock")).on_click(cx.listener(move |this, _, _, cx| { if let Err(e) = this.services.store.unblock(&b.email) { cx.emit(SettingsEvent::Say(e.to_string())) } cx.notify() }))))))
-            .child(part().child(title(t!("Default mail app"))).map(|d| match system::default_mail_app() {
+            .when(!crate::TRIAL, |d| d.child(part().child(title(t!("Default mail app"))).map(|d| match system::default_mail_app() {
                 None => d.child(hint(t!("Available in the installed app."))),
                 Some((_, true)) => d.child(hint(t!("Mail addresses in other apps open in Ugot."))),
                 Some((name, false)) => d.child(h_flex().flex_wrap().gap_3().child(div().flex_1().min_w(px(180.)).text_color(c.muted_foreground).child(t!("Mail addresses in other apps open in {name}.")))
@@ -79,6 +80,6 @@ impl Settings {
                         system::become_default(move |e| if let Some(tx) = tx.borrow_mut().take() { let _ = tx.send(e); });
                         cx.spawn_in(window, async move |this, cx| { let e = rx.await.ok().flatten(); let _ = this.update(cx, |_, cx| { if let Some(e) = e { cx.emit(SettingsEvent::Say(e)) } cx.notify() }); }).detach();
                     })))),
-            }))
+            })))
     }
 }

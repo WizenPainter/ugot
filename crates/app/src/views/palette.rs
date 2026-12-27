@@ -314,8 +314,8 @@ pub fn shortcuts(window: &mut Window, cx: &mut Context<Ugot>) {
                 .child(div().flex_1().min_w_0().child(t!("Command palette: do anything by typing its name"))).child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(palette))
                 .child(Button::new("change-keys").small().label(t!("Change shortcuts…")).on_click(move |_, window, cx| { window.close_dialog(cx); let _ = me.update(cx, |this, cx| this.open_settings(super::settings::Tab::Keys, window, cx)); })))
             .child(h_flex().items_start().gap_8()
-                .child(v_flex().flex_1().min_w_0().children(SHEET[..2].iter().chain(&SHEET[4..5]).map(section)))
-                .child(v_flex().flex_1().min_w_0().children(SHEET[2..4].iter().chain(&SHEET[5..]).map(section))
+                .child(v_flex().flex_1().min_w_0().children(SHEET[..2].iter().chain(&SHEET[4..5]).chain(&SHEET[8..]).map(section)))
+                .child(v_flex().flex_1().min_w_0().children(SHEET[2..4].iter().chain(&SHEET[5..8]).map(section))
                     .when(!own.is_empty(), |d| d.child(title(t!("Others with a key")).children(own.iter().map(|(l, id)| line(l, shown(id)))))))))
     });
 }

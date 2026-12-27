@@ -15,6 +15,8 @@ tokio = { workspace = true }
 # SQLCipher: the whole mail database is encrypted at rest.
 rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 getrandom = "0.3"
+# Time zones, for events that repeat. The app has it already.
+jiff = "1.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -26,6 +28,10 @@ security-framework = "3"
 # The Secret Service: GNOME Keyring, KWallet or KeePassXC. The same crate and features as in the window library.
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 futures-lite = "2"
+
+# Neither has zone files that a program could read.
+[target.'cfg(any(windows, target_os = "ios"))'.dependencies]
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem"] }

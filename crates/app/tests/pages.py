@@ -73,7 +73,10 @@ def reading():
         do("key enter", "frame 3")
     # From the last up, as each one pushes down what is below it. The arrow is left of the number.
     for i in reversed(range(sum("scope-account" in "/".join(e["path"]) for e in elements("role:button")))):
-        b = row("scope-account", i); do(f"click {b['x'] + b['width'] - 32 * (1 if WIDE else 1.3)} {b['y'] + b['height'] / 2}", "frame 2")
+        b = row("scope-account", i)
+        # With the next event and the calendar below it, the last ones have to be scrolled to.
+        if (over := b["y"] + b["height"] - 620) > 0: do(f"scroll 90 500 0 {-over}", "frame 3"); b = row("scope-account", i)
+        do(f"click {b['x'] + b['width'] - 32 * (1 if WIDE else 1.3)} {b['y'] + b['height'] / 2}", "frame 2")
     shot("03-sidebar"); do("scroll 90 700 0 -900", "frame 3"); shot("04-sidebar-below"); do("scroll 90 700 0 2000")
     do("key cmd-\\"); shot("05-rail"); do("key cmd-\\")
     # The list

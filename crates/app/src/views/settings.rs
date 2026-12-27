@@ -181,7 +181,7 @@ impl Settings {
     // ----------------------------------------------------------- AI apps
 
     fn connect_app(&mut self, app: AiApp, cx: &mut Context<Self>) {
-        if crate::STORE { return }
+        if crate::ALONE { return }
         let Ok(exe) = crate::system::program() else { return self.fail(t!("Could not find out where Ugot is"), cx) };
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         (self.connecting, self.note) = (Some(app), None);
@@ -405,14 +405,15 @@ impl Settings {
                         cx.notify()
                     }))
                 })))
-                .child(v_flex().gap_2().child(div().font_weight(FontWeight::MEDIUM).child(t!("Connect")))
+                // The name "ugot" there belongs to the installed one.
+                .when(!crate::TRIAL, |d| d.child(v_flex().gap_2().child(div().font_weight(FontWeight::MEDIUM).child(t!("Connect")))
                     .child(div().text_color(c.muted_foreground).child(if crate::STORE { t!("Copy the setup and paste it into the app’s MCP settings.") } else { t!("Adds Ugot to the app’s own settings.") }))
                     .child(h_flex().gap_2().flex_wrap().children(AiApp::ALL.into_iter().filter(|_| !crate::STORE).map(|app| Button::new(app.name()).small().outline().label(app.name()).accessibility_label(t!("Connect {}", app.name()))
                         .loading(self.connecting == Some(app)).disabled(self.connecting.is_some()).on_click(cx.listener(move |this, _, _, cx| this.connect_app(app, cx)))))
                         .child(super::wordy(Button::new("copy-setup").small().ghost(), if crate::STORE { t!("Copy setup") } else { t!("Copy setup for another app") }).on_click(cx.listener(|this, _, _, cx| match crate::system::program() {
                             Ok(exe) => { cx.write_to_clipboard(ClipboardItem::new_string(ai_apps::setup(&exe))); cx.emit(SettingsEvent::Say(t!("Copied. Paste it into the app’s MCP settings.").into())) }
                             Err(e) => this.fail(e, cx),
-                        }))))))
+                        })))))))
     }
 
     fn general_tab(&mut self, cx: &mut Context<Self>) -> Div {
@@ -428,7 +429,7 @@ impl Settings {
             .child(yes_no("images", images, t!("Always show remote images"), cx.listener(|this, v: &bool, _, cx| { let _ = this.services.store.set_setting("always_images", v); cx.notify() })))
             .child(div().text_color(muted).child(t!("Senders can use images to see when and where you open a message.")))
             .child(self.trouble_switch(cx))
-            .when(!crate::STORE, |d| d.child(self.update_switch(cx)))
+            .when(!crate::ALONE, |d| d.child(self.update_switch(cx)))
             .children(self.copies(cx))
             .child(h_flex().flex_wrap().gap_2().pt_4().border_t_1().border_color(cx.theme().border)
                 .child(Button::new("privacy").small().outline().label(t!("Privacy policy")).on_click(|_, _, cx| cx.open_url("https://ugotmai.co/privacy")))

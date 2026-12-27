@@ -12,6 +12,8 @@ driver = ["gpui-kit/driver"]
 bench = []
 # For the Mac App Store, see make_store.sh, and the Microsoft Store, see packaging/windows/store.py: no updater, no scripts, nothing that changes other apps.
 store = []
+# To try things beside the installed Ugot: UGOT_TRIAL=1 ./make_app.sh. Mail and passwords of its own, no updater, nothing that changes other apps.
+trial = []
 
 [dependencies]
 ugot-core.workspace = true

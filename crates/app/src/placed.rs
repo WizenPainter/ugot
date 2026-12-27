@@ -67,7 +67,7 @@ pub struct Placed { stamp: Stamp, pub busy: bool }
 impl Ugot {
     /// Looks when the window comes to the front, and every minute. That is one question to the disk.
     pub fn follow_placed(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(own) = own().filter(|_| !crate::STORE) else { return };
+        let Some(own) = own().filter(|_| !crate::ALONE) else { return };
         let (wake, mut woken) = futures::channel::mpsc::unbounded::<()>();
         cx.observe_window_activation(window, move |_, window, _| if window.is_window_active() { let _ = wake.unbounded_send(()); }).detach();
         cx.spawn(async move |this, cx| loop {

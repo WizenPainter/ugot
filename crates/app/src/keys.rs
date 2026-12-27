@@ -55,6 +55,7 @@ thread_local! { static LIVE: RefCell<Live> = RefCell::default(); }
 /// `ReplyAll` is kept as "reply-all".
 pub fn id(cmd: Cmd) -> String {
     if let Cmd::Scope(n) = cmd { return format!("line-{}", n + 1) }
+    if let Cmd::Days(n) = cmd { return format!("days-{n}") }
     let mut out = String::new();
     for c in format!("{cmd:?}").chars() { if c.is_uppercase() && !out.is_empty() { out.push('-') } out.push(c.to_ascii_lowercase()) }
     out
@@ -70,6 +71,7 @@ fn commands() -> Vec<Row> {
     }).collect();
     let at = out.iter().rposition(|r| r.group == "Go to").map_or(out.len(), |i| i + 1);
     out.splice(at..at, (0..9u8).map(|n| Row { id: id(Cmd::Scope(n)), group: "Go to".into(), label: t!("Line {} under Accounts", n + 1).into(), words: "switch account group sidebar".into(), usual: vec![format!("cmd-{}", n + 1)], what: What::Cmd(Cmd::Scope(n)) }));
+    out.extend((1..=9u8).map(|n| Row { id: id(Cmd::Days(n)), group: "Calendar".into(), label: n!(n, "Show {n} day side by side", "Show {n} days side by side").into(), words: "calendar view".into(), usual: vec![crate::commands::DAYS[n as usize - 1].into()], what: What::Cmd(Cmd::Days(n)) }));
     out
 }
 
@@ -79,9 +81,9 @@ const NAMES: &[(&str, &str)] = &[
     ("composer::SendNow", mark("Send")), ("composer::SendArchive", mark("Send and archive")), ("composer::Leave", mark("Save as a draft and close")), ("composer::MakeLink", mark("Link")), ("composer::Bullets", mark("List")), ("composer::Numbers", mark("Numbered list")), ("composer::QuoteLines", mark("Quote")), ("composer::NewLine", mark("Go on with the list on a new line")),
     ("palette::Up", mark("Line above")), ("palette::Down", mark("Line below")), ("palette::Choose", mark("Do it")), ("palette::Back", mark("One step back, or close")), ("palette::Erase", mark("One step back, when nothing is typed")),
     ("recipients::Up", mark("Name above")), ("recipients::Down", mark("Name below")), ("recipients::Take", mark("Take this name")), ("recipients::Next", mark("Take this name and go on")), ("recipients::Erase", mark("Remove the last one, when nothing is typed")), ("recipients::Shut", mark("Close the list of names")),
-    ("person::Close", mark("Close the card")), ("connect::Back", mark("One step back, or close")), ("phone::Back", mark("One step back, or close")), ("settings::Leave", mark("Close")), ("sidebar::Cancel", mark("Leave the name as it was")), ("find::CloseFind", mark("Close")), ("find::Do", mark("Find previous")),
+    ("person::Close", mark("Close the card")), ("connect::Back", mark("One step back, or close")), ("phone::Back", mark("One step back, or close")), ("settings::Leave", mark("Close")), ("sidebar::Cancel", mark("Leave the name as it was")), ("find::CloseFind", mark("Close")), ("naming::Forget", mark("Leave without an event")), ("find::Do", mark("Find previous")),
 ];
-const GROUPS: &[(&str, &str)] = &[("ugot", mark("Window")), ("composer", mark("While writing")), ("palette", mark("In the command palette")), ("person", mark("On a person’s card")), ("recipients", mark("In To, Cc and Bcc")), ("find", mark("In the find field")), ("settings", mark("In Settings")), ("sidebar", mark("While renaming in the sidebar")), ("connect", mark("While adding an account")), ("phone", mark("While setting up a phone"))];
+const GROUPS: &[(&str, &str)] = &[("ugot", mark("Window")), ("composer", mark("While writing")), ("naming", mark("While naming an event")), ("palette", mark("In the command palette")), ("person", mark("On a person’s card")), ("recipients", mark("In To, Cc and Bcc")), ("find", mark("In the find field")), ("settings", mark("In Settings")), ("sidebar", mark("While renaming in the sidebar")), ("connect", mark("While adding an account")), ("phone", mark("While setting up a phone"))];
 
 /// What the views have bound themselves. New ones need nothing here.
 fn bound(base: &[KeyBinding]) -> Vec<Row> {
@@ -90,7 +92,7 @@ fn bound(base: &[KeyBinding]) -> Vec<Row> {
         let on = context(b);
         let spot = area(&on);
         let name = b.action().name();
-        if b.action().as_any().is::<Do>() && matches!(spot, "Mail" | "Ugot") || name == "palette::Leave" { continue }
+        if b.action().as_any().is::<Do>() && matches!(spot, "Mail" | "Ugot" | "Calendar") || name == "palette::Leave" { continue }
         let id = if b.action().as_any().is::<Do>() { format!("{}::Do", spot.to_lowercase()) } else { name.to_string() };
         let key = b.keystrokes().iter().map(|k| write(k.modifiers(), k.key())).collect::<Vec<_>>().join(" ");
         let i = out.iter().position(|r| r.id == id).unwrap_or_else(|| {
@@ -129,7 +131,7 @@ impl Row {
     }
     /// Where this key works. One that types something must not work in text fields.
     fn spots(&self, key: &str) -> Vec<&str> {
-        match &self.what { What::Bound(_, on) => { let mut v: Vec<&str> = vec![]; for p in on { let a = p.as_deref().map_or("", first); if !v.contains(&a) { v.push(a) } } v } _ if self.everywhere() && !types(key) => vec!["Ugot"], _ => vec!["Mail"] }
+        match &self.what { What::Bound(_, on) => { let mut v: Vec<&str> = vec![]; for p in on { let a = p.as_deref().map_or("", first); if !v.contains(&a) { v.push(a) } } v } _ if self.everywhere() && !types(key) => vec!["Ugot"], What::Cmd(c) => crate::commands::spots(*c, key).to_vec(), What::Entry => vec!["Mail"] }
     }
     fn in_text(&self) -> bool { matches!(&self.what, What::Bound(_, on) if on.iter().any(|p| p.as_deref().is_some_and(|p| !matches!(first(p), "Person" | "Settings" | "Connect")))) }
     /// A command or an entry, and not a key of one field or panel.
@@ -139,7 +141,7 @@ fn first(p: &KeyBindingContextPredicate) -> &str {
     match p { KeyBindingContextPredicate::Identifier(n) => if n.as_ref() == "ComposerBody" { "Composer" } else { n.as_ref() }, KeyBindingContextPredicate::Descendant(a, _) | KeyBindingContextPredicate::And(a, _) => first(a), _ => "" }
 }
 /// Can both be meant by one press? In a field inside the composer the inner one wins, on purpose.
-fn meet(a: &str, b: &str) -> bool { a == b || a.is_empty() || b.is_empty() || matches!((a, b), ("Ugot", "Mail" | "Composer" | "Find") | ("Mail" | "Composer" | "Find", "Ugot")) }
+fn meet(a: &str, b: &str) -> bool { a == b || a.is_empty() || b.is_empty() || matches!((a, b), ("Ugot", "Mail" | "Calendar" | "Composer" | "Find") | ("Mail" | "Calendar" | "Composer" | "Find", "Ugot")) }
 
 // ---------------------------------------------------------------- the keys
 
@@ -367,7 +369,7 @@ fn use_now(cx: &mut App) {
             let row = l.rows.iter().find(|r| r.id == *id).cloned().unwrap_or_else(|| Row::entry(id.clone(), "", ""));
             for k in of {
                 match &row.what {
-                    What::Cmd(c) => add(k, if page_first(*c, k) { Box::new(DoAfterPage(*c)) } else { Box::new(Do(*c)) }, at(row.spots(k)[0])),
+                    What::Cmd(c) => for on in row.spots(k) { add(k, if page_first(*c, k) { Box::new(DoAfterPage(*c)) } else { Box::new(Do(*c)) }, at(on)) },
                     What::Entry => add(k, Box::new(DoEntry(id.clone())), at(row.spots(k)[0])),
                     What::Bound(a, on) => for p in on { add(k, a.boxed_clone(), p.clone()) },
                 }
@@ -475,7 +477,7 @@ mod tests {
         assert!(no("archive", "cmd-c") && no("palette", "cmd-z") && no("palette", "cmd-left") && no("archive", if MAC { "cmd-tab" } else { "alt-tab" }) && no("archive", if MAC { "g cmd-space" } else { "g ctrl-l" }));
         assert!(!no("archive", "w") && !no("mark-all", "cmd-a") && !no("undo", "cmd-z") && !no("trash", "cmd-backspace"));
         // A letter for a command that works everywhere only works in the list.
-        assert_eq!((row("palette").spots("w"), row("palette").spots("cmd-w"), row("archive").spots("cmd-e")), (vec!["Mail"], vec!["Ugot"], vec!["Mail"]));
+        assert_eq!((row("palette").spots("w"), row("palette").spots("cmd-w"), row("archive").spots("cmd-e")), (vec!["Mail", "Calendar"], vec!["Ugot"], vec!["Mail"]));
         assert!(matches!(judge(&row("palette"), if MAC { "ctrl-k" } else { "cmd-alt-q" }), Verdict::Warn(_)));
     }
     #[test]

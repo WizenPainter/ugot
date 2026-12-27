@@ -18,6 +18,12 @@ pub const DAY: &str = mark("%-d %b");
 pub const DAY_AND_YEAR: &str = mark("%-d %b %Y");
 pub const LONG: &str = mark("%a %-d %b %Y, %H:%M");
 pub const FULL: &str = mark("%A %-d %B %Y, %H:%M:%S (UTC%:z)");
+pub const MONTH_AND_YEAR: &str = mark("%B %Y");
+pub const SHORT_MONTH_AND_YEAR: &str = mark("%b %Y");
+/// In a narrow window. The year stands in what is read aloud.
+pub const SHORT_MONTH: &str = "%b";
+pub const LONG_DAY: &str = mark("%A %-d %B %Y");
+pub const WEEKDAY_AND_DAY: &str = mark("%a %-d %b");
 pub const WEEKDAY_AND_TIME: &str = mark("%a %H:%M");
 pub const DAY_AND_TIME: &str = mark("%-d %b %H:%M");
 pub const WEEKDAY_DAY_AND_TIME: &str = mark("%a %-d %b %H:%M");

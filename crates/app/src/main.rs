@@ -12,6 +12,7 @@ mod app;
 mod background;
 #[cfg(feature = "bench")]
 mod bench;
+mod calendar;
 mod commands;
 mod demo;
 mod files;
@@ -52,7 +53,7 @@ use ugot_core::{secrets, KeychainSecrets, MemorySecrets, SecretStore, Store};
 use gpui_kit::*;
 use std::{borrow::Cow, sync::Arc};
 
-gpui_kit::assets::icon_assets!(Icons, [Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, File, FileText, FileArchive, Image, Music, Film, Sheet, Download]);
+gpui_kit::assets::icon_assets!(Icons, [Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download]);
 
 /// The app's icons, then those the components draw themselves.
 struct Assets;
@@ -65,12 +66,22 @@ impl AssetSource for Assets {
 
 /// The version for the Mac App Store, which runs in Apple's sandbox, or for the Microsoft Store.
 pub const STORE: bool = cfg!(feature = "store");
+/// The one to try things with, beside the installed Ugot. It never looks for that one's mail or passwords.
+pub const TRIAL: bool = cfg!(feature = "trial");
+#[cfg(all(feature = "trial", any(feature = "store", not(target_os = "macos"))))]
+compile_error!("the trial is made for the Mac only, by UGOT_TRIAL=1 ./make_app.sh");
+/// It does not update itself, and leaves the settings of other apps alone.
+pub const ALONE: bool = STORE || TRIAL;
+/// What it is called, and what macOS knows it by. The same stand in make_app.sh.
+pub const TITLE: &str = if TRIAL { "Ugot Trial" } else { "Ugot" };
+#[cfg(target_os = "macos")]
+const ID: &str = if TRIAL { "co.ugotmai.trial" } else { "co.ugotmai.app" };
 
 /// The folder and the Keychain service. The app was called Courier once: a mailbox from then stays
 /// where it is, because its files may be open and its key is kept under the same name.
 /// The version from the App Store keeps its mail in its sandbox, but the Keychain is the same one. Under a name of its
 /// own it can never replace the keys and passwords of a Ugot from the website.
-fn name() -> &'static str { if STORE && cfg!(feature = "driver") { "Ugot Trial" } else if STORE { "Ugot App Store" } else { name_in(&system::support()) } }
+fn name() -> &'static str { if TRIAL { "Ugot Trial App" } else if STORE && cfg!(feature = "driver") { "Ugot Trial" } else if STORE { "Ugot App Store" } else { name_in(&system::support()) } }
 fn name_in(support: &std::path::Path) -> &'static str {
     let has = |n: &str| support.join(n).join("mail.db").exists();
     if has("Courier") && !has("Ugot") { "Courier" } else { "Ugot" }
@@ -143,7 +154,7 @@ fn main() {
     let secrets: Arc<dyn SecretStore> = if demo || test { Arc::new(MemorySecrets::default()) } else { Arc::new(KeychainSecrets::new(name())) };
     let spoken: Vec<String> = if demo || test { std::env::var("UGOT_TEST_LANG").into_iter().collect() } else { sys_locale::get_locales().collect() };
     speak_early(&spoken);
-    let store = if bench { made_up() } else if demo { demo::store().and_then(|s| { if let Some(what) = std::env::args().nth(2) { demo::trouble(&s, &what)? } Ok(s) }) } else if let Some(p) = &kept { open_at(p, &[7; 32]) } else if test { Store::open_in_memory() } else { open_store(&*secrets) }.unwrap_or_else(|e| fail("Ugot could not open its mail store", e));
+    let store = if bench { made_up() } else if demo { demo::store().and_then(|s| { let what = std::env::args().nth(2); if let Some(what) = what.as_ref().filter(|w| *w != "calendar") { demo::trouble(&s, what)? } calendar::demo::fill(&s, what.as_deref() == Some("calendar"))?; Ok(s) }) } else if let Some(p) = &kept { open_at(p, &[7; 32]) } else if test { Store::open_in_memory() } else { open_store(&*secrets) }.unwrap_or_else(|e| fail("Ugot could not open its mail store", e));
     // Started by an AI app, which talks over standard input and output.
     if arg == "mcp" { return ugot_mcp::run_stdio(store).unwrap_or_else(|e| fail("ugot mcp", e)) }
     // Before anything is said. Tests and the demo stay English unless they ask.
@@ -172,7 +183,7 @@ fn main() {
         real::start();
         cx.on_system_notification_response(move |r, _| { let _ = outside.unbounded_send(views::daily::Outside::Notice(r.tag.to_string(), r.action_id.map(|a| a.to_string()))); });
         #[cfg(target_os = "macos")]
-        cx.set_app_identity("co.ugotmai.app", "Ugot");
+        cx.set_app_identity(ID, TITLE);
         #[cfg(not(target_os = "macos"))]
         cx.set_app_identity(system::APP, "Ugot");
         #[cfg(not(target_os = "macos"))]
@@ -206,7 +217,7 @@ fn main() {
             // A test need not take the screen of whoever works here.
             #[cfg(feature = "driver")]
             show: std::env::var_os("UGOT_TEST_HIDDEN").is_none(),
-            titlebar: Some(TitlebarOptions { title: Some("Ugot".into()), appears_transparent: cfg!(target_os = "macos"), traffic_light_position: Some(point(px(14.), px(15.))) }),
+            titlebar: Some(TitlebarOptions { title: Some(TITLE.into()), appears_transparent: cfg!(target_os = "macos"), traffic_light_position: Some(point(px(14.), px(15.))) }),
             window_background: WindowBackgroundAppearance::Opaque,
             // The name of the .desktop file, by which a Linux desktop finds the icon.
             app_id: cfg!(target_os = "linux").then(|| "ugot".into()),
@@ -326,6 +337,7 @@ fn bind_all(cx: &mut App) {
     views::arrange::bind(cx);
     views::daily::bind(cx);
     views::clock::bind(cx);
+    views::calendar::bind(cx);
 }
 
 fn menus(cx: &mut App) {
@@ -333,11 +345,11 @@ fn menus(cx: &mut App) {
     use commands::{Cmd, Do};
     let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| ugot_core::lang::tr(c.label)), Do(cmd));
     cx.set_menus([
-        Menu::new("Ugot").items([item(Cmd::Settings), #[cfg(not(feature = "store"))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action(t!("Hide Ugot"), commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action(t!("Quit Ugot"), commands::Quit)]),
+        Menu::new(TITLE).items([item(Cmd::Settings), #[cfg(not(any(feature = "store", feature = "trial")))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action(t!("Hide Ugot"), commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action(t!("Quit Ugot"), commands::Quit)]),
         Menu::new(t!("File||a menu")).items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action(t!("Close Window"), commands::CloseWindow)]),
         Menu::new(t!("Edit||a menu")).items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action(t!("Cut"), input::Cut, OsAction::Cut), MenuItem::os_action(t!("Copy"), input::Copy, OsAction::Copy), MenuItem::os_action(t!("Paste"), input::Paste, OsAction::Paste),
             MenuItem::os_action(t!("Select All"), input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),
-        Menu::new(t!("Message||a menu")).items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), MenuItem::separator(),
+        Menu::new(t!("Message||a menu")).items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), item(Cmd::FreeTimes), MenuItem::separator(),
             item(Cmd::Archive), item(Cmd::Trash), item(Cmd::Snooze), item(Cmd::ToggleStar), item(Cmd::ToggleRead), MenuItem::separator(),
             item(Cmd::MoveToInbox), item(Cmd::MoveTo), item(Cmd::Label), MenuItem::separator(), item(Cmd::Spam), item(Cmd::Block), item(Cmd::Mute), item(Cmd::DeleteMessage), MenuItem::separator(),
             item(Cmd::Look), item(Cmd::Source), MenuItem::separator(), item(Cmd::Unsubscribe), item(Cmd::Newsletters), item(Cmd::Zero), MenuItem::separator(), item(Cmd::ReadAll), item(Cmd::EmptySpam), item(Cmd::EmptyTrash)]),
@@ -349,6 +361,19 @@ fn menus(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// Whatever stands in the home folder, and it is the same that the script writes into the app.
+    #[cfg(feature = "trial")]
+    #[test]
+    fn the_trial_is_an_app_of_its_own() {
+        assert_eq!((super::name(), super::TITLE, super::ID), ("Ugot Trial App", "Ugot Trial", "co.ugotmai.trial"));
+        assert!(super::data_dir().ends_with("Library/Application Support/Ugot Trial App"));
+        let script = include_str!("../../../make_app.sh");
+        assert!(script.contains(&format!("NAME=\"{}\"", super::TITLE)) && script.contains(&format!("ID={}\n", super::ID)));
+        let o = std::process::Command::new("sh").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/info.sh")).args(["0.1.3", super::ID, "20261225.0009", super::TITLE]).output().unwrap();
+        let info = String::from_utf8(o.stdout).unwrap();
+        // It cannot be chosen for mail addresses, and may ask for the calendars.
+        assert!(info.contains("<string>co.ugotmai.trial</string>") && !info.contains("co.ugotmai.app") && !info.contains("mailto") && info.contains("NSCalendarsFullAccessUsageDescription"));
+    }
     #[test]
     fn a_mailbox_from_before_the_new_name_is_found() {
         let d = std::env::temp_dir().join(format!("ugot-name-{}", std::process::id()));

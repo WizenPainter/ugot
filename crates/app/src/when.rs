@@ -48,6 +48,10 @@ pub fn parse(typed: &str, now: i64) -> Option<i64> {
     let text = english(typed);
     at_home(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>(), now, EARLY)
 }
+/// The same with a morning of one's choice.
+pub fn parse_from(typed: &str, now: i64, morning: u32) -> Option<i64> { let text = english(typed); at_home(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>(), now, morning) }
+/// When today began.
+pub fn midnight(now: i64) -> i64 { let d = local(now).date_naive().and_time(NaiveTime::MIN); Local.from_local_datetime(&d).earliest().map_or(now, |t| t.timestamp_millis()) }
 fn at_home(w: &[&str], now: i64, morning: u32) -> Option<i64> {
     // An hour that the change to summer time skips is taken as the next.
     let ms = |t: NaiveDateTime| Local.from_local_datetime(&t).earliest().or_else(|| Local.from_local_datetime(&(t + Duration::hours(1))).earliest()).map(|t| t.timestamp_millis());
@@ -55,7 +59,7 @@ fn at_home(w: &[&str], now: i64, morning: u32) -> Option<i64> {
 }
 
 /// Small letters without accents, one form for "9 a.m.", and the few Spanish words that times are made of.
-fn english(typed: &str) -> String { english_from(typed, ugot_core::lang::now().code) }
+pub fn english(typed: &str) -> String { english_from(typed, ugot_core::lang::now().code) }
 fn english_from(typed: &str, code: &str) -> String {
     let mut t = format!(" {} ", zones::plain(&words::eastern(typed)));
     // What English says goes everywhere, but "am" is no morning in German, nor "mar" a March in Italian.

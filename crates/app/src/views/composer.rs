@@ -296,6 +296,20 @@ impl Composer {
         if !s.cc.is_empty() { self.cc.update(cx, |f, cx| f.add_all(&s.cc, cx)); self.copies = true }
         self.format(move |_, sel, _| { let r = instead.unwrap_or(sel); let at = r.start; Some(Edit { range: r, with: filled.body, select: at + filled.select.start..at + filled.select.end }) }, window, cx);
     }
+    /// Lines of their own where the cursor is, which stands behind them then.
+    pub(super) fn put(&mut self, lines: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.format(|t, sel, _| {
+            let gap = |full: bool, at: bool| if !full || at { "" } else { "\n" };
+            let (before, after) = (&t[..sel.start], &t[sel.end..]);
+            let with = format!("{}{lines}{}", gap(!before.is_empty(), before.ends_with('\n')), gap(true, after.starts_with('\n') && after.len() > 1));
+            let end = sel.start + with.len();
+            Some(Edit { range: sel, with, select: end..end })
+        }, window, cx);
+        self.back_to_text(window, cx)
+    }
+    pub(super) fn back_to_text(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.body.update(cx, |b, cx| b.focus(window, cx)) }
+    /// Those with another clock than the user, by name.
+    pub(super) fn far(&self) -> Vec<(String, Zone)> { self.theirs.iter().map(|t| (t.names.join(", "), t.zone.clone())).collect() }
     pub(super) fn body_and_cursor(&self, cx: &App) -> (SharedString, std::ops::Range<usize>) { let b = self.body.read(cx); (b.value(), b.selected_range()) }
     pub(super) fn store(&self) -> &Store { &self.store }
     pub fn focus_body(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.body.update(cx, |s, cx| s.focus(window, cx)) }
@@ -470,6 +484,7 @@ impl Render for Composer {
                     .on_click(cx.listener(|this, _, _, cx| this.send(None, false, cx))))
                 .child(Button::new("later").small().icon(IconName::Clock).label(t!("Send later")).tooltip(key_label(Cmd::SendLater)).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::SendLater)))))
                 .child(Button::new("remind").ghost().small().icon(IconName::Bell).tooltip(t!("Remind me if nobody replies  {}", key_label(Cmd::Remind))).accessibility_label(t!("Remind me if nobody replies")).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::Remind)))))
+                .child(Button::new("free-times").ghost().small().icon(IconName::CalendarDays).tooltip(format!("{}  {}", t!("Offer free times"), key_label(Cmd::FreeTimes))).accessibility_label(t!("Offer free times")).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::FreeTimes)))))
                 .child(Button::new("attach").ghost().small().icon(IconName::Paperclip).tooltip(t!("Attach files")).on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))))
                 .child(Button::new("discard").ml_auto().ghost().small().icon(IconName::Trash).tooltip(t!("Discard")).on_click(cx.listener(|this, _, _, cx| this.discard(cx)))))
     }

@@ -194,7 +194,7 @@ impl Ugot {
         let forced = std::env::var_os("UGOT_TEST_UPDATE").is_some();
         #[cfg(not(feature = "driver"))]
         let forced = false;
-        if crate::STORE || !forced && (self.services.demo || !installed()) { return }
+        if crate::ALONE || !forced && (self.services.demo || !installed()) { return }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(if forced { 1 } else { 15 })).await;
             loop {
@@ -217,7 +217,7 @@ impl Ugot {
 
     /// The user asked.
     pub fn ask_for_update(&mut self, cx: &mut Context<Self>) {
-        if crate::STORE || matches!(self.update, Some(Update::Working(_))) { return }
+        if crate::ALONE || matches!(self.update, Some(Update::Working(_))) { return }
         #[cfg(target_os = "macos")]
         if self.placed.is_some() { return self.say(t!("A new version is ready. Restart Ugot at the bottom of the sidebar"), None, false, cx) }
         self.say(t!("Looking for a new version…"), None, false, cx);
@@ -233,10 +233,10 @@ impl Ugot {
 
     /// Nothing is installed by itself where nobody could tell whether it is really from us.
     #[cfg(not(target_os = "macos"))]
-    pub fn install_update(&mut self, cx: &mut Context<Self>) { if !crate::STORE { cx.open_url("https://github.com/WizenPainter/ugot/releases/latest") } }
+    pub fn install_update(&mut self, cx: &mut Context<Self>) { if !crate::ALONE { cx.open_url("https://github.com/WizenPainter/ugot/releases/latest") } }
     #[cfg(target_os = "macos")]
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
-        if crate::STORE { return }
+        if crate::ALONE { return }
         let Some(Update::Ready(v)) = self.update else { return };
         let app = match place() { Ok(a) => a, Err(e) => return self.say(e, None, true, cx) };
         self.update = Some(Update::Working(v));

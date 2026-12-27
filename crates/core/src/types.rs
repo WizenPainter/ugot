@@ -246,9 +246,10 @@ pub struct IncomingMessage {
     pub extra: Extra,
 }
 /// What else the headers tell.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Extra { pub automatic: Automatic, /// Minutes east of UTC, as in the Date header.
-    pub utc_offset: Option<i32> }
+    pub utc_offset: Option<i32>, /// Its calendar part, if it invites somebody or answers that.
+    pub invitation: Option<String> }
 /// Whether a person wrote it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Automatic { #[default] No = 0, /// Out of office, a receipt and the like.

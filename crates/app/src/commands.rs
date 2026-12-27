@@ -5,6 +5,7 @@ use gpui_kit::*;
 use ugot_core::lang::mark;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "trial", allow(dead_code))]
 pub enum Cmd {
     Next, Previous, NextUnread, First, Last, NextTab, PreviousTab, Mark, MarkRange, MarkDown, MarkUp, MarkAll, Back, Open, PageDown, PageUp,
     Archive, Trash, ToggleRead, ToggleStar, Snooze, MoveToInbox, MoveTo, Label, NewFolder, GoFolder, Undo,
@@ -19,7 +20,11 @@ pub enum Cmd {
     Categorize, ToggleTheme, Larger, Smaller, NormalSize, Summarize, Ask, Settings, Status, Update, Shortcuts, Switch, Sidebar, NewGroup,
     /// The n-th line under Accounts: everything, a group or an account.
     Scope(u8),
-    SendLater, Remind, Snippets, IntroReply, GoReminders,
+    SendLater, Remind, Snippets, IntroReply, InviteYes, InviteMaybe, InviteNo, GoReminders,
+    GoCalendar, CalCreate, CalToday, CalNext, CalPrevious, CalDay, CalWeek, CalMonth, CalDate, CalZones, CalAdd, CalJoin, BlockTime, FreeTimes,
+    CalDown, CalUp, CalEdit, CalDelete, CalEarlier, CalLater, CalDayBefore, CalDayAfter, CalShorter, CalLonger,
+    /// So many days side by side.
+    Days(u8),
 }
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -41,6 +46,9 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::Reply, "Reply", &["r", "cmd-r"], "answer"),
     c(Cmd::ReplyAll, "Reply all", &["a", "cmd-shift-r"], "answer everyone"),
     c(Cmd::Forward, "Forward", &["f", "cmd-shift-f"], "send on"),
+    c(Cmd::InviteYes, "Answer the invitation: Yes", &[], "accept event calendar attend"),
+    c(Cmd::InviteMaybe, "Answer the invitation: Maybe", &[], "tentative event calendar"),
+    c(Cmd::InviteNo, "Answer the invitation: No", &[], "decline event calendar"),
     c(Cmd::IntroReply, "Reply to an introduction", &[], "intro thank bcc move introducer"),
     c(Cmd::SendLater, "Send later…", &["cmd-shift-l"], "schedule time zone tomorrow plan"),
     c(Cmd::Remind, "Remind me if nobody replies…", &["cmd-shift-h"], "follow up no reply answer nudge waiting"),
@@ -115,12 +123,36 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::GoArchive, "Go to Archive", &["g e"], ""),
     c(Cmd::GoSpam, "Go to Spam", &["g j"], "junk"),
     c(Cmd::GoTrash, "Go to Trash", &["g b"], "bin deleted"),
+    c(Cmd::GoCalendar, "Go to the calendar", &["g c"], "events week schedule agenda appointments meetings"),
     c(Cmd::GoFolder, "Go to folder or label…", &["g l"], "open label"),
+    c(Cmd::CalCreate, "New event…", &["c"], "calendar create add appointment meeting call block time schedule"),
+    c(Cmd::CalToday, "Go to today", &["t"], "calendar now"),
+    c(Cmd::CalNext, "Next days", &["j", "right"], "calendar week forward"),
+    c(Cmd::CalPrevious, "Previous days", &["k", "left"], "calendar week back"),
+    c(Cmd::CalDate, "Go to a date…", &["."], "calendar jump day"),
+    c(Cmd::CalDay, "Show one day", &["d"], "calendar view"),
+    c(Cmd::CalWeek, "Show a week", &["w"], "calendar view seven days"),
+    c(Cmd::CalMonth, "Show a month", &["m"], "calendar view six weeks"),
+    c(Cmd::CalZones, "Time zones beside the hours…", &["z"], "calendar second clock city country add swap remove"),
+    c(Cmd::FreeTimes, "Offer free times…", &["cmd-shift-t"], "calendar availability meeting slots suggest when"),
+    c(Cmd::BlockTime, "Block time for this…", &["shift-b"], "calendar event schedule task work on todo slot"),
+    c(Cmd::CalJoin, "Join the next call", &[], "calendar meeting video event now"),
+    c(Cmd::CalAdd, "Add calendar…", &[], "calendar connect import ics icloud google outlook caldav subscribe file link mac"),
+    c(Cmd::CalDown, "Next event", &["down", "tab"], "calendar select"),
+    c(Cmd::CalUp, "Previous event", &["up", "shift-tab"], "calendar select"),
+    c(Cmd::CalEdit, "Rename the event", &["e", "enter"], "calendar edit change title"),
+    c(Cmd::CalDelete, "Delete the event", &["backspace", "delete"], "calendar remove cancel"),
+    c(Cmd::CalEarlier, "Move the event earlier", &["alt-up"], "calendar time"),
+    c(Cmd::CalLater, "Move the event later", &["alt-down"], "calendar time"),
+    c(Cmd::CalDayBefore, "Move the event to the day before", &["alt-left"], "calendar"),
+    c(Cmd::CalDayAfter, "Move the event to the day after", &["alt-right"], "calendar"),
+    c(Cmd::CalShorter, "Make the event shorter", &["alt-shift-up"], "calendar end"),
+    c(Cmd::CalLonger, "Make the event longer", &["alt-shift-down"], "calendar end"),
     c(Cmd::Summarize, "Summarize conversation", &["m"], "ai tldr summary"),
     c(Cmd::Ask, "Ask your mail", &["cmd-j"], "ai question chat assistant do organize clean up"),
     c(Cmd::Settings, "Settings", &["cmd-,"], "preferences accounts ai mcp signature"),
     c(Cmd::Status, "Sync status", &[], "outage offline online connection server health problem outbox"),
-    #[cfg(not(feature = "store"))]
+    #[cfg(not(any(feature = "store", feature = "trial")))]
     c(Cmd::Update, "Check for updates", &[], "new version upgrade release install"),
     c(Cmd::Shortcuts, "Keyboard shortcuts", &["?"], "keys help cheat sheet hotkeys"),
     c(Cmd::Timings, "Show timings", &[], "speed performance slow milliseconds latency"),
@@ -136,17 +168,32 @@ pub const COMMANDS: &[Command] = &[
 pub const ABOUT_ONE: &[Cmd] = &[Cmd::Block, Cmd::DeleteMessage, Cmd::Find, Cmd::Look, Cmd::SaveFiles, Cmd::CopyText, Cmd::Print, Cmd::SavePdf, Cmd::Source, Cmd::SaveMail];
 
 /// Work from anywhere, including while typing.
-pub const EVERYWHERE: &[Cmd] = &[Cmd::Palette, Cmd::Compose, Cmd::Search, Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Refresh, Cmd::Ask, Cmd::Settings, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize, Cmd::SendLater, Cmd::Remind];
+pub const EVERYWHERE: &[Cmd] = &[Cmd::Palette, Cmd::Compose, Cmd::Search, Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Refresh, Cmd::Ask, Cmd::Settings, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize, Cmd::SendLater, Cmd::Remind, Cmd::FreeTimes];
+
+/// Only while the calendar is shown, where single keys mean something else.
+pub fn in_calendar(cmd: Cmd) -> bool {
+    matches!(cmd, Cmd::CalCreate | Cmd::CalToday | Cmd::CalNext | Cmd::CalPrevious | Cmd::CalDay | Cmd::CalWeek | Cmd::CalMonth | Cmd::CalAdd | Cmd::CalDate | Cmd::CalZones | Cmd::CalDown | Cmd::CalUp | Cmd::CalEdit | Cmd::CalDelete
+        | Cmd::CalEarlier | Cmd::CalLater | Cmd::CalDayBefore | Cmd::CalDayAfter | Cmd::CalShorter | Cmd::CalLonger | Cmd::Days(_))
+}
+/// The parts of the window where a key of this command works, apart from those that work everywhere.
+pub fn spots(cmd: Cmd, key: &str) -> &'static [&'static str] {
+    if in_calendar(cmd) { return &["Calendar"] }
+    let both = SHEET[1].1.contains(&cmd) && !matches!(cmd, Cmd::Switch) || matches!(cmd, Cmd::Palette | Cmd::Shortcuts | Cmd::Back | Cmd::Search) || cmd == Cmd::Undo && key.contains("cmd-");
+    if both { &["Mail", "Calendar"] } else { &["Mail"] }
+}
+/// "1" to "9", so many days.
+pub const DAYS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 pub fn bind(cx: &mut App) {
     let mut keys = vec![];
     for c in COMMANDS {
         for k in c.keys {
             let global = k.contains("cmd-") && EVERYWHERE.contains(&c.cmd);
-            keys.push(KeyBinding::new(k, Do(c.cmd), Some(if global { "Ugot" } else { "Mail" })));
+            for on in if global { &["Ugot"] } else { spots(c.cmd, k) } { keys.push(KeyBinding::new(k, Do(c.cmd), Some(on))) }
         }
     }
     for n in 1..=9u8 { let k: &'static str = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"][n as usize - 1]; keys.push(KeyBinding::new(k, Do(Cmd::Scope(n - 1)), Some("Ugot"))); }
+    for n in 1..=9u8 { keys.push(KeyBinding::new(DAYS[n as usize - 1], Do(Cmd::Days(n)), Some("Calendar"))) }
     keys.push(KeyBinding::new("cmd-q", Quit, None));
     if cfg!(target_os = "macos") {
         keys.push(KeyBinding::new("cmd-h", Hide, None));
@@ -162,18 +209,19 @@ pub fn key_label(cmd: Cmd) -> String { crate::keys::label(&crate::keys::id(cmd))
 /// The sheet behind "?".
 pub const SHEET: &[(&str, &[Cmd])] = &[
     (mark("Move||through the list"), &[Cmd::Next, Cmd::Previous, Cmd::NextUnread, Cmd::First, Cmd::Last, Cmd::Open, Cmd::PageDown, Cmd::PageUp, Cmd::NextTab, Cmd::PreviousTab, Cmd::Unread, Cmd::Back]),
-    (mark("Go to"), &[Cmd::Switch, Cmd::GoInbox, Cmd::GoStarred, Cmd::GoSnoozed, Cmd::GoReminders, Cmd::GoDrafts, Cmd::GoSent, Cmd::GoArchive, Cmd::GoSpam, Cmd::GoTrash, Cmd::GoFolder, Cmd::Newsletters]),
-    (mark("Handle"), &[Cmd::Archive, Cmd::Trash, Cmd::Snooze, Cmd::ToggleStar, Cmd::ToggleRead, Cmd::MoveToInbox, Cmd::MoveTo, Cmd::Label, Cmd::Categorize, Cmd::Spam, Cmd::Mute, Cmd::Unsubscribe, Cmd::Zero, Cmd::ShowImages, Cmd::Undo]),
+    (mark("Go to"), &[Cmd::Switch, Cmd::GoInbox, Cmd::GoStarred, Cmd::GoSnoozed, Cmd::GoReminders, Cmd::GoDrafts, Cmd::GoSent, Cmd::GoArchive, Cmd::GoSpam, Cmd::GoTrash, Cmd::GoFolder, Cmd::Newsletters, Cmd::GoCalendar]),
+    (mark("Handle"), &[Cmd::Archive, Cmd::Trash, Cmd::Snooze, Cmd::BlockTime, Cmd::ToggleStar, Cmd::ToggleRead, Cmd::MoveToInbox, Cmd::MoveTo, Cmd::Label, Cmd::Categorize, Cmd::Spam, Cmd::Mute, Cmd::Unsubscribe, Cmd::Zero, Cmd::ShowImages, Cmd::Undo]),
     (mark("People"), &[Cmd::Person, Cmd::Details, Cmd::CopySender]),
     (mark("Select"), &[Cmd::Mark, Cmd::MarkRange, Cmd::MarkDown, Cmd::MarkUp, Cmd::MarkAll]),
-    (mark("Write"), &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::SendLater, Cmd::Remind, Cmd::Snippets]),
+    (mark("Write"), &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::InviteYes, Cmd::InviteMaybe, Cmd::InviteNo, Cmd::SendLater, Cmd::Remind, Cmd::Snippets, Cmd::FreeTimes]),
     ("Ugot", &[Cmd::Palette, Cmd::Search, Cmd::Refresh, Cmd::Summarize, Cmd::Ask, Cmd::Settings, Cmd::Shortcuts, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize]),
     (mark("Read"), &[Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Look, Cmd::Print, Cmd::Source]),
+    (mark("Calendar"), &[Cmd::CalCreate, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrevious, Cmd::CalDate, Cmd::CalDay, Cmd::CalWeek, Cmd::CalMonth, Cmd::CalZones, Cmd::CalAdd, Cmd::CalJoin, Cmd::CalDown, Cmd::CalUp, Cmd::CalEdit, Cmd::CalDelete, Cmd::CalEarlier, Cmd::CalLater, Cmd::CalDayBefore, Cmd::CalDayAfter, Cmd::CalShorter, Cmd::CalLonger]),
 ];
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMANDS, SHEET};
+    use super::{spots, COMMANDS, SHEET};
     #[test]
     fn the_sheet_shows_every_command_with_a_key_once() {
         let shown: Vec<_> = SHEET.iter().flat_map(|s| s.1).collect();
@@ -182,6 +230,6 @@ mod tests {
     #[test]
     fn no_key_does_two_things() {
         let mut seen = std::collections::HashMap::new();
-        for c in COMMANDS { for k in c.keys { if let Some(o) = seen.insert(*k, c.label) { panic!("{k}: {o} and {}", c.label) } } }
+        for c in COMMANDS { for k in c.keys { for on in spots(c.cmd, k) { if let Some(o) = seen.insert((*on, *k), c.label) { panic!("{k}: {o} and {}", c.label) } } } }
     }
 }

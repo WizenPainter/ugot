@@ -4,7 +4,7 @@ use std::{path::Path, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::broadcast;
 
 /// Each step brings the database one version further. Never change one that has shipped.
-const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql")];
+const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql")];
 
 /// For so long at least, and so many looks a minute or more apart that find nothing more, mail that is missing after a folder began anew is
 /// waited for. Proton Mail Bridge can take hours to fill its folders.
@@ -25,7 +25,8 @@ pub enum Lost { /// All of it was found again.
 /// (typically well under a millisecond), so call it from wherever is convenient.
 #[derive(Clone)]
 pub struct Store { inner: Arc<Inner>, lane: Lane }
-struct Inner { writer: Mutex<Connection>, readers: Vec<Mutex<Connection>>, stop_search: Option<InterruptHandle>, events: broadcast::Sender<Event> }
+struct Inner { /// Until when alerts of the calendar were looked for.
+    alerts: Mutex<Option<i64>>, writer: Mutex<Connection>, readers: Vec<Mutex<Connection>>, stop_search: Option<InterruptHandle>, events: broadcast::Sender<Event> }
 
 /// Reading has several connections, so that a long question holds up only its own kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,6 +37,7 @@ pub enum Lane { /// Short ones, for which somebody waits.
     Warm }
 
 impl Store {
+    pub(crate) fn alerts_seen(&self) -> MutexGuard<'_, Option<i64>> { self.inner.alerts.lock().unwrap_or_else(|e| e.into_inner()) }
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> { Self::open_after(path, key, |_, _| Ok(())) }
     /// The same, but a database from an older Ugot is copied before it changes; see [`copies`]. Without a copy it stays as it is, with [`Error::NoCopy`].
     pub fn open_with_copy(path: &Path, key: &[u8; 32]) -> Result<Self> {
@@ -86,7 +88,7 @@ impl Store {
 
     fn with(writer: Connection, readers: Vec<Connection>) -> Result<Self> {
         let stop_search = readers.get(Lane::Search as usize).map(|c| c.get_interrupt_handle());
-        Ok(Self { lane: Lane::Front, inner: Arc::new(Inner { writer: Mutex::new(writer), readers: readers.into_iter().map(Mutex::new).collect(), stop_search, events: broadcast::channel(1024).0 }) })
+        Ok(Self { lane: Lane::Front, inner: Arc::new(Inner { alerts: Mutex::default(), writer: Mutex::new(writer), readers: readers.into_iter().map(Mutex::new).collect(), stop_search, events: broadcast::channel(1024).0 }) })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.inner.events.subscribe() }
@@ -537,7 +539,7 @@ mod tests {
             assert_eq!(print(&c, &old_columns), before);
             assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
             assert!(!c.prepare("PRAGMA foreign_key_check").unwrap().exists([]).unwrap());
-            assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 13);
+            assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), STEPS.len() as i64);
             // No position from before proves anything, and no folder is taken for one that began anew.
             assert_eq!(c.query_row("SELECT (SELECT COUNT(*) FROM messages WHERE validity IS NOT NULL) + (SELECT COUNT(*) FROM folders WHERE lost_at IS NOT NULL OR absent OR looks != 0 OR missing != -1)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         }

@@ -32,6 +32,12 @@ zeroize = { version = "1.9", features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 system-configuration = "0.6"
+# The calendars of the Mac.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-graphics = "0.3"
+block2 = "0.6"
+objc2-event-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "objc2-core-graphics", "EKAlarm", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKParticipant", "EKRecurrenceDayOfWeek", "EKRecurrenceEnd", "EKRecurrenceRule", "EKTypes"] }
 
 [dev-dependencies]
 futures-executor = "0.3"

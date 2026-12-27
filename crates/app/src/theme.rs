@@ -154,6 +154,21 @@ fn readable(c: u32, on: &[u32], least: f32) -> u32 {
 /// Black or white for a label on `c`; white when both can be read.
 fn label(c: u32) -> u32 { if contrast(0xFFFFFF, c) >= 4. || contrast(0xFFFFFF, c) > contrast(0x111111, c) { 0xFFFFFF } else { 0x111111 } }
 
+/// How an event is drawn in the color of its calendar. Words can be read on all of it, also on what is over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone { pub bar: Hsla, pub wash: Hsla, pub hover: Hsla, pub text: Hsla, pub small: Hsla, /// Not answered yet.
+    pub open: Hsla, pub old: Hsla, pub old_text: Hsla, /// Chosen or held, with white on it.
+    pub full: Hsla }
+pub fn tone(c: u32, cx: &App) -> Tone {
+    let [wash, hover, open, old, text, small, old_text, full] = shades(c, &looks(cx).paint(dark_now(cx))).map(|c| Hsla::from(rgb(c)));
+    Tone { bar: rgb(c).into(), wash, hover, text, small, open, old, old_text, full }
+}
+fn shades(c: u32, p: &Paint) -> [u32; 8] {
+    let [wash, hover, open, old] = [0.17, 0.26, 0.08, 0.09].map(|t| mix(p.bg, c, t));
+    let on = [wash, hover, open];
+    [wash, hover, open, old, readable(p.text, &on, 4.5), readable(mix(p.text, wash, 0.3), &on, 4.5), readable(mix(p.text, old, 0.4), &[old, wash], 4.5), readable(c, &[0xFFFFFF], 4.5)]
+}
+
 /// Every color that is drawn, made readable.
 #[derive(Clone, Copy, PartialEq, Debug, Hash)]
 pub struct Paint {
@@ -299,6 +314,21 @@ mod tests {
     #[test]
     fn every_palette_can_be_read() {
         for (name, p) in PRESETS { check(name, &Paint::new(*p, Edits::default())) }
+    }
+    #[test]
+    fn events_can_be_read_in_every_color() {
+        for (name, p) in PRESETS {
+            let p = Paint::new(*p, Edits::default());
+            let mut least = f32::MAX;
+            for c in [0x4A90E2, 0x34A877, 0xE2694A, 0x9B6BDF, 0xD99A2B, 0xD8568F, 0x3AA6B9, 0x7A8794, 0xFFFF00, 0x000000, 0xFFFFFF, 0x3B82F6] {
+                let [wash, hover, open, old, text, small, old_text, full] = shades(c, &p);
+                for (what, a, b) in [("title", text, wash), ("title", text, hover), ("time", small, wash), ("time", small, hover), ("time", small, open), ("over", old_text, old), ("over", old_text, wash), ("chosen", 0xFFFFFF, full)] {
+                    assert!(contrast(a, b) >= 4.5, "{name} {c:06x}: {what} is {:.2}", contrast(a, b));
+                    least = least.min(contrast(a, b));
+                }
+            }
+            println!("{name}: {least:.2}");
+        }
     }
     #[test]
     fn changed_colors_can_still_be_read() {

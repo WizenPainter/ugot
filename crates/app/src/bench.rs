@@ -87,9 +87,10 @@ pub fn store(path: &Path) -> ugot_core::Result<Store> {
             crate::demo::heal(&s, a.id);
         }
         let (mut m, now) = (Maker::new(&s, 0)?, now_ms());
-        for i in 0..MESSAGES {
+        let messages = std::env::var("BENCH_MESSAGES").ok().and_then(|n| n.parse().ok()).unwrap_or(MESSAGES);
+        for i in 0..messages {
             // Two years, more of it lately.
-            let age = (MESSAGES - i) as f64 / MESSAGES as f64;
+            let age = (messages - i) as f64 / messages as f64;
             s.ingest(&m.message(now - (age * age * 730. * 86_400_000.) as i64 - 60_000, false))?;
             if i % 10_000 == 9_999 { eprintln!("made {} in {:.0?}", i + 1, t.elapsed()) }
         }
@@ -155,6 +156,24 @@ fn parts(s: &Store) {
     }
 }
 
+fn busy_weeks(s: &Store) -> ugot_core::Result<()> {
+    use crate::{calendar::{moment, spot, week_of}, zones::Zone};
+    use ugot_core::calendar::EventDraft;
+    let z = Zone::here();
+    let (monday, mut dice) = (week_of(spot(&z, now_ms()).0, chrono::Weekday::Mon), Dice(77));
+    let cals = [s.calendars()?[0].id, s.add_calendar("Second")?, s.add_calendar("Third")?];
+    let mut n = 0;
+    for day in monday - 7..monday + 21 {
+        for i in 0..if (day - monday).rem_euclid(7) < 5 { 13 } else { 7 } {
+            let start = moment(&z, day, 8 * 60 + dice.of(44) as i32 * 15);
+            s.add_event(&EventDraft { calendar_id: cals[i % 3], title: dice.words(3), start, end: start + (1 + dice.of(7) as i64) * 900_000, zone: z.id.clone(), place: if i % 3 == 0 { dice.words(2) } else { String::new() }, all_day: false, notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false })?;
+            if (monday..monday + 7).contains(&day) { n += 1 }
+        }
+    }
+    println!("events in the week: {n}");
+    Ok(())
+}
+
 struct Bench { window: AnyWindowHandle, view: Entity<Ugot>, times: Times }
 impl Bench {
     fn draw(&self, cx: &mut AsyncApp) { let _ = self.window.update(cx, |_, window, cx| { window.draw(cx).clear(cx) }); }
@@ -176,6 +195,7 @@ impl Bench {
         self.keys(keys, cx);
         self.shown(cx).await;
         self.times.add(what, t.elapsed());
+        if std::env::var_os("BENCH_SLOW").is_some() && t.elapsed() > Duration::from_millis(8) { eprintln!("  slow: {keys} in \"{what}\", {:.1?}", t.elapsed()) }
         self.calm(cx).await;
     }
     fn with(&self, cx: &mut AsyncApp, f: impl FnOnce(&mut Ugot, &mut Window, &mut Context<Ugot>)) { let _ = self.window.update(cx, |_, window, cx| self.view.update(cx, |v, cx| f(v, window, cx))); }
@@ -192,10 +212,35 @@ impl Bench {
         }
         self.calm(cx).await;
     }
+    /// Weeks of about 80 events each, many of them side by side.
+    async fn calendar(&mut self, cx: &mut AsyncApp) {
+        self.with(cx, |v, _, _| if let Err(e) = busy_weeks(&v.store) { panic!("{e}") });
+        self.keys("escape", cx); self.keys("g i", cx); self.calm(cx).await;
+        self.time("calendar opens (g c)", "g c", cx).await;
+        for _ in 0..6 { self.keys("g i", cx); self.calm(cx).await; self.time("calendar opens again (g c)", "g c", cx).await }
+        for _ in 0..60 {
+            self.with(cx, |_, _, cx| cx.notify());
+            let t = Instant::now();
+            self.draw(cx);
+            self.times.add("calendar: one frame of a full week", t.elapsed());
+        }
+        for _ in 0..30 { self.time("calendar: next event (down)", "down", cx).await }
+        self.keys("escape", cx); self.calm(cx).await;
+        for _ in 0..10 { self.time("calendar: next week (j)", "j", cx).await; self.time("calendar: week before (k)", "k", cx).await }
+        for _ in 0..6 { self.time("calendar: day (d)", "d", cx).await; self.time("calendar: week (w)", "w", cx).await }
+        for _ in 0..6 { self.time("calendar: month (m)", "m", cx).await; self.time("calendar: month after (j)", "j", cx).await; self.keys("k", cx); self.calm(cx).await; self.keys("w", cx); self.calm(cx).await }
+        self.keys("down", cx); self.calm(cx).await;
+        for i in 0..20 { self.time("calendar: move an event (alt-down)", if i % 2 == 0 { "alt-down" } else { "alt-up" }, cx).await }
+        self.keys("escape", cx); self.keys("escape", cx); self.calm(cx).await;
+        self.keys("c", cx); self.calm(cx).await;
+        for c in "lunch tomorrow 1pm 45m".chars() { self.time("calendar: typing an event, each letter", &if c == ' ' { "space".to_string() } else { c.to_string() }, cx).await }
+        self.keys("escape", cx); self.keys("escape", cx); self.keys("g i", cx); self.calm(cx).await;
+    }
     async fn run(&mut self, began: Instant, cx: &mut AsyncApp) {
         self.shown(cx).await;
         self.times.add("start of the program to the list", std::env::var("BENCH_T0").ok().and_then(|t| t.parse::<i64>().ok()).map_or(began.elapsed(), |t| Duration::from_millis((now_ms() - t).max(0) as u64)));
         if std::env::var_os("BENCH_START").is_some() { return }
+        if std::env::var_os("BENCH_CALENDAR").is_some() { return self.calendar(cx).await }
         self.rest(1500, cx).await;
         for _ in 0..60 { self.time("next (j)", "j", cx).await }
         for _ in 0..30 { self.time("previous (k)", "k", cx).await }
@@ -268,6 +313,7 @@ impl Bench {
                 self.rest(300, cx).await;
             }
         }
+        self.calendar(cx).await;
         // A thousand messages arrive as they do from a server, in batches, while the user goes on.
         let store = self.view.read_with(cx, |v, _| v.store.clone());
         let work = std::thread::spawn(move || {

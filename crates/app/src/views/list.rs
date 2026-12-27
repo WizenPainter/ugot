@@ -40,7 +40,7 @@ impl Ugot {
                     Place::Drafts => self.draft_list(cx),
                     Place::Outbox => self.outbox_list(cx),
                     Place::Reminders => self.reminder_list(cx),
-                    Place::Mail(_) | Place::Folder(_) => self.threads(cx),
+                    Place::Mail(_) | Place::Folder(_) | Place::Calendar => self.threads(cx),
                 }))
     }
 

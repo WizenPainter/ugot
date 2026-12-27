@@ -28,6 +28,7 @@ impl Prefs {
     fn hushed(&self, minute: u32) -> bool {
         self.quiet && if self.from <= self.until { (self.from..self.until).contains(&minute) } else { minute >= self.from || minute < self.until }
     }
+    pub fn wanted(&self, minute: u32) -> bool { self.on && !self.hushed(minute) }
     /// What to show for new mail, if anything. The core never announces muted, blocked or spam mail.
     pub fn notice(&self, e: &Event, minute: u32) -> Option<SystemNotification> {
         let Event::NewMail { account_id, thread_id, from, subject, snippet } = e else { return None };
