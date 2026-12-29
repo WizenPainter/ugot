@@ -2,9 +2,9 @@
 //! so nothing has to be measured before it is drawn; only the mouse asks where the days were.
 
 use super::*;
-use crate::calendar::{beside, pieces, rows, whole, Beside, Piece, DAY};
+use crate::calendar::{beside, clear, pieces, rows, whole, Beside, Piece, DAY};
 use crate::theme::{px, zoom};
-use crate::views::{tool, wordy};
+use crate::views::tool;
 use chrono::{Datelike, Timelike};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -43,7 +43,7 @@ struct Card<'a> { o: &'a Occurrence, piece: Piece, place: Beside, /// Until anot
 
 impl Cal {
     /// Which day and minute is under the pointer, and whether that is up where whole days are.
-    fn under(&self, p: Point<Pixels>) -> (i32, i32, bool) {
+    pub(super) fn under(&self, p: Point<Pixels>) -> (i32, i32, bool) {
         // A day of the month has no hours: what has one keeps it.
         if self.is_month() { return (self.day_under(p), 0, self.drag.as_ref().is_some_and(|d| d.all_day)) }
         let a = self.area.get();
@@ -51,7 +51,9 @@ impl Cal {
         let x = (f32::from(p.x - a.origin.x) / w).clamp(0., 0.9999);
         let day = (self.left + f64::from(x) * f64::from(self.days)).floor() as i32;
         let minute = (f32::from(p.y - a.origin.y) / (HOUR * zoom()) + self.top) * 60.;
-        (day, (minute as i32).clamp(0, DAY - 1), p.y < a.origin.y)
+        // Above them there are no hours.
+        if p.y < a.origin.y { return (day, 0, true) }
+        (day, (minute as i32).clamp(0, DAY - 1), false)
     }
     /// What the drag has come to.
     fn dragged(&mut self) {
@@ -68,28 +70,15 @@ impl Cal {
                 let (a, b) = if b >= a { (a.div_euclid(SNAP) * SNAP, (b.div_euclid(SNAP) + 1) * SNAP) } else { (b.div_euclid(SNAP) * SNAP, (a.div_euclid(SNAP) + 1) * SNAP) };
                 (d.start, d.end) = (moment(&z, 0, a), moment(&z, 0, b));
             }
+            // What takes days keeps its hours and stays among the whole days.
+            Hold::Move(o, into) if long(&o.event) => (d.start, d.end, d.all_day) = words::carried(&z, &o.event, day, 0, *into, false),
+            Hold::Top(o) | Hold::Bottom(o) if long(&o.event) => (d.start, d.end) = words::pulled(&z, &o.event, matches!(d.what, Hold::Top(_)), day),
             Hold::Move(o, into) => {
-                let e = &o.event;
-                if up {
-                    let days = if e.all_day { whole_day(e.end) - whole_day(e.start) } else { 1 };
-                    let first = if e.all_day { day - into / DAY } else { day };
-                    (d.start, d.end, d.all_day) = (whole(first), whole(first + days), true);
-                } else if e.all_day {
-                    let start = moment(&z, day, minute.div_euclid(SNAP) * SNAP);
-                    (d.start, d.end, d.all_day) = (start, start + i64::from(typed::USUAL) * 60_000, false);
-                } else {
-                    let (was, m) = spot(&z, e.start);
-                    // By steps from where it was, so that 9:05 stays at five past.
-                    let by = near(day * DAY + minute - into - (was * DAY + m));
-                    let start = if by == 0 { e.start } else { moment(&z, was, m + by) };
-                    (d.start, d.end, d.all_day) = (start, start + e.end - e.start, false);
-                }
+                (d.start, d.end, d.all_day) = words::carried(&z, &o.event, day, minute, *into, up);
             }
             Hold::Mail(_, into) => { let at = moment(&z, day, near(minute - into)); (d.start, d.end) = (at, at) }
-            Hold::Top(o) if o.event.all_day => d.start = whole(day.min(whole_day(o.event.end) - 1)),
-            Hold::Bottom(o) if o.event.all_day => d.end = whole(day.max(whole_day(o.event.start)) + 1),
-            Hold::Top(o) => d.start = moment(&z, day, near(minute)).min(o.event.end - i64::from(SNAP) * 60_000),
-            Hold::Bottom(o) => d.end = moment(&z, day, near(minute)).max(o.event.start + i64::from(SNAP) * 60_000),
+            Hold::Top(o) => (d.start, d.end) = words::stretched(&z, &o.event, true, day, minute),
+            Hold::Bottom(o) => (d.start, d.end) = words::stretched(&z, &o.event, false, day, minute),
         }
     }
     /// At the upper and lower edge the hours move along under the pointer. True while they do.
@@ -155,16 +144,15 @@ impl Ugot {
         if self.cal.offer.is_some() && !matches!(what, Hold::New(_, _, false)) { return }
         // Time for a mail can be drawn as well as written.
         if self.cal.writing.as_ref().is_some_and(|w| w.title.is_none() || !matches!(what, Hold::New(..))) { return self.forget_naming(window, cx) }
-        // What was changed in the panel is kept first.
-        if self.save_panel(window, cx) { return }
-        // A click beside the field: what has a name is kept.
-        if self.cal.naming.is_some() {
-            let empty = self.cal.naming.as_ref().is_some_and(|n| n.input.read(cx).value().trim().is_empty());
-            if empty { self.forget_naming(window, cx) } else { self.keep_naming(window, cx) }
-            return
-        }
+        // The second click of two is meant for the new event as well.
+        if e.click_count > 1 && matches!(what, Hold::New(..)) && self.cal.panel.as_ref().is_some_and(|p| p.new) { return }
+        // The event in the panel is only moved there. What was changed about another one is kept first.
+        let held = match &what { Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) => self.cal.panel.as_ref().filter(|p| (p.o.event_id, p.o.original_start) == (o.event_id, o.original_start)).and_then(|p| p.held()).filter(|h| h.event.end >= h.event.start), _ => None };
+        let edit = held.is_some();
+        let what = match (held.map(Box::new), what) { (Some(h), Hold::Move(_, into)) => Hold::Move(h, into), (Some(h), Hold::Top(_)) => Hold::Top(h), (Some(h), Hold::Bottom(_)) => Hold::Bottom(h), (_, w) => w };
+        if edit { self.fold(false, window, cx); } else if self.save_panel(window, cx) { return }
         let (start, end, all_day) = match &what { Hold::New(d, _, true) => (whole(*d), whole(d + 1), true), Hold::New(..) => (0, 0, false), Hold::Mail(p, _) => (marks::at(p), marks::at(p), false), Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) => (o.event.start, o.event.end, o.event.all_day) };
-        self.cal.drag = Some(Drag { what, from: e.position, at: e.position, moved: false, start, end, all_day });
+        self.cal.drag = Some(Drag { what, from: e.position, at: e.position, moved: false, start, end, all_day, edit });
         cx.notify();
     }
     pub(super) fn hold_event(&mut self, o: &Occurrence, edge: Option<bool>, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -173,7 +161,7 @@ impl Ugot {
         let what = match edge {
             Some(true) => Hold::Top(o), Some(false) => Hold::Bottom(o),
             None if o.event.all_day => { let into = (day - whole_day(o.event.start)) * DAY; Hold::Move(o, into) }
-            None => { let (d, m) = spot(self.cal.zone(), o.event.start); let into = day * DAY + minute - d * DAY - m; Hold::Move(o, into) }
+            None => { let (d, m) = spot(self.cal.zone(), o.event.start); let minute = if long(&o.event) { 0 } else { minute }; let into = day * DAY + minute - d * DAY - m; Hold::Move(o, into) }
         };
         self.hold(what, e, window, cx)
     }
@@ -194,22 +182,25 @@ impl Ugot {
         self.cal.dragged();
         cx.notify();
     }
+    /// Alt, as everywhere on a Mac: the event stays, and another one like it goes there.
     fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.cal.drag.take() else { return };
         cx.notify();
+        if d.edit { if d.moved { self.place_panel(d.start, d.end, d.all_day, window, cx) } return }
         match d.what {
             Hold::Mail(p, _) => self.let_mark_go(p, d.moved, d.start, window, cx),
             Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) if !d.moved => { let key = (o.event_id, o.event.start); self.cal.chosen = Some(key) }
+            Hold::Move(o, _) if window.modifiers().alt => if let Some(new) = self.another(&o, cx) { self.settle_event(Change::Add(EventDraft { start: d.start, end: d.end, all_day: d.all_day, ..new }), window, cx) },
             Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) => { let to = EventDraft { start: d.start, end: d.end, all_day: d.all_day, ..o.event.clone() }; self.change_event(*o, to, window, cx) }
             Hold::New(day, minute, _) if self.cal.offer.is_some() => { let s = moment(self.cal.zone(), day, minute.div_euclid(30) * 30); let (a, b) = if d.moved { (d.start, d.end) } else { (s, s + 3_600_000) }; self.offer_time(a, b, d.moved, cx) }
             // The first click only lets go of what was chosen.
             Hold::New(..) if !d.moved && self.cal.chosen.is_some() => self.cal.chosen = None,
             Hold::New(day, minute, up) => {
-                let (start, end) = if d.moved || up { (d.start, d.end) } else { let s = moment(self.cal.zone(), day, minute.div_euclid(30) * 30); (s, s + i64::from(typed::USUAL) * 60_000) };
+                let (start, end) = if d.moved || up { (d.start, d.end) } else { let s = moment(self.cal.zone(), day, minute.div_euclid(30) * 30); (s, s + i64::from(typed::usual()) * 60_000) };
                 let calendar = self.home_calendar();
-                let draft = blank(calendar, start, end, up, self.cal.zone());
-                self.cal.chosen = None;
-                self.name_event(draft, window, cx);
+                let title = self.cal.writing.take().and_then(|w| w.title).unwrap_or_default();
+                let draft = EventDraft { title, ..self.fresh(calendar, start, end, up, self.cal.zone()) };
+                self.open_new(draft, window, cx);
             }
         }
     }
@@ -235,19 +226,19 @@ impl Ugot {
         let r = { let store = self.store.clone(); self.cal.load(&store) };
         self.check(r, cx);
         // The question was closed without an answer, so all is as it was.
-        if self.cal.pending.is_some() && !window.has_active_dialog(cx) { self.cal.pending = None }
+        if !window.has_active_dialog(cx) { self.cal.pending = None; if let Some(p) = self.cal.asked.take() { self.cal.panel = Some(p) } }
         self.cal.tint(cx);
         self.fit_panel(window, cx);
         self.cal.clock = self.cal.zones.iter().flat_map(|z| { let fits = |t: &str| wide(t, 10., FontWeight::NORMAL, window, cx) <= f32::from(px(CLOCK.1 - 10.)); short_name(z, fits).split(' ').map(|w| wide(w, 10., FontWeight::NORMAL, window, cx) / zoom() + 12.).collect::<Vec<_>>() }).fold(CLOCK.0, f32::max).min(CLOCK.1);
         self.cal.top = self.cal.top.clamp(0., (24. - hours_high(self.cal.area.get())).max(0.));
         let bar = self.calendar_bar(cx);
-        let ghost = self.cal.ghost(cx);
+        let ghost = self.cal.ghost();
         let body = if self.cal.is_month() { v_flex().flex_1().min_h_0().w_full().child(self.month_names(cx)).child(self.weeks(ghost.as_ref(), cx)) }
             else { v_flex().flex_1().min_h_0().w_full().child(self.day_names(window, cx)).child(self.whole_days(ghost.as_ref(), cx)).child(self.hours(ghost.as_ref(), window, cx)) };
         v_flex().id("calendar-pane").test_support().relative().flex_1().min_w_0().h_full().border_l_1().border_color(cx.theme().border)
             .child(v_flex().size_full().key_context("Calendar").track_focus(&self.focus).child(bar).child(body))
             // Outside of that, where letters are keys.
-            .children(self.cal.naming.is_some().then(|| self.naming_card(cx))).children(self.cal.writing.is_some().then(|| self.writing_card(cx))).children(self.panel(window, cx)).children(self.offer_card(cx)).into_any_element()
+            .children(self.cal.writing.is_some().then(|| self.writing_card(cx))).children(self.panel(window, cx)).children(self.offer_card(cx)).into_any_element()
     }
 
     fn calendar_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -258,6 +249,7 @@ impl Ugot {
         let view = |id: &'static str, label: String, on: bool, cmd: Cmd, cx: &mut Context<Self>| Button::new(id).ghost().small().label(label.clone()).selected(on).tooltip(crate::keys::tip(&label, &crate::keys::id(cmd))).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)));
         h_flex().h(px(52.)).flex_none().px_3().gap_1().map(crate::window::strip)
             .child(div().id("calendar-month").role(Role::Label).aria_label(format::write_there(middle.and_time(Default::default()), format::MONTH_AND_YEAR)).test_support().flex_1().min_w_0().truncate().pl_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(format::write_there(middle.and_time(Default::default()), if self.cal.area.get().size.width < px(440.) { format::SHORT_MONTH } else if self.cal.area.get().size.width < px(560.) { format::SHORT_MONTH_AND_YEAR } else { format::MONTH_AND_YEAR })))
+            .when(habits::now().week_numbers && n != month::MONTH && self.cal.area.get().size.width >= px(560.), |d| { let week = t!("Week {n}||its number", n = super::form::week_number(week_of(self.cal.left.round() as i32, first_weekday()))); d.child(div().id("week-number").role(Role::Label).aria_label(week.clone()).test_support().flex_none().px_2().text_color(c.muted_foreground).child(week)) })
             .child(view("view-day", t!("Day").into(), n == 1, Cmd::CalDay, cx))
             .when(!matches!(n, 1 | 7 | month::MONTH), |d| d.child(view("view-days", n!(n, "{n} day", "{n} days"), true, Cmd::Days(n as u8), cx)))
             .child(view("view-week", t!("Week").into(), n == 7, Cmd::CalWeek, cx))
@@ -266,7 +258,7 @@ impl Ugot {
             .child(Button::new("today").outline().small().label(t!("Today")).tooltip(crate::keys::tip(t!("Go to today"), &crate::keys::id(Cmd::CalToday))).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::CalToday, window, cx))))
             .child(tool("previous-days", IconName::ChevronLeft, t!("Previous days"), Cmd::CalPrevious, cx))
             .child(tool("next-days", IconName::ChevronRight, t!("Next days"), Cmd::CalNext, cx))
-            .child(Button::new("new-event").primary().small().icon(IconName::Plus).tooltip(crate::keys::tip(t!("New event"), &crate::keys::id(Cmd::CalCreate))).accessibility_label(t!("New event")).text_color(c.primary_foreground).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::CalCreate, window, cx))))
+            .child(Button::new("new-event").primary().small().icon(IconName::Plus).tooltip(crate::keys::tip(t!("New event"), &crate::keys::id(Cmd::CalNew))).accessibility_label(t!("New event")).text_color(c.primary_foreground).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::CalNew, window, cx))))
     }
 
     /// The days that can be seen, also the one that is only just coming in.
@@ -286,11 +278,14 @@ impl Ugot {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| if i > 0 { this.swap_zone(i, cx) } else { this.run(Cmd::CalZones, window, cx) }))
         });
+        // Beside a number of two digits there is not always room for three letters.
+        let width = f32::from(self.cal.area.get().size.width) / self.cal.days as f32;
+        let short = width > 0. && width < f32::from(px(58.));
         let days = self.seen().map(|d| {
             let (day, on) = (date(d), d == today);
             let t = day.and_time(Default::default());
             h_flex().id(("day", d as usize)).role(Role::ColumnHeader).aria_label(format::write_there(t, format::LONG_DAY)).test_support().absolute().h_full().left(self.share(f64::from(d) - self.cal.left)).w(self.share(1.)).justify_center().gap(px(5.)).cursor_pointer()
-                .text_color(if on { c.foreground } else { c.muted_foreground }).child(div().child(format::write_there(t, format::WEEKDAY)))
+                .text_color(if on { c.foreground } else { c.muted_foreground }).child(div().child({ let w = super::form::weekday(d); if short { w.chars().take(2).collect() } else { w } }))
                 .child(div().flex().items_center().justify_center().min_w(px(22.)).h(px(22.)).px(px(4.)).rounded_full().font_weight(FontWeight::SEMIBOLD).map(|x| if on { x.bg(c.primary).text_color(c.primary_foreground) } else { x.text_color(c.foreground) }).child(day.day().to_string()))
                 .on_click(cx.listener(move |this, _, _, cx| { this.cal.chosen = None; (this.cal.left, this.cal.glide) = (f64::from(d), None); this.show_one(d, cx) }))
         });
@@ -308,22 +303,27 @@ impl Ugot {
     fn whole_days(&self, ghost: Option<&Ghost>, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
         let seen = self.seen();
-        let held = self.cal.drag.as_ref().filter(|d| d.moved);
-        let bars: Vec<(&Occurrence, i32, i32)> = self.cal.events.iter().filter(|o| o.event.all_day).map(|o| (o, whole_day(o.event.start), whole_day(o.event.end) - 1)).filter(|b| b.1 < seen.end && b.2 >= seen.start).collect();
+        let z = self.cal.zone();
+        // What takes a day or more has no room among the hours, so it stands here with its hour.
+        let days_of = |start: i64, end: i64, all: bool| if all { (whole_day(start), whole_day(end) - 1) } else { (spot(z, start).0, spot(z, (end - 1).max(start)).0) };
+        let bars: Vec<(&Occurrence, i32, i32)> = self.cal.events.iter().filter(|o| o.event.all_day || long(&o.event)).map(|o| { let (a, b) = days_of(o.event.start, o.event.end, o.event.all_day); (o, a, b) }).filter(|b| b.1 < seen.end && b.2 >= seen.start).collect();
         // Rows from all that is loaded near, so that a bar does not jump while the days glide by.
         let at = rows(&bars.iter().map(|b| (b.1, b.2)).collect::<Vec<_>>());
         let most = at.iter().max().map_or(0, |m| m + 1).min(ROWS);
-        let ghost = ghost.filter(|g| g.all_day);
+        let ghost = ghost.filter(|g| g.up());
         let high = most + usize::from(ghost.is_some());
         let place = |a: i32, b: i32, row: usize| div().absolute().top(px(3. + BAR * row as f32)).h(px(BAR - 2.)).left(self.share(f64::from(a).max(self.cal.left) - self.cal.left)).w(self.share(f64::from(b + 1) - f64::from(a).max(self.cal.left))).pl(px(1.)).pr(px(4.));
         let cards = bars.iter().zip(&at).filter(|x| *x.1 < ROWS).map(|((o, a, b), row)| {
-            let (tone, on, over) = (self.cal.tone(o.event.calendar_id), self.cal.chosen == Some((o.event_id, o.event.start)), *b < self.cal.today());
-            let gone = held.is_some_and(|d| matches!(&d.what, Hold::Move(h, _) | Hold::Top(h) | Hold::Bottom(h) if h.event_id == o.event_id && h.original_start == o.original_start));
+            let (tone, on, over) = (self.cal.tone_of(&o.event), self.cal.chosen == Some((o.event_id, o.event.start)), *b < self.cal.today());
+            let gone = self.cal.gone(o);
             let (one, two, three) = ((*o).clone(), (*o).clone(), (*o).clone());
             place(*a, *b, *row).child(h_flex().id(SharedString::from(format!("event-{}-{a}", o.event_id))).role(Role::Button).aria_label(self.sentence(o)).aria_selected(on).test_support()
                 .size_full().relative().px(px(6.)).rounded(px(4.)).text_size(px(11.5)).cursor_pointer().when(gone, |d| d.opacity(0.4))
                 .map(|d| if on { d.bg(tone.full).text_color(white()) } else { d.bg(if over { tone.old } else { tone.wash }).text_color(if over { tone.old_text } else { tone.text }).hover(|s| s.bg(if over { tone.wash } else { tone.hover })) })
+                .gap(px(5.)).when(!o.event.all_day, |d| d.child(div().flex_none().child(z.clock(o.event.start).format("%H:%M").to_string())))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(named(&o.event.title)))
+                .children(self.until(&z, o.event.start, o.event.end, o.event.all_day, *b, 1. / self.cal.days as f32, *b < seen.end))
+                .capture_any_mouse_down(self.pointed(o, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&one, None, e, window, cx)))
                 .child(div().id("from").absolute().left_0().top_0().h_full().w(px(5.)).cursor(CursorStyle::ResizeLeftRight).on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&two, Some(true), e, window, cx))))
                 .child(div().id("to").absolute().right_0().top_0().h_full().w(px(5.)).cursor(CursorStyle::ResizeLeftRight).on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&three, Some(false), e, window, cx)))))
@@ -333,15 +333,21 @@ impl Ugot {
             (n > 0).then(|| div().absolute().bottom(px(1.)).left(self.share(f64::from(d) - self.cal.left)).w(self.share(1.)).px(px(7.)).text_size(px(10.5)).text_color(c.muted_foreground).child(t!("{n} more")))
         }).collect::<Vec<_>>();
         let extra = if more.is_empty() { 0. } else { 14. };
-        let ghost = ghost.map(|g| place(whole_day(g.start), whole_day(g.end) - 1, most).child(h_flex().id("held-day").test_support().size_full().px(px(6.)).rounded(px(4.)).bg(self.cal.tone(g.calendar).full).text_color(white()).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).child(div().min_w_0().truncate().child(g.title.clone()))));
+        let ghost = ghost.map(|g| { let (a, b) = days_of(g.start, g.end, g.all_day); place(a, b, most).child(h_flex().id("held-day").relative().size_full().px(px(6.)).gap(px(5.)).rounded(px(4.)).bg(g.tone.full).text_color(white()).text_size(px(11.5)).font_weight(FontWeight::MEDIUM)
+            .when(!g.all_day, |d| d.child(div().flex_none().child(z.clock(g.start).format("%H:%M").to_string()))).child(div().min_w_0().truncate().child(g.title.clone())).children(self.until(&z, g.start, g.end, g.all_day, b, 1. / self.cal.days as f32, b < seen.end)).map(|d| self.in_hand(d, g, false, true, true, cx)).test_support()) });
         h_flex().flex_none().items_start().border_b_1().border_color(c.border)
             .child(div().w(self.clocks()).flex_none().pr(px(12.)).pt(px(5.)).text_right().text_size(px(10.)).text_color(c.muted_foreground).child(t!("all day")))
-            .child(div().id("whole-days").test_support().relative().flex_1().min_w_0().h(px((BAR * high as f32 + 8. + extra).max(26.)))
+            .child(div().id("whole-days").test_support().relative().capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| if e.button == MouseButton::Right { let (day, ..) = this.cal.under(e.position); this.point_at(Under::Time(day, 0, true)) })).flex_1().min_w_0().h(px((BAR * high as f32 + 8. + extra).max(26.)))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| { let (day, ..) = this.cal.under(e.position); this.hold(Hold::New(day, 0, true), e, window, cx) }))
                 .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
-                .child(div().absolute().size_full().overflow_hidden().children(cards).children(ghost).children(more)))
+                .child(div().absolute().size_full().overflow_hidden().children(cards).children(ghost).children(more)).context_menu(super::hand::menu(cx.weak_entity())))
     }
 
+    /// Remembers the event for the menu of the right button.
+    pub(super) fn pointed(&self, o: &Occurrence, cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static + use<> {
+        let (me, o) = (cx.weak_entity(), o.clone());
+        move |e, _, cx| if e.button == MouseButton::Right { let _ = me.update(cx, |this, _| this.point_at(Under::Event(Box::new(o.clone())))); }
+    }
     /// An event as a sentence, for those who hear it.
     pub(super) fn sentence(&self, o: &Occurrence) -> String {
         let e = &o.event;
@@ -373,31 +379,28 @@ impl Ugot {
         });
 
         // Side by side, day by day.
-        let held = self.cal.drag.as_ref().filter(|d| d.moved);
-        let all: Vec<(&Occurrence, Piece)> = self.cal.events.iter().filter(|o| !o.event.all_day).flat_map(|o| pieces(&z, o.event.start, o.event.end).into_iter().filter(|p| seen.contains(&p.day)).map(move |p| (o, p))).collect();
+        let all: Vec<(&Occurrence, Piece)> = self.cal.events.iter().filter(|o| !o.event.all_day && !long(&o.event)).flat_map(|o| pieces(&z, o.event.start, o.event.end).into_iter().filter(|p| seen.contains(&p.day)).map(move |p| (o, p))).collect();
         let cards: Vec<Card> = seen.clone().flat_map(|d| {
             let here: Vec<&(&Occurrence, Piece)> = all.iter().filter(|x| x.1.day == d).collect();
-            let at = beside(&here.iter().map(|x| (x.1.from, x.1.to.max(x.1.from + TIGHT))).collect::<Vec<_>>());
-            let mut cards = here.into_iter().zip(at).map(|((o, p), place)| Card { o, piece: *p, place, clear: DAY }).collect::<Vec<_>>();
+            let spans: Vec<(i32, i32)> = here.iter().map(|x| (x.1.from, x.1.to.max(x.1.from + TIGHT))).collect();
+            let at = beside(&spans);
+            let clear = clear(&spans, &at);
+            let mut cards = here.into_iter().zip(at.into_iter().zip(clear)).map(|((o, p), (place, clear))| Card { o, piece: *p, place, clear }).collect::<Vec<_>>();
             // One that lies on another is drawn after it.
             cards.sort_by_key(|k| k.piece.from);
-            for i in 0..cards.len() {
-                let (a, from) = (cards[i].place, cards[i].piece.from);
-                cards[i].clear = cards.iter().filter(|b| b.piece.from > from && b.place.left < a.left + a.wide - 0.001 && a.left < b.place.left + b.place.wide - 0.001).map(|b| b.piece.from - from).min().unwrap_or(DAY);
-            }
             cards
         }).collect();
         let one = f32::from(self.cal.area.get().size.width) / self.cal.days as f32;
         let digits = ["00:00–00:00", "00:00"].map(|t| wide(t, 11.5, FontWeight::NORMAL, window, cx));
         let marks = self.marks(&seen, &z, &all, cx);
         let cards: Vec<AnyElement> = cards.into_iter().map(|k| {
-            let gone = held.is_some_and(|d| matches!(&d.what, Hold::Move(h, _) | Hold::Top(h) | Hold::Bottom(h) if h.event_id == k.o.event_id && h.original_start == k.o.original_start));
+            let gone = self.cal.gone(k.o);
             self.card(&k, gone, now, top(k.piece.from), one, digits, window, cx)
         }).collect();
 
         // What is being drawn, moved, typed or named, over the rest and as wide as its day. The times are never cut: what has no room
         // in it, stands below.
-        let ghost: Vec<AnyElement> = ghost.filter(|g| !g.all_day).into_iter().flat_map(|g| pieces(&z, g.start, g.end).into_iter().filter(|p| seen.contains(&p.day)).map(move |p| (g, p))).map(|(g, p)| {
+        let ghost: Vec<AnyElement> = ghost.filter(|g| !g.up()).into_iter().flat_map(|g| pieces(&z, g.start, g.end).into_iter().filter(|p| seen.contains(&p.day)).map(move |p| (g, p))).map(|(g, p)| {
             let mail = self.cal.drag.as_ref().and_then(|d| if let Hold::Mail(Planned::Mail { to, .. }, _) = &d.what { Some(self.for_them(to, g.start)) } else { None });
             let clocks = |z: &Zone| format!("{}–{}", z.clock(g.start).format("%H:%M"), z.clock(g.end).format("%H:%M"));
             let there: Vec<String> = match &mail {
@@ -409,15 +412,19 @@ impl Ugot {
                 }).collect(),
             };
             let time = if mail.is_some() { z.clock(g.start).format("%H:%M").to_string() } else { clocks(&z) };
-            let tone = if mail.is_some() { rgb(0x5B6470).into() } else { self.cal.tone(g.calendar).full };
+            let tone = if mail.is_some() { rgb(0x5B6470).into() } else { g.tone.full };
             let room = (((p.to - p.from).max(LEAST) as f32 / 60. * HOUR - 5.) / 15.).floor() as usize;
             let short = room < 2;
+            // On two lines it would be cut in a short one: then the beginning is enough, and in the hand it stands below as a whole.
+            let tight = !short && room < 3 && wide(&time, 11.5, FontWeight::NORMAL, window, cx) > one - f32::from(px(20.));
+            let (short, began) = (short || tight && self.cal.drag.is_some(), time.split('–').next().unwrap_or_default().to_string());
             let below = !there.is_empty() && room < 2 + there.len();
             let words = |t: String| div().flex_none().w_full().child(t);
             div().absolute().top(top(p.from)).left(self.share(f64::from(p.day) - self.cal.left)).w(self.share(1.)).pl(px(1.)).pr(px(4.)).flex().flex_col().gap(px(2.)).text_color(white()).text_size(px(11.5)).line_height(px(15.))
-                .child(v_flex().id("held-event").test_support().flex_none().w_full().h(tall * ((p.to - p.from).max(LEAST) as f32 / 60.) - gpui_kit::px(1.)).overflow_hidden().rounded(px(5.)).px(px(7.)).py(px(if short { 1. } else { 3. })).bg(tone).shadow_lg()
+                .child(v_flex().id(if p.first { "held-event" } else { "held-rest" }).flex_none().w_full().h(tall * ((p.to - p.from).max(LEAST) as f32 / 60.) - gpui_kit::px(1.)).overflow_hidden().rounded(px(5.)).px(px(7.)).py(px(if short { 1. } else { 3. })).bg(tone).shadow_lg()
                     .when(p.first, |d| d.child(div().flex_none().w_full().truncate().font_weight(FontWeight::SEMIBOLD).child(g.title.clone()))
-                        .when(!short, |d| d.child(words(time.clone()))).when(!below, |d| d.children(there.iter().cloned().map(words)))))
+                        .when(!short, |d| d.child(words(if tight { began.clone() } else { time.clone() }))).when(!below, |d| d.children(there.iter().cloned().map(words))))
+                    .map(|d| self.in_hand(d.relative(), g, true, p.first, p.last, cx)).test_support())
                 .when(p.first && (short || below), |d| d.child(v_flex().id("held-times").test_support().role(Role::Label).aria_label(there.join(", ")).flex_none().w_full().rounded(px(5.)).px(px(7.)).py(px(2.)).bg(c.foreground).text_color(c.background).shadow_lg()
                     .when(short, |d| d.child(words(time))).when(below, |d| d.children(there.into_iter().map(words))))).into_any_element()
         }).collect();
@@ -434,16 +441,31 @@ impl Ugot {
 
         h_flex().flex_1().min_h_0().w_full().items_start()
             .child(h_flex().w(self.clocks()).pr(px(6.)).h_full().flex_none().overflow_hidden().children(clocks))
-            .child(div().id("hours").test_support().relative().flex_1().min_w_0().h_full()
+            .child(div().id("hours").test_support().relative().capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| if e.button == MouseButton::Right { let (day, minute, _) = this.cal.under(e.position); this.point_at(Under::Time(day, minute, false)) })).flex_1().min_w_0().h_full()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| { let (day, minute, _) = this.cal.under(e.position); this.hold(Hold::New(day, minute, false), e, window, cx) }))
                 .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
-                .child(div().absolute().size_full().overflow_hidden().child(self.hour_lines(nights, cx)).children(asleep).children(cards).children(offered).children(marks).children(line).children(strong).children(ghost)))
+                .child(div().absolute().size_full().overflow_hidden().child(self.hour_lines(nights, cx)).children(asleep).children(cards).children(offered).children(marks).children(line).children(strong).children(ghost)).context_menu(super::hand::menu(cx.weak_entity())))
+    }
+
+    /// At the end of a bar over several days, when the event ends, where there is room for it.
+    pub(super) fn until(&self, z: &Zone, start: i64, end: i64, all_day: bool, last: i32, day: f32, seen: bool) -> Option<Div> {
+        let days = last - spot(z, start).0 + 1;
+        (seen && !all_day && days > 1 && self.cal.area.get().size.width * day * days as f32 > px(210.)).then(|| div().ml_auto().flex_none().pl(px(5.)).font_weight(FontWeight::NORMAL).child(t!("until {}||a time", z.clock(end).format("%H:%M"))))
+    }
+    /// The event of the panel, as it would be, is moved and pulled at both ends like any other.
+    pub(super) fn in_hand(&self, d: Stateful<Div>, g: &Ghost, hours: bool, first: bool, last: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some(o) = &g.o else { return d };
+        let (one, two, three) = (o.clone(), o.clone(), o.clone());
+        let edge = |id: &'static str| div().id(id).absolute().map(|d| if hours { d.left_0().w_full().h(px(6.)).cursor(CursorStyle::ResizeUpDown) } else { d.top_0().h_full().w(px(6.)).cursor(CursorStyle::ResizeLeftRight) });
+        d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&one, None, e, window, cx)))
+            .when(first, |d| d.child(edge("held-from").map(|x| if hours { x.top_0() } else { x.left_0() }).on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&two, Some(true), e, window, cx)))))
+            .when(last, |d| d.child(edge("held-to").map(|x| if hours { x.bottom_0() } else { x.right_0() }).on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&three, Some(false), e, window, cx)))))
     }
 
     /// The lines between hours and days, weekends a little darker, and the mouse while something is held.
     fn hour_lines(&self, nights: Vec<Night>, cx: &mut Context<Self>) -> impl IntoElement {
         let (c, me, area) = (cx.theme().colors, cx.entity(), self.cal.area.clone());
-        let (left, days, top) = (self.cal.left, self.cal.days, self.cal.top);
+        let (left, days, top, work) = (self.cal.left, self.cal.days, self.cal.top, habits::now().work);
         canvas(move |bounds, window, _| if area.replace(bounds) != bounds { window.request_animation_frame() }, move |b, _, window, cx| {
             let one = gpui_kit::px(1.);
             let hour = f32::from(px(HOUR));
@@ -451,6 +473,7 @@ impl Ugot {
             for d in left.floor() as i32..=(left + f64::from(days)).ceil() as i32 {
                 let x = b.left() + gpui_kit::px((f64::from(d) - left) as f32 * w).round();
                 if days > 1 && date(d).weekday().number_from_monday() > 5 { window.paint_quad(fill(Bounds::new(point(x, b.top()), size(gpui_kit::px(w), b.size.height)), c.muted.opacity(0.45))) }
+                else if let Some((from, to)) = work { for (a, z) in [(0, from), (to, 1440)] { let y = |m: i32| (m as f32 / 60. - top) * hour; window.paint_quad(fill(Bounds::new(point(x, b.top() + gpui_kit::px(y(a))), size(gpui_kit::px(w), gpui_kit::px(y(z) - y(a)))).intersect(&b), c.muted.opacity(0.45))) } }
                 if x > b.left() { window.paint_quad(fill(Bounds::new(point(x - one, b.top()), size(one, b.size.height)), c.border)) }
             }
             for (d, from, to, _) in &nights {
@@ -467,7 +490,7 @@ impl Ugot {
 
     fn card(&self, k: &Card, gone: bool, now: i64, top: Pixels, one: f32, digits: [f32; 2], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (c, e, p) = (cx.theme().colors, &k.o.event, k.piece);
-        let (tone, on, over) = (self.cal.tone(e.calendar_id), self.cal.chosen == Some((k.o.event_id, e.start)), e.end < now);
+        let (tone, on, over) = (self.cal.tone_of(e), self.cal.chosen == Some((k.o.event_id, e.start)), e.end < now);
         let minutes = (p.to - p.from).max(LEAST.min(k.clear).max(TIGHT));
         let tiny = minutes < 20;
         let clear = minutes.min(k.clear);
@@ -505,6 +528,7 @@ impl Ugot {
                     }))
                 .child(div().absolute().left_0().top_0().h_full().w(px(3.)).rounded_l(px(5.)).bg(tone.bar))
                 .when(open && !on, |d| d.border_1().border_dashed().border_color(tone.bar.opacity(0.7)))
+                .capture_any_mouse_down(self.pointed(k.o, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&one_, None, e, window, cx)))
                 .when(p.first, |d| d.child(edge("from").top_0().on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&two, Some(true), e, window, cx)))))
                 .when(p.last, |d| d.child(edge("to").bottom_0().on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.hold_event(&three, Some(false), e, window, cx))))))
@@ -535,32 +559,11 @@ impl Ugot {
             .on_action(cx.listener(|this, _: &Forget, window, cx| this.forget_naming(window, cx))).on_action(cx.listener(|this, _: &After, _, cx| this.choose_written(1, cx))).on_action(cx.listener(|this, _: &Before, _, cx| this.choose_written(-1, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&w.input).appearance(false).text_size(px(15.)).aria_label(t!("New event")))
+            .on_action(cx.listener(|this, _: &More, window, cx| this.new_in_full(window, cx)))
             .children(ask.map(|a| div().px_2().text_size(px(12.)).text_color(c.muted_foreground).child(a)))
             .children(lines)
             .when(empty, |d| d.child(div().px_2().pb_1().text_size(px(12.)).text_color(c.muted_foreground).child(t!("A time, a length, a place on earth and “every Monday” are understood, in any order."))))
-        )).with_priority(1).into_any_element()
-    }
-
-    /// Beside the event that is being named: its title, and when it is on every clock shown.
-    fn naming_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(n) = &self.cal.naming else { return Empty.into_any_element() };
-        let (c, d, z) = (cx.theme().colors, &n.draft, self.cal.zone());
-        let (day, minute) = if d.all_day { (whole_day(d.start), 0) } else { spot(z, d.start) };
-        let area = self.cal.area.get();
-        let month = self.cal.is_month();
-        let one = area.size.width / if month { 7. } else { self.cal.days as f32 };
-        let x = area.left() + area.size.width * self.cal.column(day);
-        // To the side with more room; one day alone has it inside.
-        let (corner, x) = if self.cal.days == 1 { (Anchor::TopRight, area.right() - px(12.)) } else if x + one / 2. < area.center().x { (Anchor::TopLeft, x + one + px(4.)) } else { (Anchor::TopRight, x - px(4.)) };
-        let times = if d.all_day { vec![span_of_days(d.start, d.end)] } else { std::iter::once(span(z, d.start, d.end)).chain(self.cal.zones.iter().skip(1).filter(|o| o.offset(d.start) != z.offset(d.start)).map(|o| span_there(o, d.start, d.end))).collect() };
-        let y = if month { area.top() + gpui_kit::px(((f64::from(day) - self.cal.left) / 7.).floor() as f32 * self.cal.week_high()) } else if d.all_day { area.top() + px(4.) } else { (area.top() + px(HOUR) * (minute as f32 / 60. - self.cal.top)).max(area.top() + px(4.)) };
-        deferred(anchored().anchor(corner).position(point(x, y)).snap_to_window_with_margin(px(12.)).child(v_flex().key_context("NamingEvent").on_action(cx.listener(|this, _: &Forget, window, cx| this.forget_naming(window, cx)))
-            .id("naming-card").occlude().w(px(290.)).p_3().gap_2().rounded_lg().shadow_lg().border_1().border_color(c.border).bg(c.background)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Input::new(&n.input).small().aria_label(t!("What is it?")))
-            .child(v_flex().gap(px(2.)).text_size(px(12.)).children(times.into_iter().enumerate().map(|(i, t)| div().when(i > 0, |d| d.text_color(c.muted_foreground)).child(t))))
-            .child(h_flex().gap_2().child(wordy(Button::new("keep-event").primary().small(), t!("Save")).on_click(cx.listener(|this, _, window, cx| this.keep_naming(window, cx))))
-                .child(Button::new("forget-event").ghost().small().label(t!("Cancel")).on_click(cx.listener(|this, _, window, cx| this.forget_naming(window, cx)))))
+            .child(h_flex().px_1().child(Button::new("write-more").ghost().xsmall().label(t!("All details…")).tooltip("⌘↩").on_click(cx.listener(|this, _, window, cx| this.new_in_full(window, cx)))))
         )).with_priority(1).into_any_element()
     }
 }

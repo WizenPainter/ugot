@@ -31,10 +31,14 @@ for size, text, lang, theme in (("1320x840", 100, "en", "dark"), ("760x480", 100
     def panels(view):
         """Each event that is in sight is opened. What it is called has to stay in sight."""
         area = one("id:hours") or one("id:weeks"); n, bad = 0, []
-        for label, b in events().items():
+        for label in list(events()):
+            b = events().get(label)  # The hours move with each one.
+            if not b: continue
             y = b["y"] + min(8, b["height"] / 2); x = max(b["x"], area["x"]) + 14
             if y > area["y"] + area["height"] - 4 or x > wide - 4 or b["height"] < 6 or (b["y"] < area["y"] and b["y"] + b["height"] > area["y"] + 1): continue
             do(f"click {x:.0f} {y:.0f}", "frame 5"); p = one("id:event-panel"); now = events().get(label)
+            # The days have moved since: that was empty time, and a new event.
+            if p and one("id:held-event"): do("key escape", "key escape", "frame 2"); continue
             if not p or not now: do("key escape", "frame 2"); continue
             n += 1
             tx, ty = max(now["x"], area["x"]) + 10, now["y"] + 7

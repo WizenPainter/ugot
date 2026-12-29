@@ -28,7 +28,7 @@ impl Person {
     fn week(&self) -> Vec<(String, i64)> { self.s.occurrences(MON, MON + 7 * D).unwrap().into_iter().filter(|o| !o.cancelled).map(|o| (o.event.title, o.event.start - MON)).collect() }
     fn first(&self) -> Occurrence { self.s.occurrences(MON, MON + 7 * D).unwrap().remove(0) }
     fn plans(&self, title: &str, repeats: &str, guests: &[&str]) -> i64 {
-        self.s.add_event(&EventDraft { calendar_id: self.s.calendars().unwrap()[0].id, title: title.into(), start: MON + 9 * H, end: MON + 10 * H, all_day: false, zone: "Europe/Berlin".into(), place: "Main St".into(), notes: "secret plan".into(), repeats: repeats.into(), guests: guests.iter().map(|g| Guest { email: g.to_string(), name: String::new(), answer: Answer::Waiting, organizer: false }).collect(), alerts: vec![30], free: false }).unwrap()
+        self.s.add_event(&EventDraft { calendar_id: self.s.calendars().unwrap()[0].id, title: title.into(), start: MON + 9 * H, end: MON + 10 * H, all_day: false, zone: "Europe/Berlin".into(), place: "Main St".into(), notes: "secret plan".into(), repeats: repeats.into(), guests: guests.iter().map(|g| Guest { email: g.to_string(), name: String::new(), answer: Answer::Waiting, organizer: false }).collect(), alerts: vec![30], free: false, ..Default::default() }).unwrap()
     }
     fn answer_of(&self, who: &str) -> Vec<Answer> { self.s.occurrences(MON, MON + 7 * D).unwrap().iter().map(|o| o.event.guests.iter().find(|g| g.email == who).unwrap().answer).collect() }
 }

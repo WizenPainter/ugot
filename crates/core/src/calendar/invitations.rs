@@ -182,7 +182,7 @@ fn take(c: &Connection, a: &Asked, answer: Option<Answer>, calendar: Option<i64>
                 let kept = old.draft.guests.iter().find(|g| g.email == a.me).map(|g| g.answer).filter(|_| when(&old.draft) == when(&a.found.entry.draft));
                 let fresh = |new: &Entry, old: &Entry| -> Result<Entry> {
                     let mut d = checked(c, &EventDraft { calendar_id: r.calendar_id, ..new.draft.clone() }, new.host_hidden)?;
-                    (d.alerts, d.free) = (old.draft.alerts.clone(), old.draft.free);
+                    (d.alerts, d.free, d.private, d.color) = (old.draft.alerts.clone(), old.draft.free, old.draft.private, old.draft.color);
                     let mut e = Entry { draft: d, me: old.me.clone(), ..new.clone() };
                     if let Some(k) = kept { set_answer(&mut e, &a.me, k) }
                     Ok(e)
@@ -285,7 +285,7 @@ fn mail(account_id: i64, to: Vec<String>, subject: String, first: String, d: &Ev
     Draft { account_id, to, subject, body, author: Author::You, attachments: vec![OutgoingFile { filename: "invite.ics".into(), mime: format!("text/calendar; method={method}"), data: ics.into_bytes() }], updated_at: now_ms(), ..Draft::default() }
 }
 /// What nobody else has to know.
-fn bare(mut f: Found) -> Found { for e in f.times.iter_mut().map(|t| &mut t.entry).chain([&mut f.entry]) { e.draft.alerts.clear(); e.draft.free = false } f }
+fn bare(mut f: Found) -> Found { for e in f.times.iter_mut().map(|t| &mut t.entry).chain([&mut f.entry]) { e.draft.alerts.clear(); (e.draft.free, e.draft.private, e.draft.color) = (false, false, None) } f }
 fn reply(account_id: i64, a: &Asked, answer: Answer) -> Result<Draft> {
     let org = a.inv.organizer.as_ref().ok_or_else(|| Error::Invalid(t!("This invitation does not say whom to answer").into()))?;
     let mut f = bare(Found { uid: a.uid.clone(), ..a.found.clone() });

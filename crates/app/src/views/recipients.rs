@@ -27,6 +27,8 @@ pub struct Recipients {
     input: Entity<InputState>,
     found: Vec<Address>,
     at: usize,
+    /// What is found moves the rest down, for a dialog: above one, what floats is drawn below it.
+    in_line: bool,
     _sub: Subscription,
 }
 impl EventEmitter<Changed> for Recipients {}
@@ -50,8 +52,9 @@ impl Recipients {
             _ => {}
         });
         let people = store.names_of(emails).unwrap_or_else(|_| emails.iter().map(|e| Address::new("", e.clone())).collect());
-        Self { label, store, people, input, found: vec![], at: 0, _sub: sub }
+        Self { label, store, people, input, found: vec![], at: 0, in_line: false, _sub: sub }
     }
+    pub fn in_line(mut self) -> Self { self.in_line = true; self }
     /// Also what is typed but not a chip yet.
     pub fn emails(&self, cx: &App) -> Vec<String> {
         let mut out: Vec<String> = vec![];
@@ -59,6 +62,7 @@ impl Recipients {
         out
     }
     pub fn add_all(&mut self, emails: &[String], cx: &mut Context<Self>) { for e in emails { self.add(Address::new("", e.clone())) } cx.emit(Changed); cx.notify() }
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) { (self.people, self.found) = (vec![], vec![]); self.set_text(String::new(), window, cx); cx.notify() }
     pub fn focus(&self, window: &mut Window, cx: &mut App) { self.input.update(cx, |s, cx| s.focus(window, cx)) }
 
     fn set_text(&self, text: String, window: &mut Window, cx: &mut Context<Self>) { self.input.update(cx, |s, cx| s.set_value(text, window, cx)) }
@@ -161,11 +165,12 @@ impl Render for Recipients {
                     if all.len() < 2 && all.first().is_none_or(|a| a.name.is_empty() && !valid_email(&a.email)) || !all.iter().any(|a| valid_email(&a.email)) { return false }
                     paste.update(cx, |this, cx| { this.finish(window, cx); for a in all { this.add(a) } cx.emit(Changed); cx.notify() }).is_ok()
                 }))))
-            .when(!self.found.is_empty(), |d| d.child(deferred(v_flex().absolute().top_full().left_0().w(px(380.)).max_w_full().p_1().rounded_md().bg(c.popover).border_1().border_color(c.border).shadow_md().occlude()
-                .children(self.found.iter().enumerate().map(|(i, a)| h_flex().id(("contact", i)).px_2().py_1().gap_2().rounded_sm().cursor_pointer().when(i == self.at, |d| d.bg(c.accent)).hover(|s| s.bg(c.accent))
+            .when(!self.found.is_empty(), |d| { let list = v_flex().id("contacts").test_support().p_1()
+                .children(self.found.iter().enumerate().map(|(i, a)| h_flex().id(("contact", i)).role(gpui_kit::Role::ListItem).aria_label(who::full(&a.name, &a.email)).test_support().px_2().py_1().gap_2().rounded_sm().cursor_pointer().when(i == self.at, |d| d.bg(c.accent)).hover(|s| s.bg(c.accent))
                     .child(avatar(&a.name, &a.email, 20.)).child(div().flex_none().max_w(px(180.)).truncate().child(who::clean(a.display())))
                     .when(!a.name.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(c.muted_foreground).child(who::clean(&a.email))))
                     // Before the field loses focus and the list with it.
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { window.prevent_default(); this.accept(i, window, cx) }))))).with_priority(1)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { window.prevent_default(); this.accept(i, window, cx) }))));
+                if self.in_line { d.child(list.pb_2()) } else { d.child(deferred(list.absolute().top_full().left_0().w(px(380.)).max_w_full().rounded_md().bg(c.popover).border_1().border_color(c.border).shadow_md().occlude()).with_priority(1)) } })
     }
 }

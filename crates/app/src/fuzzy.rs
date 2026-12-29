@@ -51,7 +51,8 @@ pub fn score(typed: &str, label: &str, aliases: &str) -> Option<i32> {
     }
     let mut n = total / q.len() as i32;
     if fold(label).starts_with(&fold(typed.trim())) { n += 20 }
-    Some(n - (l.len() as i32).min(8))
+    // The small words of "Go to the calendar" do not make it a worse answer to "calendar" than "Add calendar".
+    Some(n - (l.iter().filter(|w| !matches!(w.as_str(), "go" | "to" | "the")).count() as i32).min(8))
 }
 
 #[cfg(test)]
@@ -63,7 +64,7 @@ mod tests {
     }
     #[test]
     fn finds_what_was_meant() {
-        for (typed, label) in [("reply", "Reply"), ("reply all", "Reply all"), ("ra", "Reply all"), ("compose", "New message"), ("write", "New message"), ("bin", "Delete"), ("delete", "Delete"), ("remove", "Delete"),
+        for (typed, label) in [("calendar", "Go to the calendar"), ("reply", "Reply"), ("reply all", "Reply all"), ("ra", "Reply all"), ("compose", "New message"), ("write", "New message"), ("bin", "Delete"), ("delete", "Delete"), ("remove", "Delete"),
             ("arch", "Archive"), ("archvie", "Archive"), ("delte", "Delete"), ("snoze", "Snooze"), ("forwrad", "Forward"), ("SNOOZE", "Snooze"), ("setings", "Settings"), ("go starred", "Go to Starred"), ("unsub", "Unsubscribe")] {
             assert_eq!(best(typed), label, "{typed}");
         }

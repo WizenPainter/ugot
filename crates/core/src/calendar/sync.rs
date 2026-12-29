@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 pub struct Source { pub id: i64, pub origin: Origin, pub account_id: Option<i64>, pub title: String, pub address: String, pub username: String, pub secret: String, pub mails: bool, pub checked_at: Option<i64>,
     /// Why it does not work now.
     pub error: Option<String> }
+impl Source { /// Where the permission to share is kept, apart from the one for the calendars.
+    pub fn sharing_key(&self) -> String { format!("{}:share", self.secret) } }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote { pub remote_id: String, pub name: String, pub color: Option<u32>, pub writable: bool }
 
@@ -39,6 +41,8 @@ pub struct Push {
     pub dirty: bool,
     /// The service should mail the guests. Only ever so because the user pressed the button that says it.
     pub tell: bool,
+    /// What was sent of it and never answered, and what is about to be sent.
+    pub sent: Vec<Found>,
     seen: (i64, Vec<(i64, i64)>),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +51,7 @@ impl Push { pub fn found(&self) -> Found { Found { uid: self.uid.clone(), entry:
 
 fn push(r: Row) -> Push {
     let seen = (r.dirty, r.times.iter().map(|t| (t.moved.original_start, t.dirty)).collect());
-    Push { id: r.id, uid: r.uid, remote_id: r.remote_id, etag: r.etag, raw: r.raw, gone: r.gone, dirty: r.dirty != 0, tell: r.tell != 0, seen,
+    Push { id: r.id, uid: r.uid, remote_id: r.remote_id, etag: r.etag, raw: r.raw, gone: r.gone, dirty: r.dirty != 0, tell: r.tell != 0, sent: vec![], seen,
         times: r.times.into_iter().map(|t| PushTime { moved: t.moved, remote_id: t.remote_id, etag: t.etag, dirty: t.dirty != 0, tell: t.tell != 0 }).collect(), entry: r.entry }
 }
 
@@ -96,8 +100,8 @@ fn take(c: &Connection, calendar: i64, i: &Item) -> Result<bool> {
                     match id.map(|id| load(c, id)).transpose()?.flatten().filter(echo).map(|r| r.id) { Some(id) => { c.execute("UPDATE events SET remote_id = ?, etag = ?, raw = ? WHERE id = ?", params![i.remote_id, i.etag, i.raw, id])?; load(c, id)? } None => None }
                 }
             };
-            if old.as_ref().is_some_and(|o| o.busy() || o.etag == i.etag && !i.etag.is_empty()) { return Ok(false) }
-            if old.as_ref().is_some_and(|o| o.raw.is_some() && o.raw == i.raw) { c.execute("UPDATE events SET etag = ? WHERE id = ?", params![i.etag, old.map_or(0, |o| o.id)])?; return Ok(false) }
+            if old.as_ref().is_some_and(|o| o.busy() || o.etag == i.etag && !i.etag.is_empty() && !known::doubted(o)) { return Ok(false) }
+            if old.as_ref().is_some_and(|o| o.raw.is_some() && o.raw == i.raw && !known::doubted(o)) { c.execute("UPDATE events SET etag = ? WHERE id = ?", params![i.etag, old.map_or(0, |o| o.id)])?; return Ok(false) }
             let new = old.is_none();
             over(c, calendar, old, i, found, *whole)?;
             if new { super::invitations::one_copy(c, calendar, &found.uid)? }
@@ -194,8 +198,8 @@ impl Store {
         Ok(self.calendars()?.into_iter().filter(|k| ids.contains(&k.id)).collect())
     }
     pub fn calendar_sync(&self, calendar: i64) -> Result<String> { Ok(self.read().query_row("SELECT sync FROM calendars WHERE id = ?", [calendar], |r| r.get(0)).optional()?.unwrap_or_default()) }
-    /// Everything of a calendar that the service has under a name, with the version that is here.
-    pub fn known_events(&self, calendar: i64) -> Result<HashMap<String, String>> { Ok(self.read().prepare_cached("SELECT remote_id, etag FROM events WHERE calendar_id = ? AND remote_id IS NOT NULL")?.query_map([calendar], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?) }
+    /// Everything of a calendar that the service has under a name, with the version that is here. Not those of which something is unknown.
+    pub fn known_events(&self, calendar: i64) -> Result<HashMap<String, String>> { Ok(self.read().prepare_cached(&format!("SELECT remote_id, etag FROM events WHERE calendar_id = ? AND remote_id IS NOT NULL AND NOT ({})", known::DOUBT))?.query_map([calendar], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?) }
 
     /// What is new at the service. `all`: the names of everything that is there, so that the rest is gone. `sync` is kept for the next time.
     pub fn came_down(&self, calendar: i64, items: &[Item], all: Option<&HashSet<String>>, sync: &str) -> Result<()> {
@@ -220,6 +224,26 @@ impl Store {
     /// All of a source, for a question before it is removed.
     pub fn source_uploads(&self, source: i64) -> Result<usize> { Ok(waiting(&self.read(), "e.calendar_id IN (SELECT id FROM calendars WHERE source_id = ?)", source)?.len()) }
 
+    /// Right before something is sent: how it is now, or `None` when nothing is left to send, because the user took it back while others were
+    /// on their way. A deletion is noted as leaving, so that nobody takes the event for safe until it is known what became of it.
+    pub fn about_to_send(&self, p: &Push) -> Result<Option<Push>> {
+        self.transact(|c| {
+            let r = waiting(c, "e.id = ?", p.id)?.pop();
+            if r.as_ref().is_some_and(|r| r.gone && r.remote_id.is_some()) { set_leaving(c, p.id, true)? }
+            let Some(mut p) = r.map(push) else { return Ok(None) };
+            let old: Option<String> = c.query_row("SELECT sent FROM events WHERE id = ?", [p.id], |r| r.get(0))?;
+            p.sent = old.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            // Written down before anything leaves. A few are enough: each stands for a try that got no answer.
+            let now = p.found();
+            if !p.gone && p.sent.last() != Some(&now) {
+                p.sent.push(now);
+                let most = p.sent.len().saturating_sub(4);
+                p.sent.drain(..most);
+                c.execute("UPDATE events SET sent = ? WHERE id = ?", params![serde_json::to_string(&p.sent)?, p.id])?;
+            }
+            Ok(Some(p))
+        })
+    }
     /// A new one got this name just now. Written down at once: if Ugot ends before [`Store::went_up`], it is not made a second time.
     pub fn got_name(&self, p: &Push, remote_id: &str) -> Result<()> { self.write().execute("UPDATE events SET remote_id = ? WHERE id = ? AND remote_id IS NULL", params![remote_id, p.id])?; Ok(()) }
     /// It is there now, as `i`, whose `what` counts only where the service made more of it than was sent. What was changed meanwhile still waits.
@@ -228,22 +252,10 @@ impl Store {
         let mut late = None;
         let changed = self.transact(|c| {
             let Some(mut r) = load(c, p.id)? else { return Ok(false) };
+            set_leaving(c, r.id, false)?;
             if p.gone && r.gone { c.execute("DELETE FROM events WHERE id = ?", [r.id])?; return Ok(false) }
             // Taken back while the deletion was on its way: it is a new one there now.
-            if p.gone {
-                let origin: Origin = c.query_row("SELECT origin FROM calendars WHERE id = ?", [r.calendar_id], |r| r.get(0))?;
-                let tell = r.tell != 0;
-                if origin != Origin::CalDav || Own::load(c)?.hosts(&r.entry) { r.uid = new_uid(origin)? }
-                r.raw = r.raw.filter(|_| origin == Origin::CalDav);
-                (r.remote_id, r.etag, r.dirty, r.tell, r.entry.served) = (None, String::new(), 1, i64::from(tell), false);
-                // macOS takes no guests, so nobody has invited them again.
-                let here = keeps_here(origin) && (!tell || origin == Origin::System);
-                r.entry.guests_here = here;
-                for t in &mut r.times { (t.remote_id, t.etag, t.dirty, t.tell, t.moved.entry.served, t.moved.entry.guests_here) = (None, String::new(), 1, 0, false, here) }
-                put(c, &r)?;
-                if p.tell && (!tell || here) { late = Some(r.entry.draft.title.clone()) }
-                return Ok(true)
-            }
+            if p.gone { let title = r.entry.draft.title.clone(); if anew(c, r, p.tell)? { late = Some(title) } return Ok(true) }
             // Only taking it back drops that wish before it is carried out.
             if !r.gone && (p.tell && r.tell == 0 || p.times.iter().any(|t| t.tell && r.times.iter().any(|x| x.moved.original_start == t.moved.original_start && x.tell == 0))) { late = Some(r.entry.draft.title.clone()) }
             (r.remote_id, r.etag) = (Some(remote_id.into()), etag.into());
@@ -266,9 +278,41 @@ impl Store {
         Ok(())
     }
 
+    /// What the service answered is what is shown, never only what was asked for. What waits again is the user's.
+    pub fn confirmed(&self, p: &Push, now: &[Item]) -> Result<()> {
+        let open = self.transact(|c| {
+            let mut open = false;
+            for first in [true, false] { for i in now.iter().filter(|i| matches!(i.what, What::Event { .. }) == first) {
+                let Some(r) = load(c, p.id)?.filter(|r| !r.gone) else { return Ok(false) };
+                let asks = |e: &Entry, there: &Entry| !e.cancelled && e.draft.private && !e.unknown.contains(&known::Field::Private) && !there.draft.private;
+                let origin: Origin = c.query_row("SELECT origin FROM calendars WHERE id = ?", [r.calendar_id], |r| r.get(0))?;
+                let can = super::edit::keeps(origin).private;
+                match &i.what {
+                    What::Event { found, whole } => {
+                        open |= can && (p.dirty && asks(&p.entry, &found.entry) || p.times.iter().filter(|t| t.dirty || p.dirty).any(|t| {
+                            // One that the service forgot is like its series there.
+                            let one = found.times.iter().find(|f| f.original_start == t.moved.original_start).map(|f| &f.entry);
+                            one.or((*whole && !found.entry.without.contains(&t.moved.original_start)).then_some(&found.entry)).is_some_and(|e| asks(&t.moved.entry, e))
+                        }));
+                        if !r.busy() { over(c, r.calendar_id, Some(r), i, found, *whole)? }
+                    }
+                    What::Time { original_start, entry, .. } => {
+                        open |= can && p.times.iter().any(|t| (t.dirty || p.dirty) && t.moved.original_start == *original_start && asks(&t.moved.entry, entry));
+                        take(c, r.calendar_id, i)?;
+                    }
+                    What::Gone => {}
+                }
+            } }
+            Ok(open)
+        })?;
+        let title = &p.entry.draft.title;
+        if open { self.told_user(p.id, t!("\"{title}\" is not private: its calendar did not keep that. Whoever can see the calendar can read it.")) } else { self.emit(Event::Changed) }
+        Ok(())
+    }
+
     /// Both changed it, so what the service has counts, or that it has none. The user is told.
     pub fn lost_to(&self, p: &Push, theirs: Option<&Item>) -> Result<()> {
-        let title = &p.entry.draft.title;
+        let (title, theirs) = (&p.entry.draft.title, there(theirs));
         let text = match theirs {
             Some(_) if p.gone => t!("\"{title}\" was changed elsewhere before you deleted it here, so it is back. Delete it again if you still want to."),
             Some(_) => t!("\"{title}\" was also changed elsewhere. The version from there is shown now, and your change was not kept."),
@@ -287,15 +331,20 @@ impl Store {
         self.replaced(p, theirs, t!("The change to \"{title}\" was not accepted: {why}"))
     }
     fn replaced(&self, p: &Push, theirs: Option<&Item>, text: String) -> Result<()> {
-        self.transact(|c| {
-            let Some(r) = load(c, p.id)? else { return Ok(()) };
+        let theirs = there(theirs);
+        let back = self.transact(|c| {
+            let Some(r) = load(c, p.id)? else { return Ok(false) };
+            let left = leaving(c, r.id)?;
+            set_leaving(c, r.id, false)?;
+            // Ugot deleted it itself, did not hear that it had worked, and the user took it back since. Nobody else did anything.
+            if left && theirs.is_none() && !r.gone { return anew(c, r, false).map(|_| true) }
             match theirs {
                 Some(Item { what: What::Event { found, whole }, .. }) => { let i = theirs.expect("it is there"); over(c, r.calendar_id, Some(Row { times: r.times.iter().filter(|t| t.dirty == 0).cloned().collect(), ..r.clone() }), i, found, *whole) }
                 Some(i) => { put(c, &Row { times: r.times.iter().filter(|t| t.dirty == 0).cloned().collect(), dirty: 0, tell: 0, gone: false, ..r.clone() })?; take(c, r.calendar_id, i).map(|_| ()) }
                 None => { c.execute("DELETE FROM events WHERE id = ?", [r.id])?; Ok(()) }
-            }
+            }.map(|()| false)
         })?;
-        self.told_user(p.id, text);
+        if back { self.emit(Event::Changed) } else { self.told_user(p.id, text) }
         Ok(())
     }
     fn told_user(&self, id: i64, text: String) {
@@ -309,15 +358,94 @@ fn take_home(c: &Connection, mut r: Row) -> Result<()> {
     let home: Option<i64> = c.query_row("SELECT MIN(id) FROM calendars WHERE origin = 'ugot'", [], |r| r.get(0))?;
     r.calendar_id = match home { Some(h) => h, None => add_calendar(c, "Calendar", "", None)? };
     if Own::load(c)?.hosts(&r.entry) { r.uid = new_uid(Origin::Ugot)? }
-    (r.remote_id, r.etag, r.raw, r.dirty, r.tell, r.gone) = (None, String::new(), None, 0, 0, false);
-    (r.entry.served, r.entry.guests_here, r.entry.draft.calendar_id) = (false, false, r.calendar_id);
+    let raw = r.raw.take();
+    for e in r.times.iter_mut().map(|t| &mut t.moved.entry).chain([&mut r.entry]) { e.settle(Origin::Ugot, raw.as_deref()) }
+    (r.remote_id, r.etag, r.dirty, r.tell, r.gone) = (None, String::new(), 0, 0, false);
+    (r.entry.served, r.entry.guests_here, r.entry.draft.calendar_id, r.entry.online) = (false, false, r.calendar_id, None);
     for t in &mut r.times { (t.remote_id, t.etag, t.dirty, t.tell, t.moved.entry.draft.calendar_id) = (None, String::new(), 0, 0, r.calendar_id) }
     put(c, &r).map(|_| ())
+}
+/// Google shows what was deleted as cancelled, and others show nothing.
+fn there(theirs: Option<&Item>) -> Option<&Item> { theirs.filter(|i| !matches!(i.what, What::Gone)) }
+const LEAVING: &str = "calendar_leaving";
+fn all_leaving(c: &Connection) -> Result<HashSet<i64>> { let s: Option<String> = c.query_row("SELECT value FROM settings WHERE key = ?", [LEAVING], |r| r.get(0)).optional()?; Ok(s.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default()) }
+/// Whether the service was asked to delete this event, and nobody knows yet whether it did.
+pub(super) fn leaving(c: &Connection, id: i64) -> Result<bool> { Ok(all_leaving(c)?.contains(&id)) }
+fn set_leaving(c: &Connection, id: i64, yes: bool) -> Result<()> {
+    let mut all = all_leaving(c)?;
+    if if yes { !all.insert(id) } else { !all.remove(&id) } { return Ok(()) }
+    c.execute("INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![LEAVING, serde_json::to_string(&all)?])?;
+    Ok(())
+}
+const SERVES: &str = "calendar_serves";
+/// Whether the server of this calendar writes to the host of an event by itself (RFC 6638). None before it was asked.
+pub(super) fn serves(c: &Connection, calendar: i64) -> Result<Option<bool>> {
+    let all: Option<String> = c.query_row("SELECT value FROM settings WHERE key = ?", [SERVES], |r| r.get(0)).optional()?;
+    let source: Option<i64> = c.query_row("SELECT source_id FROM calendars WHERE id = ?", [calendar], |r| r.get(0)).optional()?.flatten();
+    Ok(all.map(|s| serde_json::from_str::<HashMap<i64, bool>>(&s)).transpose()?.and_then(|m| m.get(&source?).copied()))
+}
+impl Store {
+    pub fn server_serves(&self, source: i64, yes: bool) -> Result<()> {
+        self.transact(|c| {
+            let old: Option<String> = c.query_row("SELECT value FROM settings WHERE key = ?", [SERVES], |r| r.get(0)).optional()?;
+            let mut all: HashMap<i64, bool> = old.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+            if all.insert(source, yes) != Some(yes) { c.execute("INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![SERVES, serde_json::to_string(&all)?])?; }
+            Ok(())
+        })
+    }
+}
+/// The service has deleted it and the user wants it: it goes there as a new one. True when the guests heard only of the deletion.
+fn anew(c: &Connection, mut r: Row, told: bool) -> Result<bool> {
+    let origin: Origin = c.query_row("SELECT origin FROM calendars WHERE id = ?", [r.calendar_id], |r| r.get(0))?;
+    let tell = r.tell != 0;
+    if origin != Origin::CalDav || Own::load(c)?.hosts(&r.entry) { r.uid = new_uid(origin)? }
+    meetings::again(&mut r);
+    for e in r.times.iter_mut().map(|t| &mut t.moved.entry).chain([&mut r.entry]) { e.settle(origin, r.raw.as_deref()) }
+    r.raw = r.raw.filter(|_| origin == Origin::CalDav);
+    (r.remote_id, r.etag, r.dirty, r.tell, r.entry.served) = (None, String::new(), 1, i64::from(tell), false);
+    // macOS takes no guests, so nobody has invited them again.
+    let here = keeps_here(origin) && (!tell || origin == Origin::System);
+    r.entry.guests_here = here;
+    for t in &mut r.times { (t.remote_id, t.etag, t.dirty, t.tell, t.moved.entry.served, t.moved.entry.guests_here) = (None, String::new(), 1, 0, false, here) }
+    put(c, &r)?;
+    Ok(told && (!tell || here))
 }
 fn waiting(c: &Connection, which: &str, p: i64) -> Result<Vec<Row>> {
     let ids: Vec<i64> = c.prepare_cached(&format!("SELECT e.id FROM events e WHERE {which} AND (e.dirty != 0 OR e.id IN (SELECT event_id FROM event_times WHERE dirty != 0)) ORDER BY e.id"))?.query_map([p], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     ids.into_iter().filter_map(|id| load(c, id).transpose()).collect()
 }
+
+impl Push {
+    /// Whether `theirs` is what Ugot wrote there itself, in one try or in parts of several, although no answer said so. `base`: what the
+    /// service had before. Then nobody else did anything, and the newest change can go on from there.
+    pub fn wrote(&self, base: Option<&Found>, theirs: &Found) -> bool {
+        let all: Vec<&Found> = base.into_iter().chain(&self.sent).collect();
+        // A deleted time is one of its own here, and a gap in the series there.
+        let gaps = |f: &Found| { let mut e = f.entry.clone(); e.without.extend(f.times.iter().filter(|t| t.entry.cancelled).map(|t| t.original_start)); e.without.sort_unstable(); e.without.dedup(); e };
+        let entries: Vec<Entry> = all.iter().map(|f| gaps(f)).collect();
+        let time = |t: &Moved| { let v: Vec<&Entry> = all.iter().filter_map(|f| f.times.iter().find(|x| x.original_start == t.original_start)).map(|x| &x.entry).collect(); known::told(&v, &t.entry) };
+        let there = |at: i64| theirs.times.iter().any(|t| t.original_start == at) || all.iter().any(|f| f.entry.without.contains(&at) || f.times.iter().any(|t| t.original_start == at && t.entry.cancelled));
+        // Behind the new end of a series, or under another name since the series moved.
+        let left = |at: i64| self.sent.iter().any(|f| !f.times.iter().any(|t| t.original_start == at));
+        !self.sent.is_empty() && known::told(&entries.iter().collect::<Vec<_>>(), &gaps(theirs)) && theirs.times.iter().all(time) && base.is_none_or(|b| b.times.iter().all(|t| there(t.original_start) || left(t.original_start)))
+    }
+    /// The same at a service that forgets the special times of a series, or leaves them where they were, when the series gets other hours or
+    /// another rule. Nobody else has to have done that, but whatever else is different there is somebody's change.
+    pub fn wrote_series(&self, base: Option<&Found>, theirs: &Found) -> bool {
+        if self.wrote(base, theirs) { return true }
+        let Some(b) = base else { return false };
+        let shape = |f: &Found| { let d = &f.entry.draft; (d.start, d.end, d.all_day, d.zone.clone(), d.end_zone.clone(), d.repeats.clone()) };
+        if shape(b) == shape(theirs) { return false }
+        let mut t = theirs.clone();
+        let out: HashSet<i64> = [b].into_iter().chain(&self.sent).flat_map(|f| f.entry.without.iter().copied().chain(f.times.iter().filter(|m| m.entry.cancelled).map(|m| m.original_start))).chain(self.entry.without.iter().copied()).collect();
+        if t.entry.without.iter().all(|x| out.contains(x)) { t.entry.without.clone_from(&self.entry.without) }
+        t.times.retain(|x| !b.times.iter().any(|o| known::told(&[&o.entry], &x.entry)));
+        self.wrote(Some(&Found { times: vec![], ..b.clone() }), &t)
+    }
+    /// The same for a single time that the service has under a name of its own.
+    pub fn wrote_time(&self, at: i64, theirs: &Entry) -> bool { let v: Vec<&Entry> = self.sent.iter().filter_map(|f| f.times.iter().find(|t| t.moved_at(at))).map(|t| &t.entry).collect(); known::told(&v, theirs) }
+}
+impl Moved { fn moved_at(&self, at: i64) -> bool { self.original_start == at } }
 
 /// Whether two versions say the same to the user, whatever their numbers.
 pub fn alike(a: &Found, b: &Found) -> bool {
@@ -329,7 +457,7 @@ pub fn alike(a: &Found, b: &Found) -> bool {
 mod tests {
     use super::*;
     const T: i64 = 1_767_571_200_000;
-    fn draft(calendar_id: i64, title: &str) -> EventDraft { EventDraft { calendar_id, title: title.into(), start: T, end: T + 3_600_000, all_day: false, zone: "UTC".into(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false } }
+    fn draft(calendar_id: i64, title: &str) -> EventDraft { EventDraft { calendar_id, title: title.into(), start: T, end: T + 3_600_000, all_day: false, zone: "UTC".into(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false, ..Default::default() } }
     fn world(origin: Origin) -> (Store, i64, i64) {
         let s = Store::open_in_memory().unwrap();
         let k = s.save_calendar_source(&Source { id: 0, origin, account_id: None, title: "x".into(), address: "a".into(), username: String::new(), secret: String::new(), mails: false, checked_at: None, error: None }).unwrap();

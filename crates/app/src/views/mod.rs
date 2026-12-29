@@ -15,6 +15,7 @@ mod keystab;
 pub mod later;
 mod list;
 mod looks;
+mod caltab;
 mod mailtab;
 pub(crate) mod menu;
 pub mod person;
@@ -85,7 +86,7 @@ impl Render for Ugot {
             .on_action(cx.listener(Self::on_do))
             .on_action(cx.listener(|this, a: &crate::keys::DoAfterPage, window, cx| if a.0 != Cmd::MarkAll || !this.page.as_ref().is_some_and(|p| p.select_all()) { this.on_do(&crate::commands::Do(a.0), window, cx) }))
             .on_action(cx.listener(Self::on_entry))
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .map(|d| if !calendar { d.child(self.list_column(window, cx)) } else if over && !beside && !choosing { d } else { d.child(self.calendar_pane(window, cx)) })
             .when(!calendar || over && (beside || !choosing), |d| d.child(div().id("side-column").test_support().map(|d| if calendar && beside { d.w(crate::theme::column(500.)).flex_none() } else { d.flex_1().min_w_0() }).h_full().border_l_1().border_color(cx.theme().border).child(side)))
             .children(self.person_card(window, cx))

@@ -116,13 +116,15 @@ pub struct Config {
     /// Whether Google may be asked for calendars. Google wants to approve an app for that first, so it is on only in a build made with
     /// `UGOT_GOOGLE_CALENDAR=1`.
     pub google_calendar: bool,
+    /// Whether Google may be asked for the permission to share them as well, which has to be approved too. `UGOT_GOOGLE_SHARING=1`.
+    pub google_sharing: bool,
     /// How far back the first sync reads.
     pub sync_days: u32,
     /// Where the page of a Ugot Server is looked for. 443 is often taken, and then setup.sh there goes on from 8443.
     pub pages: Vec<u16>,
 }
 impl Default for Config {
-    fn default() -> Self { Self { google: built_in(Provider::Google), microsoft: built_in(Provider::Microsoft), google_calendar: option_env!("UGOT_GOOGLE_CALENDAR") == Some("1"), sync_days: 90, pages: [443].into_iter().chain(8443..=8450).chain([9443]).collect() } }
+    fn default() -> Self { Self { google: built_in(Provider::Google), microsoft: built_in(Provider::Microsoft), google_calendar: option_env!("UGOT_GOOGLE_CALENDAR") == Some("1"), google_sharing: option_env!("UGOT_GOOGLE_SHARING") == Some("1"), sync_days: 90, pages: [443].into_iter().chain(8443..=8450).chain([9443]).collect() } }
 }
 
 /// Why a server's certificate was refused, for the user to judge.

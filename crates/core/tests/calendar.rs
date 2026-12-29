@@ -14,7 +14,7 @@ fn with_account() -> Store {
 }
 fn home(s: &Store) -> i64 { s.calendars().unwrap()[0].id }
 fn draft(s: &Store, title: &str, start: i64, hours: i64) -> EventDraft {
-    EventDraft { calendar_id: home(s), title: title.into(), start, end: start + hours * H, all_day: false, zone: "Europe/Berlin".into(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false }
+    EventDraft { calendar_id: home(s), title: title.into(), start, end: start + hours * H, all_day: false, zone: "Europe/Berlin".into(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false, ..Default::default() }
 }
 fn week(s: &Store, n: i64) -> Vec<(String, i64)> { s.occurrences(MON + 7 * n * D, MON + 7 * (n + 1) * D).unwrap().into_iter().map(|o| (o.event.title, o.event.start - MON - 7 * n * D)).collect() }
 fn guest(email: &str) -> Guest { Guest { email: email.into(), name: String::new(), answer: Answer::Waiting, organizer: false } }
@@ -279,4 +279,32 @@ fn a_week_out_of_very_many() {
     let t = std::time::Instant::now();
     assert!(!s.find_events("event 777", 20).unwrap().is_empty());
     eprintln!("finding: {:?}", t.elapsed());
+}
+
+#[test]
+fn a_file_for_somebody_else_says_only_what_was_chosen() {
+    let s = store();
+    let ev = |uid: &str, title: &str, day: i64, more: &str| format!("BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:{}Z\r\nDTEND:{}Z\r\nSUMMARY:{title}\r\n{more}END:VEVENT\r\n", ugot_core::calendar::repeats::write_time((MON + day * D) / 1000 + 9 * 3600), ugot_core::calendar::repeats::write_time((MON + day * D) / 1000 + 10 * 3600));
+    let text = ev("a", "Dinner", 0, "LOCATION:Main St\r\nDESCRIPTION:the door code is 12\r\nORGANIZER:mailto:me@test.dev\r\nATTENDEE:mailto:ann@test.dev\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n")
+        + &ev("b", "Doctor", 1, "CLASS:PRIVATE\r\nLOCATION:Clinic\r\nCOLOR:tomato\r\n") + &ev("c", "Run", 0, "RRULE:FREQ=DAILY\r\n") + &ev("d", "Call", 2, "LOCATION:https://zoom.us/j/123456789?pwd=abc\r\n") + &ev("e", "Off", 2, "STATUS:CANCELLED\r\n");
+    let k = s.import_ics("Home / me", &file(&text)).unwrap().calendar_id;
+    let get = |o: Export| { let x = s.export_calendar(k, &o).unwrap(); (x.ics.replace("\r\n ", ""), x.events, x.hidden, x.filename) };
+    let (t, events, hidden, name) = get(Export::default());
+    assert_eq!((events, hidden, name.as_str()), (4, 1, "Home   me.ics"));
+    for no in ["door code", "ann@", "me@test.dev", "VALARM", "Doctor", "Clinic", "zoom.us", "Off", "METHOD", "COLOR", "CLASS"] { assert!(!t.contains(no), "{no}: {t}") }
+    for yes in ["Dinner", "Main St", "SUMMARY:Busy", "RRULE:FREQ=DAILY", "Call"] { assert!(t.contains(yes), "{yes}: {t}") }
+    let (t, _, hidden, _) = get(Export { alerts: true, notes: true, guests: true, private: true, ..Export::default() });
+    for yes in ["door code", "ann@", "VALARM", "Doctor", "Clinic", "zoom.us", "CLASS:PRIVATE"] { assert!(t.contains(yes), "{yes}") }
+    assert_eq!(hidden, 0);
+    let (t, _, _, _) = get(Export { only_busy: true, alerts: true, notes: true, guests: true, private: true, range: None });
+    assert_eq!(t.matches("SUMMARY:Busy").count(), 4);
+    for no in ["Dinner", "Main St", "door", "ann@", "VALARM", "Run"] { assert!(!t.contains(no), "{no}") }
+    // Two days of something that never ends, and nothing about the rest.
+    let (t, events, _, _) = get(Export { range: Some((MON, MON + 2 * D)), ..Export::default() });
+    assert!(events == 4 && t.matches("SUMMARY:Run").count() == 2 && !t.contains("RRULE") && !t.contains("Call"), "{t}");
+    let other = store();
+    assert_eq!(other.import_ics("x", &t).unwrap().added, 4);
+    assert!(s.export_calendar(k, &Export { range: Some((MON, MON)), ..Export::default() }).is_err() && s.export_calendar(999, &Export::default()).is_err());
+    let m = s.mail_calendar(k, &Export::default(), 7).unwrap();
+    assert!(m.id == 0 && m.to.is_empty() && m.account_id == 7 && m.attachments.len() == 1 && s.outbox().unwrap().is_empty());
 }

@@ -27,11 +27,14 @@ fn add(slots: &mut Vec<(i64, i64)>, mut new: (i64, i64)) {
 const WORKING: [i32; 15] = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
 const AROUND: [i32; 12] = [33, 17, 34, 16, 35, 15, 36, 14, 37, 38, 39, 40];
 /// An hour on each of the next working days on which there is one: in working hours here and awake there, else early or late here, else in their night.
-fn suggest(busy: &[(i64, i64)], here: &Zone, them: &[Zone], now: i64) -> Vec<(i64, i64)> {
+fn suggest(work: Option<(i32, i32)>, busy: &[(i64, i64)], here: &Zone, them: &[Zone], now: i64) -> Vec<(i64, i64)> {
     let today = spot(here, now).0;
+    let working = work.map_or_else(|| WORKING.to_vec(), |(a, b)| ((a + 29) / 30..=(b - 60).div_euclid(30)).collect());
     let find = |of: &[i32], kind: bool| (today..today + DAYS_AHEAD).filter(|d| date(*d).weekday().number_from_monday() < 6).filter_map(|d| of.iter().map(|h| { let s = moment(here, d, h * 30); (s, s + 2 * HALF) })
         .find(|s| s.0 > now + 4 * HALF && !busy.iter().any(|b| b.0 < s.1 && b.1 > s.0) && (!kind || them.iter().all(|z| !zones::night(z.clock(s.0)) && !zones::night(z.clock(s.1 - 1)))))).take(MANY).collect::<Vec<_>>();
-    [(&WORKING[..], true), (&AROUND[..], true), (&WORKING[..], false)].into_iter().map(|(of, kind)| find(of, kind)).find(|f| !f.is_empty()).unwrap_or_default()
+    let all = [(&working[..], true), (&AROUND[..], true), (&working[..], false)];
+    let found = all.iter().map(|(of, kind)| find(of, *kind)).find(|f| !f.is_empty());
+    found.unwrap_or_default()
 }
 fn hours(z: &Zone, s: (i64, i64)) -> String { format!("{}–{}", z.clock(s.0).format("%H:%M"), z.clock(s.1).format("%H:%M")) }
 /// How it stands in the message. Their time comes first, because they are the ones who read it.
@@ -63,7 +66,7 @@ impl Ugot {
         let (them, back) = (c.read(cx).far(), (self.place, self.scope.clone()));
         self.go_writing(Place::Calendar, self.scope.clone(), window, cx);
         if self.cal.is_month() { self.show_days(7, cx) }
-        (self.cal.stale, self.cal.chosen, self.cal.naming, self.cal.writing) = (true, None, None, None);
+        (self.cal.stale, self.cal.chosen, self.cal.panel, self.cal.writing) = (true, None, None, None);
         self.cal.offer = Some(Offer { slots: vec![], them, back });
         self.toast = None;
         self.focus.focus(window, cx);
@@ -85,7 +88,7 @@ impl Ugot {
         let Some(o) = &mut self.cal.offer else { return };
         let here = Zone::here();
         let busy: Vec<_> = all.iter().filter(|o| !o.cancelled && !o.event.free && o.answer != Some(Answer::No)).map(|o| if o.event.all_day { (moment(&here, whole_day(o.event.start), 0), moment(&here, whole_day(o.event.end), 0)) } else { (o.event.start, o.event.end) }).collect();
-        o.slots = suggest(&busy, &here, &o.them.iter().map(|t| t.1.clone()).collect::<Vec<_>>(), now);
+        o.slots = suggest(habits::now().work, &busy, &here, &o.them.iter().map(|t| t.1.clone()).collect::<Vec<_>>(), now);
         // The earliest hour, so that all of them are in sight.
         match o.slots.iter().copied().min_by_key(|s| spot(&here, s.0).1) { Some(s) => self.cal.show_time(s.0, cx), None => self.say(t!("No free hour in the next three weeks"), None, false, cx) }
         cx.notify()
@@ -145,16 +148,16 @@ mod tests {
         // Monday, 14 December 2026, 8:00.
         let day = crate::calendar::number(chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
         let at = |d: i32, h: i32| moment(&london, day + d, h * 60);
-        let got = |busy: &[(i64, i64)], them: &[Zone]| suggest(busy, &london, them, at(0, 8)).into_iter().map(|s| { let (d, m) = spot(&london, s.0); assert_eq!(s.1 - s.0, 3_600_000); (d - day, m) }).collect::<Vec<_>>();
+        let got = |busy: &[(i64, i64)], them: &[Zone]| suggest(None, busy, &london, them, at(0, 8)).into_iter().map(|s| { let (d, m) = spot(&london, s.0); assert_eq!(s.1 - s.0, 3_600_000); (d - day, m) }).collect::<Vec<_>>();
         assert_eq!(got(&[], &[]), [(0, 630), (1, 540), (2, 540)], "not in the next two hours");
         assert_eq!(got(&[(at(0, 9), at(1, 10)), (at(2, 0), at(3, 0))], &[]), [(1, 600), (3, 540), (4, 540)], "whole days are taken as well");
         // From 22:00 it is night in Singapore, which is from 14:00 here.
         assert_eq!(got(&[(at(0, 9), at(0, 14))], &[singapore.clone()]), [(1, 540), (2, 540), (3, 540)]);
         // No one's day is the other's here: 17:00 is 7:00 the next morning there, and 10:00 would be midnight.
         let mexico = Zone::by_id("America/Mexico_City").unwrap();
-        assert_eq!(suggest(&[], &mexico, std::slice::from_ref(&singapore), at(0, 12)).iter().map(|s| spot(&mexico, s.0).1).collect::<Vec<_>>(), [1020, 1020, 1020]);
+        assert_eq!(suggest(None, &[], &mexico, std::slice::from_ref(&singapore), at(0, 12)).iter().map(|s| spot(&mexico, s.0).1).collect::<Vec<_>>(), [1020, 1020, 1020]);
         // Friday is followed by Monday.
-        assert_eq!(suggest(&[], &london, &[], at(4, 18)).iter().map(|s| spot(&london, s.0).0 - day).collect::<Vec<_>>(), [7, 8, 9]);
+        assert_eq!(suggest(None, &[], &london, &[], at(4, 18)).iter().map(|s| spot(&london, s.0).0 - day).collect::<Vec<_>>(), [7, 8, 9]);
         let mut s = vec![(0, 10), (20, 30)];
         add(&mut s, (40, 50)); add(&mut s, (10, 20));
         assert_eq!(s, [(0, 30), (40, 50)]);

@@ -11,6 +11,8 @@ pub mod calendar;
 pub mod classify;
 pub mod copies;
 mod daily;
+pub mod colors;
+pub mod format;
 pub mod groups;
 pub mod folders;
 pub mod health;
@@ -24,6 +26,9 @@ pub mod store;
 mod threads;
 pub use threads::alike;
 pub mod types;
+pub mod when;
+pub mod who;
+pub mod zones;
 mod zero;
 
 pub use daily::Blocked;

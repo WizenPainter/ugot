@@ -24,7 +24,8 @@ fn find<'a>(all: &'a [(String, Occurrence)], text: &str, now: i64) -> Vec<&'a Oc
 impl Ugot {
     pub(super) fn find_event_step(&mut self, cx: &mut Context<Self>) -> Step {
         let now = now_ms();
-        let all = self.check(self.store.occurrences(now - REACH * MS, now + REACH * MS), cx).unwrap_or_default();
+        let mut all = self.check(self.store.occurrences(now - REACH * MS, now + REACH * MS), cx).unwrap_or_default();
+        if !habits::now().declined { all.retain(|o| o.answer != Some(ugot_core::calendar::Answer::No)) }
         let all: Vec<(String, Occurrence)> = all.into_iter().filter(|o| !o.cancelled).map(|o| {
             let e = &o.event;
             let known = [e.title.as_str(), &e.place, &e.notes].into_iter().chain(e.guests.iter().flat_map(|g| [g.name.as_str(), &g.email])).collect::<Vec<_>>().join(" ");

@@ -1,13 +1,17 @@
 //! Time zones by whatever name a calendar gives them.
 
-use jiff::{civil::DateTime, tz::TimeZone, Timestamp};
+pub use jiff::tz::TimeZone;
+use jiff::{civil::DateTime, Timestamp};
 
 pub const DAY: i64 = 86_400;
 
 /// `2026-03-18T09:30:00+01:00` in milliseconds.
 pub fn rfc3339(s: &str) -> Option<i64> { s.trim().parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond()) }
 pub fn utc() -> TimeZone { TimeZone::UTC }
-pub fn system() -> TimeZone { TimeZone::system() }
+static HERE: std::sync::RwLock<Option<TimeZone>> = std::sync::RwLock::new(None);
+/// Where this device is, by the name its system says. A phone has no zone files that tell, and it travels.
+pub fn settle(name: &str) { if let Some(z) = zone(name) { *HERE.write().unwrap_or_else(|e| e.into_inner()) = Some(z) } }
+pub fn system() -> TimeZone { HERE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(TimeZone::system) }
 /// By its usual name, or the one Windows and Outlook use.
 pub fn zone(name: &str) -> Option<TimeZone> {
     let name = name.trim().trim_matches('"');
@@ -22,7 +26,7 @@ pub fn zone(name: &str) -> Option<TimeZone> {
 /// The usual name of a zone, or "UTC" for what nobody knows.
 pub fn named(name: &str) -> String { zone(name).and_then(|z| z.iana_name().map(String::from)).unwrap_or_else(|| "UTC".into()) }
 /// Where this computer is.
-pub fn here() -> String { TimeZone::system().iana_name().unwrap_or("UTC").into() }
+pub fn here() -> String { system().iana_name().unwrap_or("UTC").into() }
 
 pub fn from_windows(name: &str) -> Option<&'static str> { WINDOWS.iter().find(|z| z.0.eq_ignore_ascii_case(name)).map(|z| z.1) }
 pub fn windows_name(iana: &str) -> Option<&'static str> { WINDOWS.iter().find(|z| z.1 == iana).map(|z| z.0) }

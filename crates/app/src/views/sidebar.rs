@@ -23,7 +23,7 @@ fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
 }
 
 impl Ugot {
-    pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().colors;
         let rail = self.side.rail;
         let mut places = vec![
@@ -40,6 +40,8 @@ impl Ugot {
             (Place::Mail(View::Spam), t!("Spam"), IconName::ShieldAlert, 0),
             (Place::Mail(View::Trash), t!("Trash"), IconName::Trash, 0),
         ]);
+        // Beside the days the calendars need the room more than the mail that is put away. Any other place brings it back.
+        if self.place == Place::Calendar && window.viewport_size().height < px(930.) { places.retain(|p| !matches!(p.0, Place::Mail(View::Sent | View::Archive | View::Spam | View::Trash))) }
         let row = |id: ElementId, name: &str, on: bool| h_flex().id(id).role(Role::Button).aria_label(name.to_string()).aria_selected(on).h(px(30.)).flex_none().relative().px_2().gap_2().rounded_md().cursor_pointer()
             .when(rail, |d| d.justify_center().px_0())
             .when(on, |d| d.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM))
@@ -81,7 +83,7 @@ impl Ugot {
                         .on_click(cx.listener(move |this, _, window, cx| this.go(p, this.scope.clone(), window, cx)))
                         .context_menu(menu::place(p, &me))
                 })))
-                .when(self.place == Place::Calendar, |d| d.child(self.calendar_list(cx)))
+                .when(self.place == Place::Calendar, |d| d.child(self.calendar_list(window, cx)))
                 .when(self.place != Place::Calendar, |d| d.child(h_flex().flex_none().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).map(|d| if rail { d.justify_center() } else { d.pl_5().pr_3().child(div().flex_1().min_w_0().truncate().child(t!("Accounts"))) })
                     .child(Button::new("add").ghost().xsmall().icon(IconName::Plus).tooltip(t!("Add an account or group")).accessibility_label(t!("Add account or group")).dropdown_menu(menu::add(&me))))
                 .child(self.account_list(cx))))

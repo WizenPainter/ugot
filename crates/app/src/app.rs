@@ -40,7 +40,7 @@ pub enum Undoable { Mail(Undo, Vec<i64>), Send(i64), /// Back to the time it had
     Folder(i64), /// An account, its name and its group.
     Account(groups::Arrangement, i64, String, String), /// A step the assistant prepared, by its number.
     Asked(u64, Box<Undoable>), /// An event as it was, and one just made.
-    Event(ugot_core::calendar::EventUndo, crate::views::calendar::Heard), NewEvent(crate::views::calendar::Heard), /// The mail that answers an invitation, and what the answer did here.
+    Event(ugot_core::calendar::changes::Back), /// The mail that answers an invitation, and what the answer did here.
     /// What was queued, and what it changed.
     Answer(i64, ugot_core::calendar::EventUndo) }
 
@@ -437,7 +437,7 @@ impl Ugot {
                 self.show(false, window, cx);
                 return true
             }
-            Undoable::Event(..) | Undoable::NewEvent(_) => return self.undo_event(text, u, window, cx),
+            Undoable::Event(back) => return self.undo_event(text, back, window, cx),
             Undoable::Groups(a) => {
                 if self.check(self.store.arrange(&a), cx).is_none() { return false }
                 self.say(t!("Undone: {text}"), None, false, cx)
@@ -451,18 +451,11 @@ impl Ugot {
                 self.say(t!("Undone: {text}"), None, false, cx);
                 return true
             }
-            Undoable::Answer(id, u) => {
-                let due = self.store.outbox().ok().and_then(|o| o.into_iter().find(|o| o.id == id)).map_or(0, |o| o.send_at);
-                match self.check(self.store.cancel_send(id), cx) {
-                    Some(Some(d)) => match self.store.undo_event(u) {
-                        Ok(_) => { self.cal.changes += 1; self.say(t!("Undone: {text}"), None, false, cx) }
-                        // The answer stays, so the host has to hear it after all, when it would have gone.
-                        Err(e) => { if self.check(self.store.enqueue(&d, due.max(now_ms())), cx).is_some() { self.say(e.to_string(), None, true, cx) } return false }
-                    },
-                    Some(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
-                    None => return false,
-                }
-            }
+            Undoable::Answer(id, u) => match self.check(ugot_core::calendar::changes::take_answer_back(&self.store, id, u), cx) {
+                Some(true) => { self.cal.changes += 1; self.say(t!("Undone: {text}"), None, false, cx) }
+                Some(false) => self.say(t!("Too late: it has already been sent"), None, true, cx),
+                None => return false,
+            },
             Undoable::Send(id) => match self.check(self.store.cancel_send(id), cx) {
                 Some(Some(d)) => { self.toast = None; self.compose(d, window, cx) }
                 Some(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
@@ -695,6 +688,7 @@ impl Ugot {
         let services = self.services.clone();
         let s = cx.new(|cx| Settings::new(services, tab, window, cx));
         cx.subscribe_in(&s, window, |this, _, e: &SettingsEvent, window, cx| match e {
+            SettingsEvent::Calendar => this.new_habits(cx),
             SettingsEvent::Close => { this.settings = None; this.shown = None; this.focus.focus(window, cx); this.reload(cx); this.show(false, window, cx) }
             SettingsEvent::Update => this.ask_for_update(cx),
             SettingsEvent::Say(t) => this.say(t.clone(), None, false, cx),

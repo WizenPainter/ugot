@@ -1,6 +1,6 @@
 //! Calendars in the database. Every change is made here at once; what a service has to hear about is marked and carried out later.
 
-use super::{ics, repeats::{Rule, Series, Until}, zones::{self, date, local, moment, month_length, weekday, DAY}, *};
+use super::{ics, sync::{leaving, serves}, repeats::{ends_elsewhere, Rule, Series, Until}, zones::{self, date, local, moment, month_length, weekday, DAY}, *};
 use crate::{actions::valid_email, lang, now_ms, script::apart, Error, Event, Result, Store};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashSet};
@@ -22,6 +22,8 @@ pub(crate) struct Time { pub moved: Moved, pub remote_id: Option<String>, pub et
 pub struct EventUndo { pub(super) before: Vec<Row>, pub(super) made: Vec<i64>,
     /// The service was asked to mail the guests about it.
     pub(super) told: bool,
+    /// The one time of a series that was deleted.
+    pub(super) deleted: Option<i64>,
     pub(super) answers: Vec<Noted> }
 /// An answer to an invitation. `kept`: what was noted beside the mail before.
 #[derive(Debug, Clone)]
@@ -50,6 +52,9 @@ pub(crate) fn load(c: &Connection, id: i64) -> Result<Option<Row>> {
 }
 /// Stores all of it, new with id 0. Gives the id.
 pub(crate) fn put(c: &Connection, r: &Row) -> Result<i64> {
+    let mut r = r.clone();
+    let was = if r.id != 0 && r.busy() { load(c, r.id)? } else { None };
+    known::note(was.as_ref(), &mut r);
     let (e, d) = (&r.entry, &r.entry.draft);
     let (last, ends) = r.last();
     let last = last.map_or(i64::MAX, |l| l.saturating_add(d.end - d.start));
@@ -60,8 +65,8 @@ pub(crate) fn put(c: &Connection, r: &Row) -> Result<i64> {
     let words = kept().chain([d]).flat_map(|d| [d.title.as_str(), &d.place, &d.notes].into_iter().chain(d.guests.iter().flat_map(|g| [g.name.as_str(), &g.email]))).collect::<Vec<_>>().join("\n");
     let words: String = apart(&words).to_lowercase().chars().take(20_000).collect();
     let id: i64 = c.prepare_cached("INSERT INTO events (id, calendar_id, uid, remote_id, etag, first, last, ends, alert, json, words, raw, dirty, gone, edited, tell) VALUES (NULLIF(?1, 0), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-        ON CONFLICT(id) DO UPDATE SET calendar_id = ?2, uid = ?3, remote_id = ?4, etag = ?5, first = ?6, last = ?7, ends = ?8, alert = ?9, json = ?10, words = ?11, raw = ?12, dirty = ?13, gone = ?14, edited = ?15, tell = ?16 RETURNING id")?
-        .query_row(params![r.id, r.calendar_id, r.uid, r.remote_id, r.etag, first, last, ends, alert, serde_json::to_string(e)?, words, r.raw, r.dirty, r.gone, r.edited, r.tell], |r| r.get(0))?;
+        ON CONFLICT(id) DO UPDATE SET calendar_id = ?2, uid = ?3, remote_id = ?4, etag = ?5, first = ?6, last = ?7, ends = ?8, alert = ?9, json = ?10, words = ?11, raw = ?12, dirty = ?13, gone = ?14, edited = ?15, tell = ?16, sent = CASE WHEN ?17 THEN sent END RETURNING id")?
+        .query_row(params![r.id, r.calendar_id, r.uid, r.remote_id, r.etag, first, last, ends, alert, serde_json::to_string(e)?, words, r.raw, r.dirty, r.gone, r.edited, r.tell, r.busy()], |r| r.get(0))?;
     c.prepare_cached("DELETE FROM event_times WHERE event_id = ?")?.execute([id])?;
     for t in &r.times { c.prepare_cached("INSERT INTO event_times VALUES (?, ?, ?, ?, ?, ?, ?)")?.execute(params![id, t.moved.original_start, serde_json::to_string(&t.moved.entry)?, t.remote_id, t.etag, t.dirty, t.tell])?; }
     Ok(id)
@@ -129,8 +134,14 @@ fn occurrence(r: &Row, e: Entry, t: i64, own: &Own, pending: bool) -> Occurrence
     let (answer, repeats) = (own.answer(&e), r.entry.draft.repeats.clone());
     Occurrence { event_id: r.id, original_start: t, event: EventDraft { calendar_id: r.calendar_id, repeats, ..e.draft }, answer, cancelled: e.cancelled || r.entry.cancelled, join: e.join, pending }
 }
+pub(super) fn rows_of(c: &Connection, calendar_id: i64) -> Result<Vec<Row>> {
+    let mut s = c.prepare_cached(&format!("{ROW} WHERE calendar_id = ? AND gone = 0 ORDER BY id"))?;
+    let mut rows: Vec<Row> = s.query_map([calendar_id], row)?.collect::<rusqlite::Result<_>>()?;
+    for r in &mut rows { r.times = times(c, r.id)? }
+    Ok(rows)
+}
 /// Its times that touch `from..to`.
-fn expand(r: &Row, from: i64, to: i64, own: &Own, out: &mut Vec<Occurrence>) {
+pub(super) fn expand(r: &Row, from: i64, to: i64, own: &Own, out: &mut Vec<Occurrence>) {
     let touches = |s: i64, e: i64| s < to && (e > from || s >= from);
     let of_time = |t: &Time| r.dirty != 0 || t.dirty != 0;
     if !r.repeats() && r.times.is_empty() {
@@ -166,7 +177,11 @@ pub(super) fn checked(c: &Connection, d: &EventDraft, host_hidden: bool) -> Resu
         // Nobody plans in seconds, and calendars do not keep less.
         (d.start, d.end) = (d.start.div_euclid(1000) * 1000, d.end.div_euclid(1000) * 1000);
         d.zone = if d.zone.is_empty() { zones::here() } else { zones::zone(&d.zone).and_then(|z| z.iana_name().map(String::from)).ok_or_else(|| Error::Invalid(t!("There is no time zone called {}", d.zone)))? };
+        if !d.end_zone.is_empty() { d.end_zone = zones::zone(&d.end_zone).and_then(|z| z.iana_name().map(String::from)).ok_or_else(|| Error::Invalid(t!("There is no time zone called {}", d.end_zone)))? }
     }
+    let origin: Option<Origin> = c.query_row("SELECT origin FROM calendars WHERE id = ?", [d.calendar_id], |r| r.get(0)).optional()?;
+    super::edit::fit(&mut d, origin.unwrap_or(Origin::Ugot));
+    d.private &= super::edit::keeps(origin.unwrap_or(Origin::Ugot)).private;
     if !d.repeats.is_empty() { d.repeats = Rule::parse(&d.repeats).ok_or_else(|| Error::Invalid(t!("Ugot does not know this way of repeating").into()))?.write() }
     d.alerts.retain(|m| (-20_160..=FURTHEST).contains(m));
     d.alerts.sort_unstable(); d.alerts.dedup();
@@ -196,6 +211,33 @@ pub(super) fn to_change(c: &Connection, id: i64, tell: bool) -> Result<(Row, Ori
     Ok((r, origin, far))
 }
 
+/// Somebody else's series on a CalDAV server, which the user leaves in part. Told of it, the server tells the host. Not told, it may keep back
+/// what the host changes later. Neither may happen without a word to the user.
+#[derive(Clone, Debug)]
+pub(super) struct Leaves { /// None where the calendar does not say who it is.
+    pub host: Option<Guest>, pub tell: bool, pub quiet: bool }
+fn leaves(c: &Connection, r: &Row, t: i64, scope: Scope, rule: Option<&str>) -> Result<Option<Leaves>> {
+    if into(c, r.calendar_id)?.0 != Origin::CalDav || r.remote_id.is_none() || r.gone || !r.repeats() || served(r) || Own::load(c)?.hosts(&r.entry) { return Ok(None) }
+    let rest = scope == Scope::Following && r.starts(i64::MIN, i64::MAX, 1, true).first().is_some_and(|f| t > *f);
+    match rule {
+        // All of it goes without a word to the host, and nothing can come later.
+        None if scope != Scope::This && !rest => return Ok(None),
+        Some(now) if scope == Scope::This || !rest && !ends_elsewhere(&r.entry.draft.repeats, now) => return Ok(None),
+        _ => {}
+    }
+    let serves = serves(c, r.calendar_id)?;
+    let there = r.raw.as_deref();
+    // The user has been told before.
+    let left = r.times.iter().any(|x| x.moved.entry.cancelled && x.dirty != 0 && x.tell == 0) || r.dirty != 0 && r.tell == 0 && there.and_then(|t| ics::read(t, "UTC").ok()).and_then(|f| f.events.into_iter().find(|e| e.uid == r.uid)).is_some_and(|f| ends_elsewhere(&f.entry.draft.repeats, &r.entry.draft.repeats));
+    if serves == Some(false) || left || there.is_some_and(ics::is_quiet) { return Ok(None) }
+    let host = r.entry.draft.guests.iter().find(|g| g.organizer).filter(|_| !r.entry.host_hidden).cloned();
+    // One upload cannot do both.
+    let telling = r.tell != 0 || r.times.iter().any(|x| x.tell != 0);
+    let one = scope == Scope::This;
+    if telling && !one { return Err(Error::Invalid(t!("The host is still being told that you are not coming to another time of this. Try again in a moment.").into())) }
+    Ok(Some(Leaves { host, tell: one && there.is_some() && (serves == Some(true) || telling), quiet: !telling }))
+}
+
 fn entries(r: &Row) -> impl Iterator<Item = &Entry> { r.times.iter().map(|t| &t.moved.entry).chain([&r.entry]) }
 fn served(r: &Row) -> bool { entries(r).any(|e| e.served) }
 /// Whether the service has passed on to the guests what was done since version `etag`.
@@ -203,9 +245,22 @@ fn heard(told: bool, now: &Row, etag: &str) -> bool {
     let waits = now.tell != 0 || now.times.iter().any(|t| t.tell != 0);
     now.etag != etag && (told || served(now)) || told && !waits
 }
+/// Whether this time is deleted at the service too, in a series that is still the same one. Another rule or other hours would bring it back.
+fn deleted_there(now: &Row, before: &Row, t: i64) -> bool {
+    let same = |e: &Entry| (e.draft.start, e.draft.all_day, e.draft.zone.clone(), e.draft.repeats.clone());
+    same(&now.entry) == same(&before.entry) && (now.entry.without.contains(&t) && now.dirty == 0 || now.time(t).is_some_and(|x| x.moved.entry.cancelled && x.dirty == 0))
+}
+/// Microsoft has no way back for a deleted time of a series. Said at the undo, before anything looks undone.
+fn may_return(c: &Connection, u: &EventUndo) -> Result<()> {
+    let (Some(t), Some(before)) = (u.deleted, u.before.first()) else { return Ok(()) };
+    let Some(now) = load(c, before.id)?.filter(|r| !r.gone) else { return Ok(()) };
+    if into(c, now.calendar_id)?.0 == Origin::Microsoft && deleted_there(&now, before, t) { return Err(Error::Invalid(t!("Microsoft cannot bring back a time that was deleted").into())) }
+    Ok(())
+}
 fn undo_tells(c: &Connection, u: &EventUndo) -> Result<bool> {
+    may_return(c, u)?;
     for id in &u.made { if load(c, *id)?.is_some_and(|r| heard(u.told, &r, "")) { return Ok(true) } }
-    for r in &u.before { if match load(c, r.id)? { Some(now) => heard(u.told, &now, &r.etag), None => u.told && r.remote_id.is_some() } { return Ok(true) } }
+    for r in &u.before { if match load(c, r.id)? { Some(now) => heard(u.told, &now, &r.etag) || u.told && now.gone && leaving(c, now.id)?, None => u.told && r.remote_id.is_some() } { return Ok(true) } }
     Ok(false)
 }
 /// Microsoft knows yes, maybe and no, but no way back to none of them. `now` is here, and `to` is what it would become.
@@ -281,7 +336,7 @@ fn shift(t: i64, by: i64, from: &jiff::tz::TimeZone, to: &jiff::tz::TimeZone) ->
 fn zone_of(d: &EventDraft) -> jiff::tz::TimeZone { if d.all_day { jiff::tz::TimeZone::UTC } else { zones::zone(&d.zone).unwrap_or(jiff::tz::TimeZone::UTC) } }
 
 /// The rule for an event that moved from one day to another: Mondays become Tuesdays, the first Monday the first Tuesday.
-fn moved_rule(rule: &str, from: i64, to: i64) -> String {
+pub fn moved_rule(rule: &str, from: i64, to: i64) -> String {
     let Some(mut r) = Rule::parse(rule).filter(|_| from != to) else { return rule.into() };
     let (_, m, d) = date(to);
     let by = (to - from).rem_euclid(7) as u8;
@@ -305,7 +360,8 @@ fn moved_rule(rule: &str, from: i64, to: i64) -> String {
 fn snapped(d: &EventDraft, start: i64) -> i64 {
     let (z, Some(r)) = (zone_of(d), Rule::parse(&d.repeats)) else { return start };
     let r = Rule { count: None, until: None, interval: 1, ..r };
-    let begin = shift(start, -40 * DAY, &z, &z);
+    // Whole weeks before: a rule that names no weekday takes it from there.
+    let begin = shift(start, -42 * DAY, &z, &z);
     let s = Series { first: begin, all_day: d.all_day, zone: &z, rule: Some(&r), last: None, more: &[], without: &[] };
     s.starts(begin + 1, start.saturating_add(40 * DAY * 1000), 200).into_iter().filter(|t| (t - start).abs() <= 8 * DAY * 1000).min_by_key(|t| (t - start).abs()).unwrap_or(start)
 }
@@ -320,6 +376,8 @@ fn change_all(r: &mut Row, shown: &EventDraft, d: &EventDraft, far: i64) {
         new.repeats = if d.repeats == old.repeats { moved_rule(&old.repeats, local(shown.start, &zo).div_euclid(DAY), local(d.start, &zn).div_euclid(DAY)) } else { d.repeats.clone() };
         new.start = shift(old.start, by, &zo, &zn);
         if by != 0 || new.repeats != old.repeats { new.start = snapped(&new, new.start) }
+        // It ends on the day it ended on, also at another hour, by other clocks, or as whole days.
+        if d.repeats == old.repeats { if let Some(mut x) = Rule::parse(&new.repeats) { if let Some(u) = x.until { let day = u.last(old.start, &zo); if new.all_day != old.all_day || u.last(new.start, &zn) != day { x.until = Some(Until::through(day, new.all_day, &zn)); new.repeats = x.write() } } } }
         new.end = new.start + (d.end - d.start);
         let first_by = local(new.start, &zn) - local(old.start, &zo);
         let by = if first_by.div_euclid(DAY) == by.div_euclid(DAY) { by } else { first_by };
@@ -334,13 +392,22 @@ fn change_all(r: &mut Row, shown: &EventDraft, d: &EventDraft, far: i64) {
             // What was never changed for this one alone changes with the rest.
             let e = &mut m.entry.draft;
             if same(e) == (was, was + old.end - old.start) { (e.start, e.end) = (m.original_start, m.original_start + new.end - new.start) }
+            // One that was moved stays on its days, as whole days with the rest or with their hours.
+            else if e.all_day != new.all_day {
+                let (first, last) = (local(e.start, &zone_of(e)), local(e.end, &zone_of(e)));
+                if new.all_day { let from = first.div_euclid(DAY); (e.start, e.end) = (from * DAY * 1000, (last + DAY - 1).div_euclid(DAY).max(from + 1) * DAY * 1000) }
+                else { e.start = shift(e.start, local(new.start, &zn).rem_euclid(DAY), &zone_of(e), &zn); e.end = e.start + new.end - new.start }
+            }
             if e.title == old.title { e.title = new.title.clone() }
             if e.place == old.place { e.place = new.place.clone() }
             if e.notes == old.notes { e.notes = new.notes.clone() }
             if e.guests == old.guests { e.guests = new.guests.clone() }
             if e.alerts == old.alerts { e.alerts = new.alerts.clone() }
             if e.free == old.free { e.free = new.free }
-            (e.zone, e.all_day) = (new.zone.clone(), new.all_day);
+            if e.private == old.private { e.private = new.private }
+            if e.color == old.color { e.color = new.color }
+            (e.zone, e.end_zone, e.all_day) = (new.zone.clone(), new.end_zone.clone(), new.all_day);
+            m.entry.learned(shown, d);
             t.dirty += far;
         }
         r.entry.draft = new;
@@ -352,6 +419,7 @@ fn change_all(r: &mut Row, shown: &EventDraft, d: &EventDraft, far: i64) {
         if !new.repeats.is_empty() { new.start = snapped(&new, new.start).max(new.start); new.end = new.start + (d.end - d.start) }
         r.entry.draft = new;
     }
+    r.entry.learned(shown, d);
     r.entry.join = ics::join_link([r.entry.draft.place.as_str(), &r.entry.draft.notes]).or(r.entry.join.take().filter(|_| r.entry.draft.place == old.place && r.entry.draft.notes == old.notes));
     r.ends = None;
 }
@@ -365,7 +433,10 @@ fn split(r: &mut Row, t: i64, origin: Origin) -> Result<Row> {
     let gone = r.starts(i64::MIN, t, usize::MAX, false).len() as i64 - r.entry.more.iter().filter(|m| **m < t).count() as i64;
     let mut rest = Row::new(r.calendar_id, new_uid(origin)?, r.entry.clone());
     rest.entry.sequence = 0;
-    let last = if d.all_day { Until::Day(t.div_euclid(DAY * 1000) - 1) } else { Until::Moment(t - 1000) };
+    // Through the day before, by the clock of the event. A second before that time would be on the same day, which Microsoft and people take for
+    // the last one.
+    let z = zone_of(d);
+    let last = Until::through(local(t, &z).div_euclid(DAY) - 1, d.all_day, &z);
     let long = d.end - d.start;
     if let Some(rule) = Rule::parse(&d.repeats) {
         rest.entry.draft.repeats = Rule { count: rule.count.map(|n| (n - gone).max(1)), ..rule.clone() }.write();
@@ -457,16 +528,19 @@ impl Store {
         let r = event.map(|id| load(&c, id)).transpose()?.flatten();
         guest_mail(&c, calendar_id, r.as_ref())
     }
-    pub fn add_event(&self, d: &EventDraft) -> Result<i64> { self.add_told(d, false) }
+    pub fn add_event(&self, d: &EventDraft) -> Result<i64> { self.add_event_online(d, false, None) }
     /// The service mails the guests. Only the user's own click on a button that says so may lead here, and to the others like it.
-    pub fn add_event_and_tell(&self, d: &EventDraft) -> Result<i64> { self.add_told(d, true) }
-    fn add_told(&self, d: &EventDraft, tell: bool) -> Result<i64> {
+    pub fn add_event_and_tell(&self, d: &EventDraft) -> Result<i64> { self.add_event_online(d, true, None) }
+    /// Both of them, with a wish for an online meeting.
+    pub fn add_event_online(&self, d: &EventDraft, tell: bool, online: Option<bool>) -> Result<i64> {
         let id = self.transact(|c| {
             let (origin, far) = into(c, d.calendar_id)?;
             if tell { may_tell(c, d.calendar_id, None)? }
             let d = checked(c, d, false)?;
             let mut r = Row::new(d.calendar_id, new_uid(origin)?, Entry { join: ics::join_link([d.place.as_str(), &d.notes]), ..Entry::new(d) });
             r.entry.guests_here = keeps_here(origin);
+            let old = r.entry.clone();
+            meetings::wish(&mut r.entry, &old, online, origin);
             touched(&mut r, far, &Own::load(c)?);
             told(&mut r, tell);
             r.entry.sequence = 0;
@@ -477,9 +551,9 @@ impl Store {
     }
 
     /// `d` is the one time that the user changed, `original_start` its name. In another calendar it is a new event.
-    pub fn change_event(&self, id: i64, original_start: i64, scope: Scope, d: &EventDraft) -> Result<EventUndo> { self.change_told(id, original_start, scope, d, false) }
-    pub fn change_event_and_tell(&self, id: i64, original_start: i64, scope: Scope, d: &EventDraft) -> Result<EventUndo> { self.change_told(id, original_start, scope, d, true) }
-    fn change_told(&self, id: i64, original_start: i64, scope: Scope, d: &EventDraft, tell: bool) -> Result<EventUndo> {
+    pub fn change_event(&self, id: i64, original_start: i64, scope: Scope, d: &EventDraft) -> Result<EventUndo> { self.change_event_online(id, original_start, scope, d, false, None) }
+    pub fn change_event_and_tell(&self, id: i64, original_start: i64, scope: Scope, d: &EventDraft) -> Result<EventUndo> { self.change_event_online(id, original_start, scope, d, true, None) }
+    pub fn change_event_online(&self, id: i64, original_start: i64, scope: Scope, d: &EventDraft, tell: bool, online: Option<bool>) -> Result<EventUndo> {
         self.changing(tell, |c, u| {
             let own = Own::load(c)?;
             let (mut r, origin, far) = to_change(c, id, tell)?;
@@ -498,10 +572,17 @@ impl Store {
                 // Only here: from now on it is the user's own.
                 for e in r.times.iter_mut().map(|t| &mut t.moved.entry).chain([&mut r.entry]) { e.host_hidden = false }
             }
-            let d = checked(c, d, r.entry.host_hidden)?;
+            let given = d;
+            let mut d = checked(c, d, r.entry.host_hidden)?;
+            if !moves { known::untouched(given, &shown, &mut d) }
+            known::leave_private(&mut r, given, &shown);
             if moves { may_move(c, &own, &r, d.calendar_id, tell)? }
             if tell && moves { may_tell(c, d.calendar_id, None)? }
             let anew = |mut n: Row| -> Result<Row> {
+                if online.is_some() { let old = n.entry.clone(); meetings::wish(&mut n.entry, &old, online, to) }
+                meetings::moved(&mut n, to);
+                let raw = n.raw.take();
+                for e in n.times.iter_mut().map(|t| &mut t.moved.entry).chain([&mut n.entry]) { e.settle(to, raw.as_deref()) }
                 (n.id, n.calendar_id, n.uid, n.remote_id, n.etag, n.raw, n.dirty, n.tell, n.entry.served) = (0, d.calendar_id, new_uid(to)?, None, String::new(), None, 0, 0, false);
                 for t in &mut n.times { (t.remote_id, t.etag, t.dirty, t.tell, t.moved.entry.served) = (None, String::new(), there, 0, false) }
                 n.entry.guests_here = keeps_here(to);
@@ -515,18 +596,22 @@ impl Store {
                 Scope::All => {
                     change_all(&mut r, &shown, &d, far);
                     if moves { u.made.push(put(c, &anew(r.clone())?)?); return remove(c, u.before[0].clone(), far, tell) }
+                    meetings::wish(&mut r.entry, &u.before[0].entry, online, origin);
                     unheard(&mut r.entry, &u.before[0].entry.draft, origin, tell);
                     touched(&mut r, far, &own);
                     told(&mut r, tell);
                 }
                 Scope::This if moves => {
-                    let single = Entry { draft: EventDraft { repeats: String::new(), ..d.clone() }, ..r.at(original_start) };
-                    u.made.push(put(c, &anew(Row::new(d.calendar_id, String::new(), single))?)?);
+                    let mut single = Entry { draft: EventDraft { repeats: String::new(), ..d.clone() }, ..r.at(original_start) };
+                    single.learned(&shown, &d);
+                    u.made.push(put(c, &anew(Row { raw: r.raw.clone(), ..Row::new(d.calendar_id, String::new(), single) })?)?);
+                    u.deleted = Some(original_start);
                     cancel(&mut r, original_start, far, tell);
                 }
                 Scope::This => {
                     let mut entry = Entry { draft: EventDraft { repeats: String::new(), ..d.clone() }, ..r.at(original_start) };
-                    entry.join = ics::join_link([d.place.as_str(), &d.notes]).or(entry.join.filter(|_| d.place == shown.place && d.notes == shown.notes));
+                    entry.learned(&shown, &d);
+                    meetings::wish(&mut entry, &r.at(original_start), online, origin);
                     entry.sequence += i64::from(own.hosts(&entry));
                     unheard(&mut entry, &shown, origin, tell);
                     set_time(&mut r, original_start, entry, far);
@@ -535,6 +620,7 @@ impl Store {
                 }
                 Scope::Following => {
                     let mut rest = split(&mut r, original_start, to)?;
+                    rest.raw = r.raw.clone();
                     // The rule the user saw is that of the whole.
                     let d = EventDraft { repeats: if d.repeats == u.before[0].entry.draft.repeats { rest.entry.draft.repeats.clone() } else { d.repeats.clone() }, ..d.clone() };
                     change_all(&mut rest, &shown, &d, there);
@@ -553,11 +639,12 @@ impl Store {
     pub fn remove_event_and_tell(&self, id: i64, original_start: i64, scope: Scope) -> Result<EventUndo> { self.remove_told(id, original_start, scope, true) }
     fn remove_told(&self, id: i64, original_start: i64, scope: Scope, tell: bool) -> Result<EventUndo> {
         self.changing(tell, |c, u| {
-            let (mut r, origin, far) = to_change(c, id, tell)?;
+            let host = tell && match load(c, id)? { Some(r) => leaves(c, &r, original_start, scope, None)?.is_some_and(|l| l.tell), None => false };
+            let (mut r, origin, far) = to_change(c, id, tell && !host)?;
             u.before.push(r.clone());
             let first = r.starts(i64::MIN, i64::MAX, 1, true).first().copied();
             match scope {
-                Scope::This if r.repeats() => cancel(&mut r, original_start, far, tell),
+                Scope::This if r.repeats() => { u.deleted = Some(original_start); cancel(&mut r, original_start, far, tell) }
                 Scope::Following if r.repeats() && first.is_some_and(|f| original_start > f) => { split(&mut r, original_start, origin)?; touched(&mut r, far, &Own::load(c)?); told(&mut r, tell) }
                 _ => return remove(c, r, far, tell),
             }
@@ -566,6 +653,23 @@ impl Store {
             if empty && r.ends.is_none() && Rule::parse(&r.entry.draft.repeats).is_none_or(|x| x.count.is_some() || x.until.is_some()) { return remove(c, r, far, tell) }
             put(c, &r).map(|_| ())
         })
+    }
+    pub(super) fn leaves(&self, id: i64, original_start: i64, scope: Scope, rule: Option<&str>) -> Result<Option<Leaves>> {
+        let c = self.read();
+        match load(&c, id)? { Some(r) => leaves(&c, &r, original_start, scope, rule), None => Ok(None) }
+    }
+    /// Whether something of what a change in `scope` is about is private, or may be.
+    pub(super) fn hides(&self, o: &Occurrence, scope: Scope) -> Result<bool> {
+        Ok(load(&self.read(), o.event_id)?.is_some_and(|r| { let raw = r.raw.as_deref(); if scope == Scope::This { r.at(o.original_start).maybe_private(raw) } else { entries(&r).any(|e| e.maybe_private(raw)) } }))
+    }
+    /// Whether what the host of this event changes may not arrive any more.
+    pub(super) fn is_quiet(&self, id: i64) -> Result<bool> { Ok(load(&self.read(), id)?.and_then(|r| r.raw).is_some_and(|r| ics::is_quiet(&r))) }
+    /// Whether the service mails guests more than once for a change to the whole series: Microsoft forgets the special times then, so each is sent again.
+    pub fn mails_often(&self, id: i64) -> Result<bool> {
+        let c = self.read();
+        let Some(r) = load(&c, id)? else { return Ok(false) };
+        let origin: Option<Origin> = c.query_row("SELECT origin FROM calendars WHERE id = ?", [r.calendar_id], |r| r.get(0)).optional()?;
+        Ok(origin == Some(Origin::Microsoft) && r.repeats() && !(r.times.is_empty() && r.entry.without.is_empty()))
     }
     /// Whether undo cannot bring this one back once it is deleted: the user has to know before.
     pub fn gone_for_good(&self, id: i64, original_start: i64, scope: Scope) -> Result<bool> {
@@ -598,6 +702,7 @@ impl Store {
         // What the service has not heard about can be taken back without a word to anybody.
         self.transact(|c| {
             if !tell && undo_tells(c, &u)? { return Err(Error::Invalid(t!("The guests have already been told. The service of this calendar would mail them again.").into())) }
+            may_return(c, &u)?;
             let own = Own::load(c)?;
             for n in &u.answers {
                 // Where the service's own copy took its place since, that one is still the user's calendar and only loses the answer.
@@ -609,9 +714,18 @@ impl Store {
             for id in u.made { if let Some(r) = load(c, id)? { let (_, far) = into(c, r.calendar_id)?; let tell = tell && r.remote_id.is_some(); remove(c, r, far, tell)? } }
             for mut r in u.before {
                 let (origin, far) = into(c, r.calendar_id)?;
+                let gone = || Error::Invalid(t!("macOS has deleted this meeting already, and it lets no app invite the guests again. Make it anew in the Calendar app of this Mac.").into());
                 match load(c, r.id)? {
+                    Some(now) if now.gone && mac_guests(origin, &r) && leaving(c, r.id)? => return Err(gone()),
                     Some(now) => {
                         may_unsay(origin, &own, &now, &r)?;
+                        // Deleted by somebody else since then: that stays, and the rest is undone.
+                        if origin == Origin::Microsoft {
+                            let lost: Vec<i64> = now.entry.without.iter().copied().chain(now.times.iter().map(|x| x.moved.original_start)).filter(|t| deleted_there(&now, &r, *t)).collect();
+                            r.times.retain(|x| !lost.contains(&x.moved.original_start) || x.moved.entry.cancelled);
+                            for t in lost { if r.time(t).is_none() && !r.entry.without.contains(&t) { r.entry.without.push(t) } }
+                        }
+                        meetings::back(origin, &mut r, &now)?;
                         if now.etag != r.etag { r.tell = 0; for t in &mut r.times { t.tell = 0 } }
                         (r.entry.served, r.entry.guests_here) = (now.entry.served, now.entry.guests_here);
                         for t in &mut r.times {
@@ -620,14 +734,14 @@ impl Store {
                             if let Some(s) = same { (t.remote_id, t.etag) = (s.remote_id.clone(), s.etag.clone()); t.dirty = t.dirty.max(s.dirty + i64::from(s.moved != t.moved) * far) }
                         }
                         // The service has it as a time of its own, so it is told that this one is like the others.
-                        if far != 0 { for s in now.times.iter().filter(|s| s.remote_id.is_some() || s.dirty != 0) { if r.time(s.moved.original_start).is_none() && !r.starts(s.moved.original_start, s.moved.original_start + 1, 1, false).is_empty() { let entry = r.at(s.moved.original_start); r.times.push(Time { moved: Moved { original_start: s.moved.original_start, entry }, dirty: s.dirty + 1, ..s.clone() }) } } }
+                        if far != 0 { for s in now.times.iter().filter(|s| s.remote_id.is_some() || s.dirty != 0) { if r.time(s.moved.original_start).is_none() && !r.starts(s.moved.original_start, s.moved.original_start + 1, 1, true).is_empty() { let entry = r.at(s.moved.original_start); r.times.push(Time { moved: Moved { original_start: s.moved.original_start, entry }, dirty: s.dirty + 1, ..s.clone() }) } } }
                         (r.remote_id, r.etag, r.raw) = (now.remote_id, now.etag, now.raw);
                         if own.hosts(&r.entry) { r.entry.sequence = r.entry.sequence.max(now.entry.sequence) }
                         r.dirty = now.dirty;
                     }
                     // Deleted there meanwhile: it becomes a new one. Somebody else's keeps its name, or their mails would not find it.
-                    None if mac_guests(origin, &r) => return Err(Error::Invalid(t!("macOS has deleted this meeting already, and it lets no app invite the guests again. Make it anew in the Calendar app of this Mac.").into())),
-                    None => { if r.remote_id.is_some() && (origin != Origin::CalDav || own.hosts(&r.entry)) { r.uid = new_uid(origin)? } r.raw = r.raw.filter(|_| origin == Origin::CalDav); (r.remote_id, r.etag, r.dirty, r.tell) = (None, String::new(), 0, 0); for t in &mut r.times { (t.remote_id, t.etag, t.dirty, t.tell) = (None, String::new(), far, 0) } }
+                    None if mac_guests(origin, &r) => return Err(gone()),
+                    None => { meetings::again(&mut r); let raw = r.raw.clone(); for e in r.times.iter_mut().map(|t| &mut t.moved.entry).chain([&mut r.entry]) { e.settle(origin, raw.as_deref()) } if r.remote_id.is_some() && (origin != Origin::CalDav || own.hosts(&r.entry)) { r.uid = new_uid(origin)? } r.raw = r.raw.filter(|_| origin == Origin::CalDav); (r.remote_id, r.etag, r.dirty, r.tell) = (None, String::new(), 0, 0); for t in &mut r.times { (t.remote_id, t.etag, t.dirty, t.tell) = (None, String::new(), far, 0) } }
                 }
                 r.gone = false;
                 touched(&mut r, far, &own);
@@ -695,13 +809,9 @@ impl Store {
         self.emit(Event::Changed);
         Ok(done)
     }
-    /// A calendar as a file, for another app.
+    /// A calendar with everything in it, for the user's own other app. For somebody else there is [`Store::export_calendar`].
     pub fn export_ics(&self, calendar_id: i64) -> Result<String> {
-        let c = self.read();
-        let mut s = c.prepare_cached(&format!("{ROW} WHERE calendar_id = ? AND gone = 0 ORDER BY id"))?;
-        let mut rows: Vec<Row> = s.query_map([calendar_id], row)?.collect::<rusqlite::Result<_>>()?;
-        for r in &mut rows { r.times = times(&c, r.id)? }
-        Ok(ics::write(&rows.iter().map(Row::found).collect::<Vec<_>>(), ""))
+        Ok(ics::write(&rows_of(&self.read(), calendar_id)?.iter().map(Row::found).collect::<Vec<_>>(), ""))
     }
 
     /// Whom an invitation to this event, or news about it, would be mailed to. Nobody when somebody else is the host.
@@ -724,7 +834,7 @@ impl Store {
         let kept = self.setting::<i64>(SEEN)?;
         let since = last.or(kept).unwrap_or(now - 5 * 60_000).min(now);
         // Whole days begin when they do here, not in London.
-        let here = jiff::tz::TimeZone::system();
+        let here = super::zones::system();
         let furthest: i64 = self.read().query_row("SELECT COALESCE(MAX(alert), -1000000) FROM events WHERE alert IS NOT NULL AND last > ?", [since - 15 * DAY * 1000], |r| r.get(0))?;
         let mut out = vec![];
         if furthest > -1_000_000 {
@@ -741,6 +851,25 @@ impl Store {
         // The first time too, so that what comes due while Ugot is closed is not missed.
         if !out.is_empty() || kept.is_none() && furthest > -1_000_000 { self.set_setting(SEEN, &now)? }
         *last = Some(now);
+        Ok(out)
+    }
+    /// All that are to come in so many days, by when. For a phone, whose system shows them although Ugot may not run then.
+    pub fn alerts_ahead(&self, now: i64, days: i64) -> Result<Vec<(i64, Alert)>> {
+        let here = super::zones::system();
+        let until = now + days * DAY * 1000;
+        let furthest: i64 = self.read().query_row("SELECT COALESCE(MAX(alert), -1000000) FROM events WHERE alert IS NOT NULL AND last > ?", [now - 2 * DAY * 1000], |r| r.get(0))?;
+        let mut out = vec![];
+        if furthest <= -1_000_000 { return Ok(out) }
+        for o in self.expanded("e.last >= ?1 AND e.first < ?2 AND k.shown AND e.alert IS NOT NULL AND k.origin != 'system'", now - 2 * DAY * 1000, until + furthest.max(0) * 60_000 + DAY * 1000)? {
+            if o.cancelled || o.answer == Some(Answer::No) { continue }
+            let d = &o.event;
+            let begins = if d.all_day { moment(d.start.div_euclid(1000), &here).unwrap_or(d.start) } else { d.start };
+            for m in &d.alerts {
+                let at = begins - i64::from(*m) * 60_000;
+                if at > now && at <= until { out.push((at, Alert { event_id: o.event_id, original_start: o.original_start, start: d.start, all_day: d.all_day, title: d.title.clone(), place: d.place.clone(), join: o.join.clone(), minutes: *m })) }
+            }
+        }
+        out.sort_by_key(|(at, a)| (*at, a.event_id));
         Ok(out)
     }
 }
@@ -786,7 +915,7 @@ mod tests {
     }
     fn draft(calendar_id: i64) -> EventDraft {
         let g = |e: &str, organizer| Guest { email: e.into(), name: String::new(), answer: Answer::Waiting, organizer };
-        EventDraft { calendar_id, title: "Lunch".into(), start: 1_767_571_200_000, end: 1_767_574_800_000, all_day: false, zone: "UTC".into(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![g("me@test.dev", true), g("ann@test.dev", false)], alerts: vec![], free: false }
+        EventDraft { calendar_id, title: "Lunch".into(), start: 1_767_571_200_000, end: 1_767_574_800_000, all_day: false, zone: "UTC".into(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![g("me@test.dev", true), g("ann@test.dev", false)], alerts: vec![], free: false, ..Default::default() }
     }
     fn get(s: &Store, id: i64) -> Row { load(&s.read(), id).unwrap().unwrap() }
     /// As after an upload: the service has it, and the guests too where it was told to mail them.

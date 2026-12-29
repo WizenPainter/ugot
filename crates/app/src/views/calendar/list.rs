@@ -9,9 +9,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::Role;
 use ugot_core::calendar::{sync::Source, Origin};
-use ugot_core::lang::mark;
-
-const COLORS: [(&str, u32); 8] = [(mark("Blue"), 0x4A90E2), (mark("Green"), 0x34A877), (mark("Red"), 0xE2694A), (mark("Purple"), 0x9B6BDF), (mark("Yellow"), 0xD99A2B), (mark("Pink"), 0xD8568F), (mark("Turquoise"), 0x3AA6B9), (mark("Grey"), 0x7A8794)];
+use ugot_core::colors::COLORS;
 
 impl Ugot {
     /// The same without the mouse, for the palette.
@@ -19,11 +17,12 @@ impl Ugot {
         self.cal.calendars.iter().flat_map(|k| {
             let (id, shown, name) = (k.id, k.shown, k.name.clone());
             [Entry::new(t!("Calendar"), if shown { t!("Hide {name}||a calendar") } else { t!("Show {name}||a calendar") }, move |this: &mut Ugot, _: &mut Window, cx: &mut Context<Ugot>| this.show_calendar(id, !shown, cx)).words("calendar toggle visible"),
-                Entry::new(t!("Calendar"), t!("Name and color of {name}"), move |this: &mut Ugot, window: &mut Window, cx: &mut Context<Ugot>| this.change_calendar(id, window, cx)).words("calendar rename remove delete")]
+                Entry::new(t!("Calendar"), t!("Name and color of {name}"), move |this: &mut Ugot, window: &mut Window, cx: &mut Context<Ugot>| this.change_calendar(id, window, cx)).words("calendar rename remove delete"),
+                Entry::new(t!("Calendar"), t!("Share {name}…||a calendar"), move |this: &mut Ugot, window: &mut Window, cx: &mut Context<Ugot>| this.share_calendar(id, window, cx)).words("calendar people access link export file send")]
         }).collect()
     }
     fn show_calendar(&mut self, id: i64, shown: bool, cx: &mut Context<Self>) { let r = self.store.show_calendar(id, shown); self.check(r, cx); self.cal.stale = true; cx.notify() }
-    pub(in crate::views) fn calendar_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::views) fn calendar_list(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (c, rail) = (cx.theme().colors, self.side.rail);
         if self.cal.calendars.is_empty() { self.home_calendar(); }
         let rows: Vec<AnyElement> = self.cal.calendars.iter().map(|k| {
@@ -45,9 +44,26 @@ impl Ugot {
                 .child(Icon::new(IconName::CircleAlert).size(px(13.))).when(!rail, |d| d.child(div().flex_1().min_w_0().line_clamp(3).child(said)))
                 .on_click(cx.listener(move |this, _, window, cx| this.source_step(&s, window, cx))).into_any_element()
         }).collect();
-        v_flex().id("calendars").px_3().child(h_flex().pt_4().pb_1().text_xs().text_color(c.muted_foreground).map(|d| if rail { d.justify_center() } else { d.px_2().justify_between().child(t!("Calendars")) })
+        // In a low window the calendars need the room.
+        let small = (!rail && window.viewport_size().height >= px(700.)).then(|| self.jump_month(cx));
+        v_flex().id("calendars").px_3().children(small).child(h_flex().pt_4().pb_1().text_xs().text_color(c.muted_foreground).map(|d| if rail { d.justify_center() } else { d.px_2().justify_between().child(t!("Calendars")) })
+                .when(!rail, |d| d.child(div().flex_1()).child(Button::new("calendar-settings").ghost().xsmall().icon(IconName::Settings).tooltip(t!("Calendar settings…")).accessibility_label(t!("Calendar settings…")).on_click(cx.listener(|this, _, window, cx| this.open_settings(crate::views::settings::Tab::Calendar, window, cx)))))
                 .child(Button::new("calendar-add").ghost().xsmall().icon(IconName::Plus).tooltip(t!("Add calendar")).accessibility_label(t!("Add calendar")).on_click(cx.listener(|this, _, window, cx| this.add_calendar(window, cx)))))
             .children(rows).children(bad).into_any_element()
+    }
+    /// A month to jump with. What is looked at is marked in it.
+    fn jump_month(&self, cx: &mut Context<Self>) -> Div {
+        let (month, days) = (self.cal.is_month(), self.cal.days);
+        // The month that most of the days are in.
+        let first = self.cal.heading();
+        let shown = form::month_of(if month { self.cal.month() } else { first + (days - 1) / 2 });
+        let look = |d: i32| form::Look { on: days == 1 && d == first, between: !month && days > 1 && (first..first + days).contains(&d), ..Default::default() };
+        div().pt_4().child(self.small_month("jump", self.cal.small.unwrap_or(shown), habits::now().week_numbers, &look, |this, by, cx| {
+            let first = this.cal.heading();
+            let now = this.cal.small.unwrap_or_else(|| form::month_of(if this.cal.is_month() { this.cal.month() } else { first + (this.cal.days - 1) / 2 }));
+            this.cal.small = Some(form::months_on(now, by));
+            cx.notify()
+        }, Rc::new(|this, day, _, cx| { let first = this.cal.first_for(day); this.cal.go_to(first, cx); cx.notify() }), cx))
     }
     pub(super) fn new_calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.check(self.store.add_calendar(t!("New calendar")), cx) else { return };
@@ -72,6 +88,7 @@ impl Ugot {
         let Some(k) = self.cal.calendars.iter().find(|k| k.id == id).cloned() else { return };
         let set = move |name: String, color: u32| move |this: &mut Ugot, _: &mut Window, cx: &mut Context<Ugot>| { let r = this.store.change_calendar(id, &name, color); this.check(r, cx); this.cal.stale = true; cx.notify() };
         let mut entries: Vec<Entry> = COLORS.iter().map(|(n, color)| Entry::new(t!("Color"), ugot_core::lang::tr(n), set(k.name.clone(), *color)).hint(if *color == k.color { t!("now||what is chosen") } else { "" })).collect();
+        entries.insert(0, Entry::new(t!("Calendar"), t!("Share…"), move |this, window, cx| this.share_calendar(id, window, cx)));
         let first = self.cal.calendars.iter().filter(|k| k.origin == Origin::Ugot).map(|k| k.id).min();
         if k.origin == Origin::Ugot && first != Some(id) {
             let name = k.name.clone();

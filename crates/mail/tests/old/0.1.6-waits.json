@@ -1,0 +1,1814 @@
+{
+  "dav": {
+    "files": {
+      "/cal/me/work/cut.ics": [
+        9,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:cut@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T140000Z\r\nDTEND:20270301T150000Z\r\nSUMMARY:D Cut\r\nX-OTHER-APP:keep me\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/flight.ics": [
+        4,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:flight@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Europe/Madrid:20270301T100000\r\nDTEND;TZID=Asia/Tokyo:20270302T070000\r\nSUMMARY:D Flight\r\nX-OTHER-APP:keep me\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/flight2.ics": [
+        5,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:flight2@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Europe/Madrid:20270301T110000\r\nDTEND;TZID=Asia/Tokyo:20270302T080000\r\nSUMMARY:D Flight2\r\nX-OTHER-APP:keep me\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/gone.ics": [
+        10,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:gone@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T150000Z\r\nDTEND:20270301T160000Z\r\nSUMMARY:D Gone\r\nX-OTHER-APP:keep me\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/invited.ics": [
+        6,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:invited@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T110000Z\r\nDTEND:20270301T120000Z\r\nSUMMARY:D Invited\r\nX-OTHER-APP:keep me\r\nCLASS:PRIVATE\r\nCOLOR:tomato\r\nORGANIZER:mailto:ann@test.dev\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@test.dev\r\nCONFERENCE;VALUE=URI:https://meet.google.com/abc\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/meeting.ics": [
+        7,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:meeting@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T120000Z\r\nDTEND:20270301T130000Z\r\nSUMMARY:D Meeting\r\nX-OTHER-APP:keep me\r\nORGANIZER:mailto:me@test.dev\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bo@test.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/open.ics": [
+        11,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:open@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T160000Z\r\nDTEND:20270301T170000Z\r\nSUMMARY:D Open\r\nX-OTHER-APP:keep me\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:open@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270302T160000Z\r\nDTEND:20270302T170000Z\r\nSUMMARY:D Secret time\r\nX-OTHER-APP:keep me\r\nRECURRENCE-ID:20270302T160000Z\r\nCLASS:PRIVATE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/privalert.ics": [
+        1,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:privalert@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T060000Z\r\nDTEND:20270301T070000Z\r\nSUMMARY:D PrivAlert\r\nX-OTHER-APP:keep me\r\nCLASS:PRIVATE\r\nCOLOR:tomato\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/privlater.ics": [
+        12,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:privlater@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T170000Z\r\nDTEND:20270301T180000Z\r\nSUMMARY:D PrivLater\r\nX-OTHER-APP:keep me\r\nCLASS:PRIVATE\r\nCOLOR:tomato\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/privmove.ics": [
+        3,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:privmove@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T080000Z\r\nDTEND:20270301T090000Z\r\nSUMMARY:D PrivMove\r\nX-OTHER-APP:keep me\r\nCLASS:PRIVATE\r\nCOLOR:tomato\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/privplace.ics": [
+        2,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:privplace@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T070000Z\r\nDTEND:20270301T080000Z\r\nSUMMARY:D PrivPlace\r\nX-OTHER-APP:keep me\r\nCLASS:PRIVATE\r\nCOLOR:tomato\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ],
+      "/cal/me/work/series.ics": [
+        8,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:series@x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20270301T130000Z\r\nDTEND:20270301T140000Z\r\nSUMMARY:D Series\r\nX-OTHER-APP:keep me\r\nCLASS:PRIVATE\r\nCOLOR:tomato\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      ]
+    },
+    "n": 12
+  },
+  "dav_port": 62291,
+  "google": {
+    "events": {
+      "cut": {
+        "_n": 9,
+        "end": {
+          "dateTime": "2027-03-01T15:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"9\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "cut@google.com",
+        "id": "cut",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "recurrence": [
+          "RRULE:FREQ=DAILY;COUNT=5"
+        ],
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T14:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Cut"
+      },
+      "flight": {
+        "_n": 4,
+        "end": {
+          "dateTime": "2027-03-01T22:00:00Z",
+          "timeZone": "Asia/Tokyo"
+        },
+        "etag": "\"4\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "flight@google.com",
+        "id": "flight",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T09:00:00Z",
+          "timeZone": "Europe/Madrid"
+        },
+        "status": "confirmed",
+        "summary": "G Flight"
+      },
+      "flight2": {
+        "_n": 5,
+        "end": {
+          "dateTime": "2027-03-01T23:00:00Z",
+          "timeZone": "Asia/Tokyo"
+        },
+        "etag": "\"5\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "flight2@google.com",
+        "id": "flight2",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T10:00:00Z",
+          "timeZone": "Europe/Madrid"
+        },
+        "status": "confirmed",
+        "summary": "G Flight2"
+      },
+      "gone": {
+        "_n": 10,
+        "end": {
+          "dateTime": "2027-03-01T16:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"10\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "gone@google.com",
+        "id": "gone",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T15:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Gone"
+      },
+      "invited": {
+        "_n": 6,
+        "attendees": [
+          {
+            "email": "ann@test.dev",
+            "organizer": true,
+            "responseStatus": "accepted",
+            "self": false
+          },
+          {
+            "email": "me@test.dev",
+            "responseStatus": "needsAction",
+            "self": true
+          }
+        ],
+        "colorId": "11",
+        "conferenceData": {
+          "conferenceId": "abc",
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc"
+            }
+          ]
+        },
+        "end": {
+          "dateTime": "2027-03-01T12:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"6\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "invited@google.com",
+        "id": "invited",
+        "organizer": {
+          "email": "ann@test.dev",
+          "self": false
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T11:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Invited",
+        "visibility": "private"
+      },
+      "meeting": {
+        "_n": 7,
+        "attendees": [
+          {
+            "email": "me@test.dev",
+            "organizer": true,
+            "responseStatus": "accepted",
+            "self": true
+          },
+          {
+            "email": "bo@test.dev",
+            "responseStatus": "needsAction",
+            "self": false
+          }
+        ],
+        "conferenceData": {
+          "conferenceId": "abc",
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc"
+            }
+          ]
+        },
+        "end": {
+          "dateTime": "2027-03-01T13:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"7\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "meeting@google.com",
+        "id": "meeting",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T12:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Meeting"
+      },
+      "open": {
+        "_n": 11,
+        "end": {
+          "dateTime": "2027-03-01T17:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"11\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "open@google.com",
+        "id": "open",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "recurrence": [
+          "RRULE:FREQ=DAILY;COUNT=5"
+        ],
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T16:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Open"
+      },
+      "open_20270302T160000Z": {
+        "_n": 13,
+        "end": {
+          "dateTime": "2027-03-02T17:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"13\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "open@google.com",
+        "id": "open_20270302T160000Z",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "originalStartTime": {
+          "dateTime": "2027-03-02T16:00:00Z"
+        },
+        "recurringEventId": "open",
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-02T16:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Secret time",
+        "visibility": "private"
+      },
+      "privalert": {
+        "_n": 1,
+        "colorId": "11",
+        "end": {
+          "dateTime": "2027-03-01T07:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"1\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "privalert@google.com",
+        "id": "privalert",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T06:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G PrivAlert",
+        "visibility": "private"
+      },
+      "privlater": {
+        "_n": 12,
+        "colorId": "11",
+        "end": {
+          "dateTime": "2027-03-01T18:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"12\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "privlater@google.com",
+        "id": "privlater",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T17:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G PrivLater",
+        "visibility": "private"
+      },
+      "privmove": {
+        "_n": 3,
+        "colorId": "11",
+        "end": {
+          "dateTime": "2027-03-01T09:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"3\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "privmove@google.com",
+        "id": "privmove",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T08:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G PrivMove",
+        "visibility": "private"
+      },
+      "privplace": {
+        "_n": 2,
+        "colorId": "11",
+        "end": {
+          "dateTime": "2027-03-01T08:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"2\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "privplace@google.com",
+        "id": "privplace",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T07:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G PrivPlace",
+        "visibility": "private"
+      },
+      "series": {
+        "_n": 8,
+        "colorId": "11",
+        "end": {
+          "dateTime": "2027-03-01T14:00:00Z",
+          "timeZone": "UTC"
+        },
+        "etag": "\"8\"",
+        "extendedProperties": {
+          "private": {
+            "other": "app"
+          }
+        },
+        "iCalUID": "series@google.com",
+        "id": "series",
+        "organizer": {
+          "email": "me@test.dev",
+          "self": true
+        },
+        "recurrence": [
+          "RRULE:FREQ=DAILY;COUNT=5"
+        ],
+        "reminders": {
+          "useDefault": true
+        },
+        "start": {
+          "dateTime": "2027-03-01T13:00:00Z",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "G Series",
+        "visibility": "private"
+      }
+    },
+    "n": 13
+  },
+  "mac": [],
+  "microsoft": {
+    "events": {
+      "cut": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k9",
+        "end": {
+          "dateTime": "2027-03-01T15:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-cut",
+        "id": "cut",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "recurrence": {
+          "pattern": {
+            "interval": 1,
+            "type": "daily"
+          },
+          "range": {
+            "numberOfOccurrences": 5,
+            "recurrenceTimeZone": "UTC",
+            "startDate": "2027-03-01",
+            "type": "numbered"
+          }
+        },
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "normal",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T14:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Cut",
+        "type": "seriesMaster"
+      },
+      "flight": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k4",
+        "end": {
+          "dateTime": "2027-03-01T22:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-flight",
+        "id": "flight",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "Tokyo Standard Time",
+        "originalStartTimeZone": "Romance Standard Time",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "normal",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T09:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Flight",
+        "type": "singleInstance"
+      },
+      "flight2": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k5",
+        "end": {
+          "dateTime": "2027-03-01T23:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-flight2",
+        "id": "flight2",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "Tokyo Standard Time",
+        "originalStartTimeZone": "Romance Standard Time",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "normal",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T10:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Flight2",
+        "type": "singleInstance"
+      },
+      "gone": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k10",
+        "end": {
+          "dateTime": "2027-03-01T16:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-gone",
+        "id": "gone",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "normal",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T15:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Gone",
+        "type": "singleInstance"
+      },
+      "invited": {
+        "attendees": [
+          {
+            "emailAddress": {
+              "address": "ms@test.dev",
+              "name": "ms@test.dev"
+            },
+            "status": {
+              "response": "none"
+            },
+            "type": "required"
+          }
+        ],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k6",
+        "end": {
+          "dateTime": "2027-03-01T12:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-invited",
+        "id": "invited",
+        "isAllDay": false,
+        "isOnlineMeeting": true,
+        "isOrganizer": false,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "onlineMeeting": {
+          "joinUrl": "https://teams.microsoft.com/l/meetup-join/abc"
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ann@test.dev",
+            "name": "ann"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "private",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T11:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Invited",
+        "type": "singleInstance"
+      },
+      "meeting": {
+        "attendees": [
+          {
+            "emailAddress": {
+              "address": "bo@test.dev",
+              "name": "bo@test.dev"
+            },
+            "status": {
+              "response": "none"
+            },
+            "type": "required"
+          }
+        ],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k7",
+        "end": {
+          "dateTime": "2027-03-01T13:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-meeting",
+        "id": "meeting",
+        "isAllDay": false,
+        "isOnlineMeeting": true,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "onlineMeeting": {
+          "joinUrl": "https://teams.microsoft.com/l/meetup-join/abc"
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "ms"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "normal",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T12:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Meeting",
+        "type": "singleInstance"
+      },
+      "open": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "cancelledOccurrences": [],
+        "changeKey": "k11",
+        "end": {
+          "dateTime": "2027-03-01T17:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "exceptionOccurrences": [
+          {
+            "attendees": [],
+            "body": {
+              "content": "",
+              "contentType": "text"
+            },
+            "end": {
+              "dateTime": "2027-03-02T17:00:00",
+              "timeZone": "UTC"
+            },
+            "id": "open~2027-03-02",
+            "isAllDay": false,
+            "isOrganizer": true,
+            "isReminderOn": false,
+            "location": {
+              "displayName": ""
+            },
+            "occurrenceId": "OID.open.2027-03-02",
+            "organizer": {
+              "emailAddress": {
+                "address": "ms@test.dev",
+                "name": "Me"
+              }
+            },
+            "originalEndTimeZone": "UTC",
+            "originalStart": "2027-03-02T16:00:00Z",
+            "originalStartTimeZone": "UTC",
+            "reminderMinutesBeforeStart": 15,
+            "sensitivity": "private",
+            "seriesMasterId": "open",
+            "showAs": "busy",
+            "start": {
+              "dateTime": "2027-03-02T16:00:00",
+              "timeZone": "UTC"
+            },
+            "subject": "M Secret time",
+            "type": "exception"
+          }
+        ],
+        "iCalUId": "ical-open",
+        "id": "open",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "recurrence": {
+          "pattern": {
+            "interval": 1,
+            "type": "daily"
+          },
+          "range": {
+            "numberOfOccurrences": 5,
+            "recurrenceTimeZone": "UTC",
+            "startDate": "2027-03-01",
+            "type": "numbered"
+          }
+        },
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "normal",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T16:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Open",
+        "type": "seriesMaster"
+      },
+      "privalert": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k1",
+        "end": {
+          "dateTime": "2027-03-01T07:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-privalert",
+        "id": "privalert",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "private",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T06:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M PrivAlert",
+        "type": "singleInstance"
+      },
+      "privlater": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k12",
+        "end": {
+          "dateTime": "2027-03-01T18:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-privlater",
+        "id": "privlater",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "private",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T17:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M PrivLater",
+        "type": "singleInstance"
+      },
+      "privmove": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k3",
+        "end": {
+          "dateTime": "2027-03-01T09:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-privmove",
+        "id": "privmove",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "private",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T08:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M PrivMove",
+        "type": "singleInstance"
+      },
+      "privplace": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k2",
+        "end": {
+          "dateTime": "2027-03-01T08:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-privplace",
+        "id": "privplace",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "private",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T07:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M PrivPlace",
+        "type": "singleInstance"
+      },
+      "series": {
+        "attendees": [],
+        "body": {
+          "content": "",
+          "contentType": "text"
+        },
+        "changeKey": "k8",
+        "end": {
+          "dateTime": "2027-03-01T14:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "iCalUId": "ical-series",
+        "id": "series",
+        "isAllDay": false,
+        "isOrganizer": true,
+        "isReminderOn": false,
+        "location": {
+          "displayName": ""
+        },
+        "organizer": {
+          "emailAddress": {
+            "address": "ms@test.dev",
+            "name": "Me"
+          }
+        },
+        "originalEndTimeZone": "UTC",
+        "originalStartTimeZone": "UTC",
+        "recurrence": {
+          "pattern": {
+            "interval": 1,
+            "type": "daily"
+          },
+          "range": {
+            "numberOfOccurrences": 5,
+            "recurrenceTimeZone": "UTC",
+            "startDate": "2027-03-01",
+            "type": "numbered"
+          }
+        },
+        "reminderMinutesBeforeStart": 15,
+        "sensitivity": "private",
+        "showAs": "busy",
+        "start": {
+          "dateTime": "2027-03-01T13:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "subject": "M Series",
+        "type": "seriesMaster"
+      }
+    },
+    "n": 12
+  },
+  "secrets": {
+    "calendar:-cuE0P9qorUwujjdXXcuPXR0tGnyJqBkddUrFEXLDV8": "{\"refresh\":\"refresh-1\",\"client\":{\"id\":\"client-1\"}}",
+    "calendar:G11KjnyWGem80wUSMM303StaeoxZjjcCPQ8p7htDIMQ": "{\"refresh\":\"refresh-1\",\"client\":{\"id\":\"client-1\"}}",
+    "calendar:M5I6oqVuhfBtSGXMQv5l_mWRskNUbZfVnuWr5t2JNrI": "pw"
+  },
+  "sent": {
+    "caldav": [
+      [
+        "DELETE",
+        "/cal/me/work/gone.ics",
+        []
+      ],
+      [
+        "DELETE",
+        "/cal/me/work/privmove.ics",
+        []
+      ],
+      [
+        "PUT",
+        "/cal/me/work/0237f0750d107f88f9bc53b4bda23c78.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//Ugot//Ugot Mail//EN",
+          "CALSCALE:GREGORIAN",
+          "BEGIN:VEVENT",
+          "UID:0237f0750d107f88f9bc53b4bda23c78@ugotmai.co",
+          "DTSTART:20270303T140000Z",
+          "DTEND:20270303T150000Z",
+          "RRULE:FREQ=DAILY;COUNT=3",
+          "SUMMARY:D Cut",
+          "LOCATION:Room 5",
+          "TRANSP:OPAQUE",
+          "SEQUENCE:0",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/cut.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:cut@x",
+          "DTSTART:20270301T140000Z",
+          "DTEND:20270301T150000Z",
+          "SUMMARY:D Cut",
+          "X-OTHER-APP:keep me",
+          "RRULE:FREQ=DAILY;UNTIL=20270303T135959Z",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/e47215020b48ab2ae9f49720fd8c00a7.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//Ugot//Ugot Mail//EN",
+          "CALSCALE:GREGORIAN",
+          "BEGIN:VEVENT",
+          "UID:e47215020b48ab2ae9f49720fd8c00a7@ugotmai.co",
+          "DTSTART:20270301T210000Z",
+          "DTEND:20270301T220000Z",
+          "SUMMARY:D New",
+          "TRANSP:OPAQUE",
+          "SEQUENCE:0",
+          "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:me@test.dev",
+          "ATTENDEE;PARTSTAT=ACCEPTED;SCHEDULE-AGENT=CLIENT:mailto:me@test.dev",
+          "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;SCHEDULE-AGENT=CLIENT:mailto:bo@test.dev",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/flight.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VTIMEZONE",
+          "TZID:Asia/Tokyo",
+          "BEGIN:STANDARD",
+          "DTSTART:20260101T090000",
+          "TZOFFSETFROM:+0900",
+          "TZOFFSETTO:+0900",
+          "END:STANDARD",
+          "END:VTIMEZONE",
+          "BEGIN:VTIMEZONE",
+          "TZID:Europe/Madrid",
+          "BEGIN:DAYLIGHT",
+          "DTSTART:20260329T020000",
+          "TZOFFSETFROM:+0100",
+          "TZOFFSETTO:+0200",
+          "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+          "END:DAYLIGHT",
+          "BEGIN:STANDARD",
+          "DTSTART:20261025T030000",
+          "TZOFFSETFROM:+0200",
+          "TZOFFSETTO:+0100",
+          "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
+          "END:STANDARD",
+          "END:VTIMEZONE",
+          "BEGIN:VEVENT",
+          "UID:flight@x",
+          "DTSTART;TZID=Europe/Madrid:20270301T100000",
+          "DTEND;TZID=Asia/Tokyo:20270302T070000",
+          "SUMMARY:D Flight",
+          "X-OTHER-APP:keep me",
+          "SEQUENCE:1",
+          "BEGIN:VALARM",
+          "ACTION:DISPLAY",
+          "DESCRIPTION:D Flight",
+          "TRIGGER:-PT30M",
+          "END:VALARM",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/flight2.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VTIMEZONE",
+          "TZID:Asia/Tokyo",
+          "BEGIN:STANDARD",
+          "DTSTART:20260101T090000",
+          "TZOFFSETFROM:+0900",
+          "TZOFFSETTO:+0900",
+          "END:STANDARD",
+          "END:VTIMEZONE",
+          "BEGIN:VTIMEZONE",
+          "TZID:Europe/Madrid",
+          "BEGIN:DAYLIGHT",
+          "DTSTART:20260329T020000",
+          "TZOFFSETFROM:+0100",
+          "TZOFFSETTO:+0200",
+          "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+          "END:DAYLIGHT",
+          "BEGIN:STANDARD",
+          "DTSTART:20261025T030000",
+          "TZOFFSETFROM:+0200",
+          "TZOFFSETTO:+0100",
+          "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
+          "END:STANDARD",
+          "END:VTIMEZONE",
+          "BEGIN:VEVENT",
+          "UID:flight2@x",
+          "DTSTART;TZID=Europe/Madrid:20270301T110000",
+          "DTEND;TZID=Asia/Tokyo:20270302T080000",
+          "SUMMARY:D Flight2",
+          "X-OTHER-APP:keep me",
+          "LOCATION:Gate 4",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/invited.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:invited@x",
+          "DTSTART:20270301T110000Z",
+          "DTEND:20270301T120000Z",
+          "SUMMARY:D Invited",
+          "X-OTHER-APP:keep me",
+          "CLASS:PRIVATE",
+          "COLOR:tomato",
+          "ORGANIZER:mailto:ann@test.dev",
+          "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@test.dev",
+          "CONFERENCE;VALUE=URI:https://meet.google.com/abc",
+          "SEQUENCE:0",
+          "BEGIN:VALARM",
+          "ACTION:DISPLAY",
+          "DESCRIPTION:D Invited",
+          "TRIGGER:-PT30M",
+          "END:VALARM",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/meeting.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:meeting@x",
+          "DTSTART:20270301T120000Z",
+          "DTEND:20270301T130000Z",
+          "SUMMARY:D Meeting",
+          "X-OTHER-APP:keep me",
+          "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:me@test.dev",
+          "ATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:mailto:bo@test.dev",
+          "LOCATION:Room 3",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/open.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:open@x",
+          "DTSTART:20270301T160000Z",
+          "DTEND:20270301T170000Z",
+          "SUMMARY:D Open",
+          "X-OTHER-APP:keep me",
+          "RRULE:FREQ=DAILY;COUNT=5",
+          "SEQUENCE:0",
+          "END:VEVENT",
+          "BEGIN:VEVENT",
+          "UID:open@x",
+          "DTSTART:20270302T160000Z",
+          "DTEND:20270302T170000Z",
+          "SUMMARY:D Secret time",
+          "X-OTHER-APP:keep me",
+          "RECURRENCE-ID:20270302T160000Z",
+          "CLASS:PRIVATE",
+          "LOCATION:Room 6",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/privalert.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:privalert@x",
+          "DTSTART:20270301T060000Z",
+          "DTEND:20270301T070000Z",
+          "SUMMARY:D PrivAlert",
+          "X-OTHER-APP:keep me",
+          "CLASS:PRIVATE",
+          "COLOR:tomato",
+          "SEQUENCE:1",
+          "BEGIN:VALARM",
+          "ACTION:DISPLAY",
+          "DESCRIPTION:D PrivAlert",
+          "TRIGGER:-PT30M",
+          "END:VALARM",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/privlater.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:privlater@x",
+          "SUMMARY:D PrivLater",
+          "X-OTHER-APP:keep me",
+          "CLASS:PRIVATE",
+          "COLOR:tomato",
+          "DTSTART:20270302T170000Z",
+          "DTEND:20270302T180000Z",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/privplace.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:privplace@x",
+          "DTSTART:20270301T070000Z",
+          "DTEND:20270301T080000Z",
+          "SUMMARY:D PrivPlace",
+          "X-OTHER-APP:keep me",
+          "CLASS:PRIVATE",
+          "COLOR:tomato",
+          "LOCATION:Room 2",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ],
+      [
+        "PUT",
+        "/cal/me/work/series.ics",
+        [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//other//app//EN",
+          "BEGIN:VEVENT",
+          "UID:series@x",
+          "DTSTART:20270301T130000Z",
+          "DTEND:20270301T140000Z",
+          "SUMMARY:D Series",
+          "X-OTHER-APP:keep me",
+          "CLASS:PRIVATE",
+          "COLOR:tomato",
+          "RRULE:FREQ=DAILY;COUNT=5",
+          "SEQUENCE:0",
+          "END:VEVENT",
+          "BEGIN:VEVENT",
+          "UID:series@x",
+          "RECURRENCE-ID:20270302T130000Z",
+          "DTSTART:20270302T140000Z",
+          "DTEND:20270302T150000Z",
+          "SUMMARY:D Series",
+          "TRANSP:OPAQUE",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "BEGIN:VEVENT",
+          "UID:series@x",
+          "RECURRENCE-ID:20270303T130000Z",
+          "DTSTART:20270303T130000Z",
+          "DTEND:20270303T140000Z",
+          "SUMMARY:D Series",
+          "LOCATION:Room 4",
+          "TRANSP:OPAQUE",
+          "SEQUENCE:1",
+          "END:VEVENT",
+          "END:VCALENDAR"
+        ]
+      ]
+    ],
+    "google": [
+      [
+        "DELETE",
+        "/cal/calendars/me@test.dev/events/gone?sendUpdates=none",
+        []
+      ],
+      [
+        "DELETE",
+        "/cal/calendars/me@test.dev/events/privmove?sendUpdates=none",
+        []
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/cut?sendUpdates=none",
+        {
+          "recurrence": [
+            "RRULE:FREQ=DAILY;UNTIL=20270303T135959Z"
+          ]
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/flight2?sendUpdates=none",
+        {
+          "location": "Gate 4"
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/flight?sendUpdates=none",
+        {
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 30
+              }
+            ],
+            "useDefault": false
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/invited?sendUpdates=none",
+        {
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 30
+              }
+            ],
+            "useDefault": false
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/meeting?sendUpdates=all",
+        {
+          "location": "Room 3"
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/open_20270302T160000Z?sendUpdates=none",
+        {
+          "location": "Room 6",
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 10
+              }
+            ],
+            "useDefault": false
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/privalert?sendUpdates=none",
+        {
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 30
+              }
+            ],
+            "useDefault": false
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/privlater?sendUpdates=none",
+        {
+          "end": {
+            "date": null,
+            "dateTime": "2027-03-02T18:00:00Z",
+            "timeZone": "UTC"
+          },
+          "start": {
+            "date": null,
+            "dateTime": "2027-03-02T17:00:00Z",
+            "timeZone": "UTC"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/privplace?sendUpdates=none",
+        {
+          "location": "Room 2"
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/series_20270302T130000Z?sendUpdates=none",
+        {
+          "end": {
+            "date": null,
+            "dateTime": "2027-03-02T15:00:00Z",
+            "timeZone": "UTC"
+          },
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 10
+              }
+            ],
+            "useDefault": false
+          },
+          "start": {
+            "date": null,
+            "dateTime": "2027-03-02T14:00:00Z",
+            "timeZone": "UTC"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/cal/calendars/me@test.dev/events/series_20270303T130000Z?sendUpdates=none",
+        {
+          "location": "Room 4",
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 10
+              }
+            ],
+            "useDefault": false
+          }
+        }
+      ],
+      [
+        "POST",
+        "/cal/calendars/me@test.dev/events?sendUpdates=all",
+        {
+          "attendees": [
+            {
+              "email": "me@test.dev",
+              "responseStatus": "accepted"
+            },
+            {
+              "email": "bo@test.dev",
+              "responseStatus": "needsAction"
+            }
+          ],
+          "end": {
+            "date": null,
+            "dateTime": "2027-03-01T22:00:00Z",
+            "timeZone": "UTC"
+          },
+          "id": "7d8f28753d181b9f96026ab84f4ee11a",
+          "start": {
+            "date": null,
+            "dateTime": "2027-03-01T21:00:00Z",
+            "timeZone": "UTC"
+          },
+          "summary": "G New"
+        }
+      ],
+      [
+        "POST",
+        "/cal/calendars/me@test.dev/events?sendUpdates=none",
+        {
+          "end": {
+            "date": null,
+            "dateTime": "2027-03-03T15:00:00Z",
+            "timeZone": "UTC"
+          },
+          "id": "057b68c1702527fbe0d869ce98bb94d6",
+          "location": "Room 5",
+          "recurrence": [
+            "RRULE:FREQ=DAILY;COUNT=3"
+          ],
+          "reminders": {
+            "overrides": [
+              {
+                "method": "popup",
+                "minutes": 10
+              }
+            ],
+            "useDefault": false
+          },
+          "start": {
+            "date": null,
+            "dateTime": "2027-03-03T14:00:00Z",
+            "timeZone": "UTC"
+          },
+          "summary": "G Cut"
+        }
+      ]
+    ],
+    "microsoft": [
+      [
+        "DELETE",
+        "/me/events/gone",
+        []
+      ],
+      [
+        "DELETE",
+        "/me/events/privmove",
+        []
+      ],
+      [
+        "PATCH",
+        "/me/events/cut",
+        {
+          "recurrence": {
+            "pattern": {
+              "interval": 1,
+              "type": "daily"
+            },
+            "range": {
+              "endDate": "2027-03-03",
+              "recurrenceTimeZone": "UTC",
+              "startDate": "2027-03-01",
+              "type": "endDate"
+            }
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/flight",
+        {
+          "isReminderOn": true,
+          "reminderMinutesBeforeStart": 30
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/flight2",
+        {
+          "location": {
+            "displayName": "Gate 4"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/invited",
+        {
+          "isReminderOn": true,
+          "reminderMinutesBeforeStart": 30
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/meeting",
+        {
+          "location": {
+            "displayName": "Room 3"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/open~2027-03-02",
+        {
+          "location": {
+            "displayName": "Room 6"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/privalert",
+        {
+          "isReminderOn": true,
+          "reminderMinutesBeforeStart": 30
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/privlater",
+        {
+          "end": {
+            "dateTime": "2027-03-02T18:00:00",
+            "timeZone": "UTC"
+          },
+          "isAllDay": false,
+          "start": {
+            "dateTime": "2027-03-02T17:00:00",
+            "timeZone": "UTC"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/privplace",
+        {
+          "location": {
+            "displayName": "Room 2"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/series~2027-03-02",
+        {
+          "end": {
+            "dateTime": "2027-03-02T15:00:00",
+            "timeZone": "UTC"
+          },
+          "isAllDay": false,
+          "start": {
+            "dateTime": "2027-03-02T14:00:00",
+            "timeZone": "UTC"
+          }
+        }
+      ],
+      [
+        "PATCH",
+        "/me/events/series~2027-03-03",
+        {
+          "location": {
+            "displayName": "Room 4"
+          }
+        }
+      ],
+      [
+        "POST",
+        "/me/calendars/cal/events",
+        {
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "bo@test.dev",
+                "name": "bo@test.dev"
+              },
+              "type": "required"
+            }
+          ],
+          "end": {
+            "dateTime": "2027-03-01T22:00:00",
+            "timeZone": "UTC"
+          },
+          "isAllDay": false,
+          "isReminderOn": false,
+          "start": {
+            "dateTime": "2027-03-01T21:00:00",
+            "timeZone": "UTC"
+          },
+          "subject": "M New",
+          "transactionId": "ab679661c4074c99cce30bd8b83020e4@ugotmai.co"
+        }
+      ],
+      [
+        "POST",
+        "/me/calendars/cal/events",
+        {
+          "end": {
+            "dateTime": "2027-03-03T15:00:00",
+            "timeZone": "UTC"
+          },
+          "isAllDay": false,
+          "isReminderOn": false,
+          "location": {
+            "displayName": "Room 5"
+          },
+          "recurrence": {
+            "pattern": {
+              "interval": 1,
+              "type": "daily"
+            },
+            "range": {
+              "numberOfOccurrences": 3,
+              "recurrenceTimeZone": "UTC",
+              "startDate": "2027-03-03",
+              "type": "numbered"
+            }
+          },
+          "start": {
+            "dateTime": "2027-03-03T14:00:00",
+            "timeZone": "UTC"
+          },
+          "subject": "M Cut",
+          "transactionId": "90f9628a5ad62015e1ce554ff2b8d684@ugotmai.co"
+        }
+      ]
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 """The calendar in the real window with made-up events: drawing one, moving it and making it longer with the mouse and the keys,
 typing one with another place's time, two clocks, undo, the panel, scheduled mail, and that no guest is mailed unasked.
-Build first: ./check.sh build --features driver.   Usage: calendar.py [SCREENSHOT_DIR]"""
+Never call a test here like a module of Python (calendar.py): the others would load it in its place and run it instead of themselves.
+Build first: ./check.sh build --features driver.   Usage: calendar_view.py [SCREENSHOT_DIR]"""
 import json, os, re, subprocess, sys, time
 from datetime import datetime, timedelta
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
@@ -136,7 +137,7 @@ try:
     def choose(title):
         e = events(title)[one(title)]; do(f"click {e['x'] + e['width'] / 2:.0f} {e['y'] + 9:.0f}", "frame 4")
     choose("Weekly plan"); check("a click opens the panel", lambda: find("id:event-panel")["count"] == 1); shot("panel")
-    do("click id:event-time", "frame 3", 'type "3pm"', "frame 4"); check("the new time stands on the days", lambda: find("id:held-event")["count"] == 1); shot("panel-time")
+    b = next(e["bounds"] for e in find('role:textinput within=event-panel')["elements"] if e["label"] == "Time it starts"); do(f'click {b["x"] + 20:.0f} {b["y"] + 12:.0f}', "key cmd-a", 'type "3pm"', "frame 4"); check("the new time stands on the days", lambda: find("id:held-event")["count"] == 1); shot("panel-time")
     do("key escape", "key escape", "key escape", "frame 3"); check("Escape takes it back", lambda: has("Weekly plan", "10:00–10:45"))
 
     # Scheduled mail is moved, never sent.
@@ -253,10 +254,10 @@ try:
     do("key enter", "wait 250", "frame 4"); check("and it stands there", lambda: "14:00–15:00" in one("Changed: Budget review"))
     do("key cmd-z", "frame 4"); check("undone, no time for it", lambda: not events("Changed: Budget review"))
 
-    # What begins soon stands in the sidebar.
+    # What begins soon stands in the sidebar. On a Monday just before ten the weekly plan is sooner.
     soon = datetime.now() + timedelta(minutes=8)
     do("key c", "frame 4", f"type Handover {soon:%H:%M} 30m", "frame 4", "key enter", "wait 250", "frame 4", "wait 2500", "frame 4")
-    check("the next event is in the sidebar", lambda: any(re.match(r"Next: Handover, in [78] minutes", e["label"] or "") for e in find("id:next-event")["elements"])); shot("next-line")
+    check("the next event is in the sidebar", lambda: any(re.match(r"Next: (Handover, in [78] minutes|Weekly plan, in \d minutes?)", e["label"] or "") for e in find("id:next-event")["elements"])); shot("next-line")
     do("key g", "key c", "key w", "wait 300", "frame 4")
     do("key 3", "frame 4"); shot("three-days")
     do("key d", "frame 4"); shot("one-day")

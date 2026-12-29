@@ -6,20 +6,21 @@ use super::{Answer, Auth, Calendars, Down, There, Up, Web};
 use crate::{Error, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use ugot_core::calendar::{ics, repeats::{stamp, write_day, write_time}, sync::{alike, Item, Push, PushTime, Remote, What}, zones::{self, DAY}, Answer as Said, Entry, EventDraft, Found, Guest};
+use ugot_core::colors;
+use ugot_core::calendar::{ics, known, meetings::{self, Online}, repeats::{stamp, write_day, write_time}, sync::{alike, Item, Push, PushTime, Remote, What}, zones::{self, DAY}, Answer as Said, Entry, EventDraft, Found, Guest};
 use url::Url;
 
 pub struct Google { web: Web, base: Url, token: String }
 
 impl Google {
     pub fn new(base: &str, token: &str) -> Result<Self> { let base = Url::parse(base).map_err(|e| Error::Invalid(e.to_string()))?; Ok(Self { web: Web::new(base.host_str().unwrap_or_default())?, base, token: token.into() }) }
-    fn at(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
+    pub(super) fn at(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
         let mut u = self.base.clone();
         if let Ok(mut p) = u.path_segments_mut() { p.pop_if_empty().extend(path); }
         if !query.is_empty() { u.query_pairs_mut().extend_pairs(query); }
         u
     }
-    async fn ask(&self, method: &str, url: &Url, etag: &str, body: Option<Value>) -> Result<Answer> {
+    pub(super) async fn ask(&self, method: &str, url: &Url, etag: &str, body: Option<Value>) -> Result<Answer> {
         let mut heads = vec![];
         if !etag.is_empty() { heads.push(("if-match", etag)) }
         if body.is_some() { heads.push(("content-type", "application/json")) } else if method == "POST" { heads.push(("content-length", "0")) }
@@ -31,7 +32,7 @@ impl Google {
         if matches!(a.status.as_u16(), 401 | 429 | 500..=599) { return Err(a.failed(&why.1)) }
         Ok(a)
     }
-    async fn get(&self, url: &Url) -> Result<Value> { let a = self.ask("GET", url, "", None).await?; if a.status.is_success() { a.json() } else { Err(a.failed(&reason(&a).1)) } }
+    pub(super) async fn get(&self, url: &Url) -> Result<Value> { let a = self.ask("GET", url, "", None).await?; if a.status.is_success() { a.json() } else { Err(a.failed(&reason(&a).1)) } }
     async fn calendars(&self) -> Result<Vec<Value>> {
         let (mut out, mut page) = (vec![], String::new());
         for _ in 0..50 {
@@ -62,7 +63,7 @@ impl Google {
         Ok(match v["items"].take() { Value::Array(a) => a.into_iter().next(), _ => None })
     }
 }
-fn reason(a: &Answer) -> (String, String) {
+pub(super) fn reason(a: &Answer) -> (String, String) {
     let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
     (text(&v["error"]["errors"][0]["reason"]), text(&v["error"]["message"]))
 }
@@ -108,10 +109,11 @@ fn read(v: &Value) -> Option<Entry> {
         let begin = if all_day { format!("DTSTART;VALUE=DATE:{}", write_day(start / 1000 / DAY)) } else if zone.is_empty() { format!("DTSTART:{}Z", write_time(start / 1000)) } else { format!("DTSTART;TZID={}:{}", zones::named(&zone), write_time(zones::local(start, &z))) };
         if let Some(f) = ics::read(&format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x\n{begin}\n{lines}END:VEVENT\nEND:VCALENDAR\n"), "UTC").ok().and_then(|f| f.events.into_iter().next()) { (repeats, more, without) = (f.entry.draft.repeats, f.entry.more, f.entry.without) }
     }
-    let video = v["conferenceData"]["entryPoints"].as_array().into_iter().flatten().find(|e| e["entryPointType"] == "video").map(|e| text(&e["uri"])).filter(|u| u.starts_with("https://"));
+    let video = v["conferenceData"]["entryPoints"].as_array().into_iter().flatten().find(|e| e["entryPointType"] == "video").and_then(|e| meetings::known(e["uri"].as_str()?));
     let place = text(&v["location"]);
-    let join = Some(text(&v["hangoutLink"])).filter(|u| u.starts_with("https://")).or(video).or_else(|| ics::join_link([place.as_str(), &notes]));
-    let draft = EventDraft { calendar_id: 0, title: crate::one_line(&text(&v["summary"]), 2000), start, end, all_day, zone: if all_day { String::new() } else { zones::named(&zone) }, place, notes, repeats, guests, alerts, free: v["transparency"] == "transparent" };
+    let join = v["hangoutLink"].as_str().and_then(meetings::known).or(video).or_else(|| ics::join_link([place.as_str(), &notes]));
+    let known::Facts { private, color, end_zone } = known::google(v);
+    let draft = EventDraft { calendar_id: 0, title: crate::one_line(&text(&v["summary"]), 2000), start, end, all_day, zone: if all_day { String::new() } else { zones::named(&zone) }, place, notes, repeats, guests, alerts, free: v["transparency"] == "transparent", end_zone: end_zone.unwrap_or_default(), private: private == Some(true), color: color.flatten() };
     Some(Entry { more, without, join, me, sequence: v["sequence"].as_i64().unwrap_or(0), changed: v["updated"].as_str().and_then(zones::rfc3339).unwrap_or(0), cancelled: v["status"] == "cancelled", ..Entry::new(draft) })
 }
 fn item(v: &Value) -> Option<Item> {
@@ -121,7 +123,7 @@ fn item(v: &Value) -> Option<Item> {
     let what = if !of.is_empty() {
         let (at, ..) = when(&v["originalStartTime"])?;
         // A cancelled one says little more than when it would have been.
-        let entry = read(v).unwrap_or_else(|| Entry { cancelled: true, ..Entry::new(EventDraft { calendar_id: 0, title: String::new(), start: at, end: at, all_day: false, zone: String::new(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false }) });
+        let entry = read(v).unwrap_or_else(|| Entry { cancelled: true, ..Entry::new(EventDraft { calendar_id: 0, title: String::new(), start: at, end: at, all_day: false, zone: String::new(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false, ..Default::default() }) });
         What::Time { of, original_start: at, entry: Entry { cancelled: gone, ..entry } }
     } else if gone { What::Gone } else { What::Event { found: Found { uid: Some(text(&v["iCalUID"])).filter(|u| !u.is_empty()).unwrap_or_else(|| id.clone()), entry: read(v)?, times: vec![] }, whole: false } };
     Some(Item { remote_id: id, etag, raw: matches!(what, What::Event { .. }).then(|| v.to_string()), what })
@@ -131,8 +133,8 @@ fn item(v: &Value) -> Option<Item> {
 
 fn moments(d: &EventDraft) -> (Value, Value) {
     // `null` takes away what a whole day or a time had before.
-    let one = |ms: i64| if d.all_day { json!({ "date": day(ms), "dateTime": null, "timeZone": null }) } else { json!({ "dateTime": rfc(ms), "timeZone": if d.zone.is_empty() { "UTC" } else { &d.zone }, "date": null }) };
-    (one(d.start), one(d.end))
+    let one = |ms: i64, zone: &str| if d.all_day { json!({ "date": day(ms), "dateTime": null, "timeZone": null }) } else { json!({ "dateTime": rfc(ms), "timeZone": if zone.is_empty() { "UTC" } else { zone }, "date": null }) };
+    (one(d.start, &d.zone), one(d.end, if d.end_zone.is_empty() { &d.zone } else { &d.end_zone }))
 }
 fn lines(e: &Entry) -> Vec<String> {
     let d = &e.draft;
@@ -147,15 +149,19 @@ fn lines(e: &Entry) -> Vec<String> {
 }
 /// Only what is different from `old`. `guests`: Google may have them, because the user wants them told, or has just answered.
 fn patch(old: Option<(&Entry, &Value)>, new: &Entry, tell: bool, single: bool) -> Value {
+    let new = &old.map_or_else(|| new.clone(), |o| new.over(o.0));
     let mut m = Map::new();
     let (o, n) = (old.map(|o| &o.0.draft), &new.draft);
     let mut set = |k: &str, a: Option<&str>, b: &str| if a.unwrap_or_default() != b { m.insert(k.into(), b.into()); };
     set("summary", o.map(|o| &*o.title), &n.title);
     set("location", o.map(|o| &*o.place), &n.place);
     set("description", o.map(|o| &*o.notes), &n.notes);
-    if o.is_none_or(|o| (o.start, o.end, o.all_day, &o.zone) != (n.start, n.end, n.all_day, &n.zone)) { let (a, b) = moments(n); m.insert("start".into(), a); m.insert("end".into(), b); }
+    if o.is_none_or(|o| (o.start, o.end, o.all_day, &o.zone, &o.end_zone) != (n.start, n.end, n.all_day, &n.zone, &n.end_zone)) { let (a, b) = moments(n); m.insert("start".into(), a); m.insert("end".into(), b); }
     if !single && old.map(|o| lines(o.0)).unwrap_or_default() != lines(new) { m.insert("recurrence".into(), json!(lines(new))); }
     if o.is_some_and(|o| o.free) != n.free { m.insert("transparency".into(), if n.free { "transparent" } else { "opaque" }.into()); }
+    if o.is_some_and(|o| o.private) != n.private { m.insert("visibility".into(), if n.private { "private" } else { "default" }.into()); }
+    // By the nearest of the eleven that Google has.
+    if o.and_then(|o| o.color) != n.color { m.insert("colorId".into(), n.color.map_or(Value::Null, |c| (1 + colors::nearest(&colors::GOOGLE, c)).to_string().into())); }
     if o.map_or(&[][..], |o| &o.alerts) != n.alerts {
         let mails = old.into_iter().flat_map(|o| o.1["reminders"]["overrides"].as_array().cloned().unwrap_or_default()).filter(|r| r["method"] != "popup");
         m.insert("reminders".into(), json!({ "useDefault": false, "overrides": mails.chain(n.alerts.iter().filter(|a| **a >= 0).map(|a| json!({ "method": "popup", "minutes": a }))).take(5).collect::<Vec<_>>() }));
@@ -172,6 +178,37 @@ fn patch(old: Option<(&Entry, &Value)>, new: &Entry, tell: bool, single: bool) -
         if let (Some(a), true) = (mine(n), mine(o) != mine(n)) { let all: Vec<Value> = had.into_iter().map(|mut h| { if who(&h) == *me { h["responseStatus"] = status(a).into() } h }).collect(); if !all.is_empty() { m.insert("attendees".into(), json!(all)); } }
     }
     Value::Object(m)
+}
+/// A single time that was deleted comes back. What is not said it takes from the series, so also what is empty or as usual is said.
+fn again(body: &mut Value, new: &Entry) {
+    use ugot_core::calendar::known::Field;
+    let d = &new.draft;
+    let open = |f: Field| !new.kept.contains(&f) && !new.unknown.contains(&f);
+    body["status"] = "confirmed".into();
+    for (k, v) in [("summary", &d.title), ("location", &d.place), ("description", &d.notes)] { body[k] = v.as_str().into() }
+    body["transparency"] = if d.free { "transparent" } else { "opaque" }.into();
+    if open(Field::Private) { body["visibility"] = if d.private { "private" } else { "default" }.into() } else if let Some(m) = body.as_object_mut() { m.remove("visibility"); }
+    if open(Field::Color) { if d.color.is_none() { body["colorId"] = Value::Null } } else if let Some(m) = body.as_object_mut() { m.remove("colorId"); }
+    if body["reminders"].is_null() { body["reminders"] = json!({ "useDefault": false, "overrides": [] }) }
+}
+/// The meeting of an event that is `now` there. Google copies one from the words it gave for it.
+fn meet(body: &mut Value, wish: Option<&Online>, now: Option<&Value>) -> Result<()> {
+    let has = now.is_some_and(|n| n["conferenceData"].is_object());
+    body["conferenceData"] = match wish {
+        Some(Online::New) if !has => json!({ "createRequest": { "requestId": crate::oauth::random()?, "conferenceSolutionKey": { "type": "hangoutsMeet" } } }),
+        Some(Online::Same(c)) if !has => { let mut c: Value = serde_json::from_str(c).unwrap_or_default(); if let Some(m) = c.as_object_mut() { m.remove("createRequest"); } c }
+        Some(Online::Off) if has => Value::Null,
+        _ => return Ok(()),
+    };
+    Ok(())
+}
+/// Without it Google ignores what is said about a meeting. With it and nothing said it could take one away, so it is said only then.
+fn about(mut url: Url, body: &Value) -> Url { if body.get("conferenceData").is_some() { url.query_pairs_mut().append_pair("conferenceDataVersion", "1"); } url }
+/// Refused with this wish: the next to try, or none at all. The event matters more.
+fn less(wish: &mut Option<Online>, body: &Value, trouble: &mut Option<String>, why: &str) -> bool {
+    if body.get("conferenceData").is_none() { return false }
+    *wish = match wish { Some(Online::Same(_)) => Some(Online::New), _ => { *trouble = Some(why.into()); None } };
+    true
 }
 fn updates(tell: bool) -> [(&'static str, &'static str); 1] { [("sendUpdates", if tell { "all" } else { "none" })] }
 
@@ -223,13 +260,16 @@ impl Calendars for Google {
         // The same words under another version are no conflict.
         let same = |theirs: &Value| { let f = |v: &Value| read(v).map(|entry| Found { uid: String::new(), entry, times: vec![] }); let mut t = theirs.clone(); if let Some(b) = &base { t["_defaults"] = b["_defaults"].clone() } matches!((base.as_ref().and_then(f), f(&t)), (Some(a), Some(b)) if alike(&a, &b)) };
 
+        // What Ugot wrote itself, and no answer came, is none either.
+        let ours = |theirs: &Value| { let f = |v: &Value| read(v).map(|entry| Found { uid: String::new(), entry, times: vec![] }); let mut t = theirs.clone(); if let Some(b) = &base { t["_defaults"] = b["_defaults"].clone() } f(&t).is_some_and(|t| p.wrote(base.as_ref().and_then(f).as_ref(), &t)) };
+
         if p.gone {
             let mut etag = p.etag.clone();
             for _ in 0..3 {
                 let a = self.ask("DELETE", &place(p.tell), &etag, None).await?;
                 match a.status.as_u16() {
                     200..=299 | 404 | 410 => return Ok(Up::Done(There::default())),
-                    412 => match self.there(calendar, &id).await? { None => return Ok(Up::Done(There::default())), Some(t) if same(&t) => etag = text(&t["etag"]), Some(t) => return Ok(Up::Clash(item(&t))) },
+                    412 => match self.there(calendar, &id).await? { None => return Ok(Up::Done(There::default())), Some(t) if same(&t) || ours(&t) => etag = text(&t["etag"]), Some(t) => return Ok(Up::Clash(item(&t))) },
                     _ => return match no(&a) { Some(w) => Ok(Up::No(w, self.there(calendar, &id).await?.as_ref().and_then(item))), None => Err(a.failed(&reason(&a).1)) },
                 }
             }
@@ -237,14 +277,17 @@ impl Calendars for Google {
         }
 
         let (mut now, mut fresh) = (base.clone(), false);
-        if p.remote_id.is_none() {
+        let (mut wish, mut trouble) = (p.entry.online.clone(), None);
+        while p.remote_id.is_none() && !fresh {
             let mut body = patch(None, &p.entry, p.tell, false);
             body["id"] = own.as_str().into();
-            let a = self.ask("POST", &self.at(&["calendars", calendar, "events"], &updates(p.tell)), "", Some(body)).await?;
+            meet(&mut body, wish.as_ref(), None)?;
+            let a = self.ask("POST", &about(self.at(&["calendars", calendar, "events"], &updates(p.tell)), &body), "", Some(body.clone())).await?;
             match a.status.as_u16() {
                 200..=299 => { now = Some(a.json()?); fresh = true }
                 // It arrived earlier, and the answer did not. Goes on as with any other change.
-                409 => { now = self.there(calendar, &id).await?; if now.is_none() { return Ok(Up::Clash(None)) } }
+                409 => { now = self.there(calendar, &id).await?; if now.is_none() { return Ok(Up::Clash(None)) } break }
+                400 | 403 if less(&mut wish, &body, &mut trouble, &reason(&a).1) => {}
                 _ => return match no(&a) { Some(w) => Ok(Up::No(w, None)), None => Err(a.failed(&reason(&a).1)) },
             }
         }
@@ -253,40 +296,71 @@ impl Calendars for Google {
             let mut left = 3;
             loop {
                 let Some(old) = now.as_ref().and_then(|n| Some((read(n)?, n))) else { now = self.there(calendar, &id).await?; if now.is_none() { return Ok(Up::Clash(None)) } left -= 1; if left == 0 { return Err(Error::Server(t!("the calendar server gave an unreadable answer").into())) } continue };
-                let body = patch(Some((&old.0, old.1)), &p.entry, p.tell, false);
-                if body.as_object().is_some_and(Map::is_empty) { break }
-                let a = self.ask("PATCH", &place(p.tell), &etag, Some(body)).await?;
+                let mut body = patch(Some((&old.0, old.1)), &p.entry, p.tell, false);
+                meet(&mut body, wish.as_ref(), Some(old.1))?;
+                // Nothing to say, as after an undo. Google may have deleted it all the same, and only the answer to that was lost.
+                if body.as_object().is_some_and(Map::is_empty) {
+                    let Some(mut t) = self.there(calendar, &id).await? else { return Ok(Up::Clash(None)) };
+                    // It may also have what was taken back since, from a try without an answer.
+                    if left > 0 && text(&t["etag"]) != text(&old.1["etag"]) && !same(&t) && ours(&t) { if let Some(b) = &base { t["_defaults"] = b["_defaults"].clone() } (etag, left, now) = (text(&t["etag"]), left - 1, Some(t)); continue }
+                    break
+                }
+                let a = self.ask("PATCH", &about(place(p.tell), &body), &etag, Some(body.clone())).await?;
                 match a.status.as_u16() {
                     200..=299 => { let mut v = a.json()?; if let Some(b) = &base { v["_defaults"] = b["_defaults"].clone() } now = Some(v); break }
                     404 | 410 => return Ok(Up::Clash(None)),
-                    412 => match self.there(calendar, &id).await? { None => return Ok(Up::Clash(None)), Some(t) if left > 0 && (same(&t) || p.remote_id.is_none()) => { etag = text(&t["etag"]); left -= 1; if p.remote_id.is_none() { now = Some(t) } } Some(t) => return Ok(Up::Clash(item(&t))) },
+                    412 => match self.there(calendar, &id).await? { None => return Ok(Up::Clash(None)), Some(mut t) if left > 0 && (same(&t) || p.remote_id.is_none() || ours(&t)) => { etag = text(&t["etag"]); left -= 1; if let Some(b) = &base { t["_defaults"] = b["_defaults"].clone() } now = Some(t) } Some(t) => return Ok(Up::Clash(item(&t))) },
+                    400 | 403 if less(&mut wish, &body, &mut trouble, &reason(&a).1) => {}
                     _ => return match no(&a) { Some(w) => Ok(Up::No(w, self.there(calendar, &id).await?.as_ref().and_then(item))), None => Err(a.failed(&reason(&a).1)) },
                 }
             }
         }
 
-        let mut times = vec![];
-        for t in p.times.iter().filter(|t| t.dirty) {
+        // It makes the meeting a moment later.
+        if wish.as_ref().is_some_and(|w| *w != Online::Off) {
+            let state = |n: &Option<Value>| n.as_ref().map(|n| text(&n["conferenceData"]["createRequest"]["status"]["statusCode"])).unwrap_or_default();
+            for ms in super::PROMISED {
+                if state(&now) != "pending" { break }
+                super::moment(ms).await;
+                match self.there(calendar, &id).await? { Some(mut v) => { if let Some(b) = &base { v["_defaults"] = b["_defaults"].clone() } now = Some(v) } None => break }
+            }
+            if trouble.is_none() && state(&now) != "pending" && now.as_ref().and_then(read).is_none_or(|e| e.join.is_none()) { trouble = Some(t!("Google did not make one.").into()) }
+        }
+
+        let time = |i: &Value| { let mut i = i.clone(); if let Some(b) = &base { i["_defaults"] = b["_defaults"].clone() } let gone = i["status"] == "cancelled"; if gone { Some(Entry { cancelled: true, ..Entry::new(EventDraft::default()) }) } else { read(&i) } };
+        let (mut times, mut all) = (vec![], vec![]);
+        let mut has = |v: &Value| { let mut v = v.clone(); if let Some(b) = &base { v["_defaults"] = b["_defaults"].clone() } all.extend(item(&v)) };
+        if let Some(n) = now.as_ref().filter(|_| p.dirty || fresh) { has(n) }
+        'times: for t in p.times.iter().filter(|t| t.dirty) {
             let at = t.moved.original_start;
             let i = self.instance(calendar, &id, p, t).await?;
             let Some(i) = i else { if t.moved.entry.cancelled { continue } return Ok(Up::No(t!("That time is no longer in the series.").into(), self.there(calendar, &id).await?.as_ref().and_then(item))) };
             let name = text(&i["id"]);
-            // Changed there since it was last seen here.
-            if !t.etag.is_empty() && !i["etag"].is_null() && text(&i["etag"]) != t.etag { if let Some(theirs) = item(&i) { return Ok(Up::Clash(Some(theirs))) } }
+            // Changed there since it was last seen here. In a series that moved it is another one, whose version says nothing.
+            if t.remote_id.as_deref().is_none_or(|r| r.is_empty() || r == name) && !t.etag.is_empty() && !i["etag"].is_null() && text(&i["etag"]) != t.etag && !time(&i).is_some_and(|e| p.wrote_time(at, &e)) { if let Some(theirs) = item(&i) { return Ok(Up::Clash(Some(theirs))) } }
             let url = self.at(&["calendars", calendar, "events", &name], &updates(t.tell));
             let gone = i["status"] == "cancelled";
             let a = if t.moved.entry.cancelled { if gone { continue } self.ask("DELETE", &url, "", None).await? } else {
                 let old = read(&i).filter(|_| !gone);
                 let mut body = patch(old.as_ref().map(|o| (o, &i)), &t.moved.entry, t.tell, true);
-                if gone { body["status"] = "confirmed".into() }
-                if body.as_object().is_some_and(Map::is_empty) { times.push((at, name, text(&i["etag"]))); continue }
-                self.ask("PATCH", &url, "", Some(body)).await?
+                if gone { again(&mut body, &t.moved.entry) }
+                let (mut wish, plain) = (t.moved.entry.online.clone(), body.clone());
+                loop {
+                    meet(&mut body, wish.as_ref(), Some(&i))?;
+                    if body.as_object().is_some_and(Map::is_empty) { has(&i); times.push((at, name, text(&i["etag"]))); continue 'times }
+                    let a = self.ask("PATCH", &about(url.clone(), &body), "", Some(body.clone())).await?;
+                    if !matches!(a.status.as_u16(), 400 | 403) || !less(&mut wish, &body, &mut trouble, &reason(&a).1) { break a }
+                    body = plain.clone();
+                }
             };
             if let Some(w) = no(&a) { return Ok(Up::No(w, item(&i))) }
             if !a.status.is_success() && a.status.as_u16() != 410 { return Err(a.failed(&reason(&a).1)) }
-            times.push((at, name, serde_json::from_str::<Value>(&a.body).map(|v| text(&v["etag"])).unwrap_or_default()));
+            let v = serde_json::from_str::<Value>(&a.body).unwrap_or_default();
+            if v["id"].is_string() { has(&v) }
+            times.push((at, name, text(&v["etag"])));
         }
         let etag = now.as_ref().map(|n| text(&n["etag"])).filter(|e| !e.is_empty()).unwrap_or_else(|| p.etag.clone());
-        Ok(Up::Done(There { id, etag, raw: now.map(|n| n.to_string()), served: false, times }))
+        let made = now.as_ref().and_then(read).map(|entry| Found { uid: p.uid.clone(), entry, times: vec![] });
+        Ok(Up::Done(There { id, etag, raw: now.map(|n| n.to_string()), served: false, times, made, trouble, now: all }))
     }
 }

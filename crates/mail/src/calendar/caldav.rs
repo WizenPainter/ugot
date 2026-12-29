@@ -73,23 +73,23 @@ async fn locate(first: &Url) -> Result<Option<Url>> {
     Ok(None)
 }
 
-const XML: (&str, &str) = ("content-type", "application/xml; charset=utf-8");
+pub(super) const XML: (&str, &str) = ("content-type", "application/xml; charset=utf-8");
 const ICS: (&str, &str) = ("content-type", "text/calendar; charset=utf-8");
-const NS: &str = r#"xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:s="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/""#;
-fn props(p: &[&str]) -> String { format!(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind {NS}><d:prop>{}</d:prop></d:propfind>"#, p.iter().map(|p| format!("<{p}/>")).collect::<String>()) }
-fn xml(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") }
+pub(super) const NS: &str = r#"xmlns:o="http://owncloud.org/ns" xmlns:b="http://sabredav.org/ns" xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:s="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/""#;
+pub(super) fn props(p: &[&str]) -> String { format!(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind {NS}><d:prop>{}</d:prop></d:propfind>"#, p.iter().map(|p| format!("<{p}/>")).collect::<String>()) }
+pub(super) fn xml(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") }
 
 /// One `response` of a multistatus: its address, and the properties that it has.
 #[derive(Debug, Default)]
-struct Part1 { href: String, status: String, props: HashMap<String, Prop> }
+pub(super) struct Part1 { pub href: String, status: String, pub props: HashMap<String, Prop> }
 #[derive(Debug, Default, Clone)]
-struct Prop { text: String, hrefs: Vec<String>, names: Vec<String>, comps: Vec<String> }
+pub(super) struct Prop { text: String, pub hrefs: Vec<String>, names: Vec<String>, comps: Vec<String> }
 impl Part1 {
-    fn text(&self, p: &str) -> Option<&str> { self.props.get(p).map(|p| p.text.trim()).filter(|t| !t.is_empty()) }
-    fn names(&self, p: &str, n: &str) -> bool { self.props.get(p).is_some_and(|p| p.names.iter().any(|x| x == n)) }
+    pub fn text(&self, p: &str) -> Option<&str> { self.props.get(p).map(|p| p.text.trim()).filter(|t| !t.is_empty()) }
+    pub fn names(&self, p: &str, n: &str) -> bool { self.props.get(p).is_some_and(|p| p.names.iter().any(|x| x == n)) }
 }
-fn unreadable() -> Error { Error::Server(t!("the calendar server gave an unreadable answer").into()) }
-fn multi(body: &str) -> Result<(Vec<Part1>, String)> {
+pub(super) fn unreadable() -> Error { Error::Server(t!("the calendar server gave an unreadable answer").into()) }
+pub(super) fn multi(body: &str) -> Result<(Vec<Part1>, String)> {
     type Node<'a, 'b> = roxmltree::Node<'a, 'b>;
     // It allows no document type, and so no entities that grow.
     let doc = roxmltree::Document::parse(body).map_err(|_| unreadable())?;
@@ -113,10 +113,10 @@ fn multi(body: &str) -> Result<(Vec<Part1>, String)> {
     Ok((out, one(root, "sync-token")))
 }
 
-pub struct CalDav { web: Web, first: Url, home: Vec<Url>, user: String, password: String,
+pub struct CalDav { web: Web, pub(super) first: Url, pub(super) home: Vec<Url>, user: String, password: String,
     /// Addresses under which the server knows the user, and whether it mails guests by itself.
-    me: Vec<String>, /// The same where they are no mail addresses.
-    names: Vec<Url>, serves: bool }
+    pub(super) me: Vec<String>, /// The same where they are no mail addresses.
+    pub(super) names: Vec<Url>, pub(super) serves: bool }
 
 impl CalDav {
     pub async fn new(address: &str, user: &str, password: &str) -> Result<Self> {
@@ -141,10 +141,12 @@ impl CalDav {
         Ok(s)
     }
     /// An address that the server named. The password goes there only if it is the same server, or one of the same company.
-    fn near(&self, base: &Url, href: &str) -> Result<Url> {
+    pub(super) fn near(&self, base: &Url, href: &str) -> Result<Url> {
         base.join(href).ok().filter(|u| is_safe(u) && same_hands(&self.first, u)).ok_or_else(|| Error::Server(t!("The calendar server points to another one, and Ugot does not send your password there. Use the address of that server.").into()))
     }
-    async fn ask(&self, method: &str, url: &Url, heads: &[(&str, &str)], body: Option<String>) -> Result<Answer> {
+    /// What a stranger gets there: without the password, and without following anything.
+    pub(super) async fn open(&self, url: &Url) -> Result<Answer> { self.web.ask("GET", url, &Auth::None, &[], None).await }
+    pub(super) async fn ask(&self, method: &str, url: &Url, heads: &[(&str, &str)], body: Option<String>) -> Result<Answer> {
         let mut url = self.near(url, url.as_str())?;
         for _ in 0..4 {
             let a = self.web.ask(method, &url, &Auth::Basic(&self.user, &self.password), heads, body.clone()).await?;
@@ -154,8 +156,8 @@ impl CalDav {
         }
         Err(Error::Server(t!("This calendar address leads nowhere").into()))
     }
-    async fn fine(&self, method: &str, url: &Url, heads: &[(&str, &str)], body: String) -> Result<(Vec<Part1>, String)> { let a = self.ask(method, url, heads, Some(body)).await?; if a.status.is_success() { multi(&a.body) } else { Err(a.failed("")) } }
-    async fn find(&self, url: &Url, depth: &str, p: &[&str]) -> Result<Vec<Part1>> { Ok(self.fine("PROPFIND", url, &[("depth", depth), XML], props(p)).await?.0) }
+    pub(super) async fn fine(&self, method: &str, url: &Url, heads: &[(&str, &str)], body: String) -> Result<(Vec<Part1>, String)> { let a = self.ask(method, url, heads, Some(body)).await?; if a.status.is_success() { multi(&a.body) } else { Err(a.failed("")) } }
+    pub(super) async fn find(&self, url: &Url, depth: &str, p: &[&str]) -> Result<Vec<Part1>> { Ok(self.fine("PROPFIND", url, &[("depth", depth), XML], props(p)).await?.0) }
 
     /// How people are named who are no mail address, such as "/principals/me/".
     fn name(&self, s: &str) -> Option<Url> { self.first.join(s.trim()).ok().filter(|u| !s.trim().is_empty() && u.scheme() != "mailto") }
@@ -225,12 +227,13 @@ impl CalDav {
 
     /// The version changed, but not what it says.
     fn same(&self, p: &Push, theirs: &Item) -> bool { matches!((&theirs.what, p.raw.as_deref().and_then(|r| self.read(r))), (What::Event { found, .. }, Some(base)) if alike(found, &base)) }
+    fn ours(&self, p: &Push, theirs: &Item) -> bool { matches!(&theirs.what, What::Event { found, .. } if p.wrote(p.raw.as_deref().and_then(|r| self.read(r)).as_ref(), found)) }
     async fn stored(&self, a: Answer, at: &Url, href: &str, text: String) -> Result<Up> {
         if refuses(&a) { return Ok(Up::No(why(&a), None)) }
         if !a.status.is_success() { return Err(a.failed("")) }
         // Without a version the server changed something in it.
         let (etag, raw) = if a.head("etag").is_empty() { match self.get(at, href).await? { Some(i) => (i.etag, i.raw.unwrap_or_default()), None => return Ok(Up::Clash(None)) } } else { (a.head("etag").into(), text) };
-        Ok(Up::Done(There { id: href.into(), etag, served: self.read(&raw).is_some_and(|f| f.entry.served), raw: Some(raw), times: vec![] }))
+        Ok(Up::Done(There { id: href.into(), served: self.read(&raw).is_some_and(|f| f.entry.served), now: self.item(href, &etag, &raw).into_iter().collect(), etag, raw: Some(raw), ..There::default() }))
     }
     /// Over a version that this computer put there itself and does not remember.
     async fn over(&self, at: &Url, href: &str, p: &Push, theirs: &Item, quiet: bool) -> Result<Up> {
@@ -297,7 +300,8 @@ impl Calendars for CalDav {
 
     async fn up(&self, calendar: &str, p: &Push) -> Result<Up> {
         let url = self.near(&self.first, calendar)?;
-        let quiet = !p.tell && !p.entry.served;
+        // A time that the user leaves and wants the host to know of is told by itself.
+        let quiet = !p.tell && !p.entry.served && !p.times.iter().any(|t| t.dirty && t.tell);
         let Some(id) = p.remote_id.clone() else {
             // Those of others are called in every way, and two may differ only where a file name cannot.
             let name: String = match p.uid.strip_suffix("@ugotmai.co") { Some(n) => n.into(), None => Sha256::digest(&p.uid).iter().take(16).map(|b| format!("{b:02x}")).collect() };
@@ -331,7 +335,9 @@ impl Calendars for CalDav {
                 404 | 410 => return Ok(Up::Clash(None)),
                 412 => match self.get(&at, &id).await? {
                     None if p.gone => return Ok(Up::Done(There::default())),
-                    Some(theirs) if theirs.etag != etag && self.same(p, &theirs) => etag = theirs.etag,
+                    // The same to the user, or Ugot's own, whose answer was lost: the change goes on from there. There may be more in the file
+                    // than Ugot shows, as a category or an attachment.
+                    Some(theirs) if theirs.etag != etag && (self.same(p, &theirs) || self.ours(p, &theirs)) => if p.gone { etag = theirs.etag } else { return self.over(&at, &id, p, &theirs, quiet).await },
                     theirs => return Ok(Up::Clash(theirs)),
                 },
                 _ if refuses(&a) => return Ok(Up::No(why(&a), self.get(&at, &id).await?)),

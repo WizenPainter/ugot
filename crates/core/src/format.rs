@@ -1,7 +1,7 @@
 //! Dates, sizes and addresses as text. No UI, so all of it is tested.
 
 use ugot_core::lang::{self, mark};
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Weekday};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
 
 pub fn local(ms: i64) -> DateTime<Local> { Local.timestamp_millis_opt(ms).single().unwrap_or_default() }
 
@@ -27,6 +27,21 @@ pub const WEEKDAY_AND_DAY: &str = mark("%a %-d %b");
 pub const WEEKDAY_AND_TIME: &str = mark("%a %H:%M");
 pub const DAY_AND_TIME: &str = mark("%-d %b %H:%M");
 pub const WEEKDAY_DAY_AND_TIME: &str = mark("%a %-d %b %H:%M");
+
+/// Whether hours are written as "3:05 PM" instead of "15:05". Only the phone asks for it.
+pub static TWELVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The hour on a clock: "15:05", or "3:05 PM".
+pub fn hour(t: chrono::NaiveDateTime) -> String {
+    if !TWELVE.load(std::sync::atomic::Ordering::Relaxed) { return t.format("%H:%M").to_string() }
+    let half = write_there(t, "%p");
+    let half = if half.is_empty() { if t.hour() < 12 { "a. m." } else { "p. m." }.into() } else { half };
+    let clock = t.format("%-I:%M");
+    if matches!(lang::now().code, "ja" | "ko" | "zh-Hans" | "zh-Hant") { format!("{half}{clock}") } else { format!("{clock} {half}") }
+}
+/// "Thu 17 Dec 15:05".
+pub fn day_and_hour(t: chrono::NaiveDateTime) -> String {
+    if TWELVE.load(std::sync::atomic::Ordering::Relaxed) { format!("{} {}", write_there(t, WEEKDAY_AND_DAY), hour(t)) } else { write_there(t, WEEKDAY_DAY_AND_TIME) }
+}
 
 /// Short, for the list: "14:05", "Tue", "3 Mar", "3 Mar 2024".
 pub fn short_date(ms: i64, now: i64) -> String {

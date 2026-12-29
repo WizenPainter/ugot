@@ -65,7 +65,39 @@ impl OnThisMac {
     }
 }
 
-pub(super) fn version(f: &Found) -> String { Sha256::digest(format!("{f:?}")).iter().take(16).map(|b| format!("{b:02x}")).collect() }
+/// Has to stay the same from one Ugot to the next, or everything looks changed elsewhere, and what waits here is lost. So what
+/// 0.1.6 knew is written as it wrote it, and what came later only where there is something to say.
+pub(super) fn version(f: &Found) -> String {
+    let e = |e: &Entry| (e.draft.end_zone.clone(), e.draft.private, e.draft.color);
+    let later: Vec<_> = f.times.iter().map(|m| (m.original_start, e(&m.entry))).chain([(i64::MIN, e(&f.entry))]).filter(|x| x.1 != Default::default()).collect();
+    let more = if later.is_empty() { String::new() } else { format!("{later:?}") };
+    hash(&format!("{:?}{more}", first::Found::from(f)))
+}
+fn hash(s: &str) -> String { Sha256::digest(s).iter().take(16).map(|b| format!("{b:02x}")).collect() }
+/// As the iPhone builds before 0.1.7 wrote it: they did not know of a hidden host, nor of what came later.
+fn on_iphone(f: &Found) -> String { hash(&format!("{:?}", first::Found::from(f)).replace(", host_hidden: false }", " }").replace(", host_hidden: true }", " }")) }
+/// An event with the fields that it had in 0.1.6, by the same names and in the same order. Never add one here.
+mod first {
+    #![allow(dead_code)]
+    use ugot_core::calendar as now;
+    #[derive(Debug)] pub struct Found { uid: String, entry: Entry, times: Vec<Moved> }
+    #[derive(Debug)] struct Moved { original_start: i64, entry: Entry }
+    #[derive(Debug)] struct Entry { draft: EventDraft, more: Vec<i64>, without: Vec<i64>, join: Option<String>, me: Option<String>, sequence: i64, changed: i64, cancelled: bool, guests_here: bool, served: bool, host_hidden: bool }
+    #[derive(Debug)] struct EventDraft { calendar_id: i64, title: String, start: i64, end: i64, all_day: bool, zone: String, place: String, notes: String, repeats: String, guests: Vec<Guest>, alerts: Vec<i32>, free: bool }
+    #[derive(Debug)] struct Guest { email: String, name: String, answer: now::Answer, organizer: bool }
+    impl From<&now::Found> for Found { fn from(f: &now::Found) -> Self { Self { uid: f.uid.clone(), entry: entry(&f.entry), times: f.times.iter().map(|m| Moved { original_start: m.original_start, entry: entry(&m.entry) }).collect() } } }
+    fn entry(e: &now::Entry) -> Entry {
+        let d = &e.draft;
+        let guests = d.guests.iter().map(|g| Guest { email: g.email.clone(), name: g.name.clone(), answer: g.answer, organizer: g.organizer }).collect();
+        let draft = EventDraft { calendar_id: d.calendar_id, title: d.title.clone(), start: d.start, end: d.end, all_day: d.all_day, zone: d.zone.clone(), place: d.place.clone(), notes: d.notes.clone(), repeats: d.repeats.clone(), guests, alerts: d.alerts.clone(), free: d.free };
+        Entry { draft, more: e.more.clone(), without: e.without.clone(), join: e.join.clone(), me: e.me.clone(), sequence: e.sequence, changed: e.changed, cancelled: e.cancelled, guests_here: e.guests_here, served: e.served, host_hidden: e.host_hidden }
+    }
+}
+/// Whether `f` is what was here under `etag`. Its link may be one that Ugot did not know as a call before.
+fn is(f: &Found, etag: &str) -> bool {
+    let plain = || { let mut f = f.clone(); f.entry.join = None; for m in &mut f.times { m.entry.join = None } f };
+    [f, &plain()].iter().any(|f| version(f) == etag || on_iphone(f) == etag)
+}
 fn item(found: Found) -> Item { Item { remote_id: found.uid.clone(), etag: version(&found), raw: None, what: What::Event { found, whole: true } } }
 
 /// Puts the times of one event together again. `from..to` is where they were looked for.
@@ -109,7 +141,7 @@ impl Calendars for OnThisMac {
         Ok(Down { all: Some(items.iter().map(|i| i.remote_id.clone()).collect()), items, sync: String::new() })
     }
     async fn up(&self, calendar: &str, p: &Push) -> Result<Up> {
-        let (k, p, store) = (calendar.to_string(), p.clone(), self.1.clone());
+        let (k, mut p, store) = (calendar.to_string(), p.clone(), self.1.clone());
         self.with(move |s| {
             // Without a version Ugot ended just after it was made, and it may lack a part.
             let new = p.remote_id.is_none() || p.etag.is_empty();
@@ -117,10 +149,14 @@ impl Calendars for OnThisMac {
             match (&p.remote_id, &theirs) {
                 (None, _) if p.gone => return Ok(Up::Done(There::default())),
                 (Some(_), None) => return Ok(if p.gone { Up::Done(There::default()) } else { Up::Clash(None) }),
-                (Some(_), Some(t)) if !new && version(t) != p.etag => return Ok(Up::Clash(theirs.map(item))),
+                (Some(_), Some(t)) if !new && !is(t, &p.etag) && !p.wrote(None, t) => return Ok(Up::Clash(theirs.map(item))),
                 _ => {}
             }
             if p.gone { return Ok(match s.put(&k, p.remote_id.as_deref(), None, None) { Ok(_) => Up::Done(There::default()), Err(e) => Up::No(e, theirs.map(item)) }) }
+            if let Some(t) = &theirs {
+                for m in p.times.iter_mut().map(|x| &mut x.moved) { m.entry = m.entry.over(t.times.iter().find(|o| o.original_start == m.original_start).map_or(&t.entry, |o| &o.entry)) }
+                p.entry = p.entry.over(&t.entry);
+            }
             if !p.entry.more.is_empty() { return Ok(Up::No(t!("The calendar of macOS keeps no single extra times.").into(), theirs.map(item))) }
             let write = || -> Result<String, String> {
                 let mut id = p.remote_id.clone();
@@ -141,7 +177,7 @@ impl Calendars for OnThisMac {
             let done = write();
             let now = |id: &str| one(s, &k, id);
             Ok(match done {
-                Ok(id) => { let f = now(&id)?; Up::Done(There { etag: f.as_ref().map(version).unwrap_or_default(), served: f.is_some_and(|f| f.entry.served), id, ..There::default() }) }
+                Ok(id) => { let f = now(&id)?; Up::Done(There { etag: f.as_ref().map(version).unwrap_or_default(), served: f.as_ref().is_some_and(|f| f.entry.served), now: f.map(item).into_iter().collect(), id, ..There::default() }) }
                 // Part of it may be there.
                 Err(e) => Up::No(e, match &p.remote_id { Some(id) => now(id)?.map(item), None => None }),
             })

@@ -1559,25 +1559,31 @@ fn a_mailbox_that_is_filled_again() {
 }
 
 /// Proton only takes mail out of Spam when it is erased there, and keeps what has a star or a label. "Forever" has to mean it, for these and no others.
+/// Also if the server is slow to say that it has given the label, or never does, and more is done here meanwhile. Then Ugot gives it once more.
 #[test]
 fn proton_deletes_for_good() {
-    let a = bridge(&[mail("s1", "Win <win@shop.dev>", "Prize", 1.0), mail("s2", "Win <win@shop.dev>", "Second prize", 2.0), mail("t1", "Bo <bo@people.dev>", "Old plan", 3.0), mail("t2", "Bo <bo@people.dev>", "Older plan", 4.0), mail("p1", "Ana <ana@people.dev>", "Lunch", 5.0)]);
-    let id = |s| a.id(s);
-    let (prize, second, plan, older, lunch) = (id("Prize"), id("Second prize"), id("Old plan"), id("Older plan"), id("Lunch"));
-    a.store.act(Action::Label(a.own("Blue")), &[plan, lunch]).unwrap();
-    a.store.act(Action::Star, &[plan]).unwrap();
-    a.store.act(Action::Spam, &[prize, second]).unwrap();
-    a.store.act(Action::Trash, &[plan, older]).unwrap();
-    a.settled("the bins");
-    let erase = |view, thread| { let ids = a.store.discarded(view, None, Some(&[thread])).unwrap().0; assert_eq!(a.store.purge(&ids).unwrap(), 1); };
-    erase(View::Spam, prize);
-    erase(View::Trash, plan);
-    a.until("the end of both", |a| a.clean() && a.server.ids("All Mail").len() == 3);
-    let kept = |path: &str| { let mut v = a.server.ids(path); v.sort(); v };
-    assert_eq!((kept("All Mail"), kept("Spam"), kept("Trash"), kept("Labels/Blue"), kept("INBOX")), (vec!["<p1@x>".into(), "<s2@x>".into(), "<t2@x>".into()], vec!["<s2@x>".into()], vec!["<t2@x>".into()], vec!["<p1@x>".into()], vec!["<p1@x>".to_string()]));
-    assert_eq!((a.subjects(View::Spam), a.subjects(View::Trash)), (vec!["Second prize".to_string()], vec!["Older plan".to_string()]));
-    a.again();
-    assert!(a.well() && a.within("Blue") == ["Lunch"]);
+    for answer in ["quick", "slow", "lost"] {
+        let a = bridge(&[mail("s1", "Win <win@shop.dev>", "Prize", 1.0), mail("s2", "Win <win@shop.dev>", "Second prize", 2.0), mail("t1", "Bo <bo@people.dev>", "Old plan", 3.0), mail("t2", "Bo <bo@people.dev>", "Older plan", 4.0), mail("p1", "Ana <ana@people.dev>", "Lunch", 5.0)]);
+        let id = |s| a.id(s);
+        let (prize, second, plan, older, lunch) = (id("Prize"), id("Second prize"), id("Old plan"), id("Older plan"), id("Lunch"));
+        match answer { "slow" => { a.server.call(json!({ "op": "pause", "command": "UID COPY", "ms": 700 })); } "lost" => { a.server.call(json!({ "op": "refuse", "command": "UID COPY", "answer": "CUT AFTER" })); } _ => {} }
+        a.store.act(Action::Label(a.own("Blue")), &[plan, lunch]).unwrap();
+        if answer != "quick" { a.until("the label", |a| !a.server.ids("Labels/Blue").is_empty()); }
+        a.store.act(Action::Star, &[plan]).unwrap();
+        a.store.act(Action::Spam, &[prize, second]).unwrap();
+        a.store.act(Action::Trash, &[plan, older]).unwrap();
+        a.settled("the bins");
+        assert!(answer == "quick" || a.server.log().iter().filter(|l| l.contains("UID COPY")).count() > 1, "{answer}");
+        let erase = |view, thread| { let ids = a.store.discarded(view, None, Some(&[thread])).unwrap().0; assert_eq!(a.store.purge(&ids).unwrap(), 1); };
+        erase(View::Spam, prize);
+        erase(View::Trash, plan);
+        a.until("the end of both", |a| a.clean() && a.server.ids("All Mail").len() == 3);
+        let kept = |path: &str| { let mut v = a.server.ids(path); v.sort(); v };
+        assert_eq!((kept("All Mail"), kept("Spam"), kept("Trash"), kept("Labels/Blue"), kept("INBOX")), (vec!["<p1@x>".into(), "<s2@x>".into(), "<t2@x>".into()], vec!["<s2@x>".into()], vec!["<t2@x>".into()], vec!["<p1@x>".into()], vec!["<p1@x>".to_string()]));
+        assert_eq!((a.subjects(View::Spam), a.subjects(View::Trash)), (vec!["Second prize".to_string()], vec!["Older plan".to_string()]));
+        a.again();
+        assert!(a.well() && a.within("Blue") == ["Lunch"]);
+    }
 }
 
 /// Mail from before the time that Ugot keeps stays on the server, and is all that is left there.
@@ -2414,8 +2420,7 @@ fn proton_a_label_comes_off_last() {
         a.settled("the change");
         let log = a.server.log().join("\n");
         assert!(log.contains("CONNECT") == answer.starts_with("CUT"), "{path} {command} {answer}: {log}");
-        // Bridge knows mail that is copied to a folder twice. The stand-in does not.
-        assert!(!a.server.ids("Archive").is_empty() && a.subjects(View::Archive) == ["Alone"], "{path} {command} {answer}: {log}");
+        assert!(a.server.ids("Archive").len() == 1 && a.subjects(View::Archive) == ["Alone"], "{path} {command} {answer}: {log}");
         assert_eq!(a.server.ids("Labels/Blue").is_empty(), answer != "NO not now", "{path} {command} {answer}: {log}");
     }
 }

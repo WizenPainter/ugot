@@ -1,11 +1,11 @@
 //! Made-up weeks for `ugot --demo`, around today: calendars of Ugot's own and of a service, which knows the guests of one event.
 
-use super::{date, moment, spot, whole};
+use super::days::{date, moment, spot, whole};
 use crate::zones::Zone;
 use chrono::Datelike;
 use std::collections::HashMap;
-use ugot_core::calendar::{sync::{Item, Remote, Source, What}, Answer, Entry, EventDraft, Found, Guest, Origin};
-use ugot_core::{actions::Action, now_ms, Address, Draft, IncomingMessage, Result, Role, Store, ThreadQuery, View};
+use crate::calendar::{sync::{Item, Remote, Source, What}, Answer, Entry, EventDraft, Found, Guest, Origin};
+use crate::{actions::Action, now_ms, Address, Draft, IncomingMessage, Result, Role, Store, ThreadQuery, View};
 
 /// `planned`: with mail that goes out or comes back on these days as well.
 pub fn fill(s: &Store, planned: bool) -> Result<()> {
@@ -26,7 +26,7 @@ pub fn fill(s: &Store, planned: bool) -> Result<()> {
     let draft = |cal: i64, title: &str, day: i32, from: i32, long: i32, repeats: &str, place: &str, guests: Vec<Guest>| {
         let all_day = long >= 1440;
         let (start, end) = if all_day { (whole(monday + day), whole(monday + day + long / 1440)) } else { let t = moment(&z, monday + day, from); (t, t + i64::from(long) * 60_000) };
-        EventDraft { calendar_id: cal, title: title.into(), start, end, all_day, zone: if all_day { String::new() } else { z.id.clone() }, place: place.into(), notes: String::new(), repeats: repeats.into(), guests, alerts: if all_day { vec![] } else { vec![10] }, free: false }
+        EventDraft { calendar_id: cal, title: title.into(), start, end, all_day, zone: if all_day { String::new() } else { z.id.clone() }, place: place.into(), notes: String::new(), repeats: repeats.into(), guests, alerts: if all_day { vec![] } else { vec![10] }, free: false, ..Default::default() }
     };
     let call = "https://meet.ugotmai.co/demo-studio";
     let mut ids = HashMap::new();
@@ -52,7 +52,8 @@ pub fn fill(s: &Store, planned: bool) -> Result<()> {
     for p in s.calendar_uploads(clients)? { s.went_up(&p, &format!("made-{}", p.id), "1", None, ids.get("Call with Priya") == Some(&p.id), &[])? }
     let came = |name: &str, d: EventDraft| Item { remote_id: name.into(), etag: "1".into(), raw: None, what: What::Event { found: Found { uid: format!("{name}@example.com"), entry: Entry::new(d), times: vec![] }, whole: true } };
     let host = Guest { organizer: true, ..guest("Tom Becker", "tom@becker.example", Answer::Yes) };
-    s.came_down(clients, &[came("budget", draft(clients, "Budget review", 3, 840, 60, "", "Room 1", vec![host, guest("Alex Rivera", me, Answer::Waiting)]))], None, "")?;
+    s.came_down(clients, &[came("budget", draft(clients, "Budget review", 3, 840, 60, "", "Room 1", vec![host.clone(), guest("Alex Rivera", me, Answer::Waiting)])),
+        came("talk", draft(clients, "Evening talk", 2, 1140, 90, "", "Town hall", vec![host, guest("Alex Rivera", me, Answer::No)]))], None, "")?;
     s.came_down(holidays, &[came("holiday", EventDraft { free: true, ..draft(holidays, "Town holiday", 4, 0, 1440, "", "", vec![]) })], None, "")?;
     if !planned { return Ok(()) }
 
@@ -64,7 +65,7 @@ pub fn fill(s: &Store, planned: bool) -> Result<()> {
     if let Some(t) = threads.get(6) { s.act(Action::Snooze(moment(&z, monday + 9, 480)), &[t.id])?; }
     let folder_id = s.folders(account_id)?.iter().find(|f| f.role == Role::Sent).map_or(0, |f| f.id);
     let sent = IncomingMessage { account_id, folder_id, uid: 90_000, role: Role::Sent, seen: true, flagged: false, message_id: "<demo-offer@example.com>".into(), references: vec![], subject: "Offer for the stairs".into(), from: Address::new("Alex Rivera", "alex@example.com"), reply_to: vec![],
-        to: vec![Address::new("Carla Ruiz", "carla@ruiz.example")], cc: vec![], bcc: vec![], date: now_ms() - 2 * super::MS, text: "Here is the offer. Does the date suit you?".into(), html: String::new(), attachments: vec![], category: None, unsubscribe: None, list_id: false, bulk: false, extra: Default::default() };
+        to: vec![Address::new("Carla Ruiz", "carla@ruiz.example")], cc: vec![], bcc: vec![], date: now_ms() - 2 * super::days::MS, text: "Here is the offer. Does the date suit you?".into(), html: String::new(), attachments: vec![], category: None, unsubscribe: None, list_id: false, bulk: false, extra: Default::default() };
     if let Some(t) = s.ingest(&sent)?.and_then(|id| s.message(id).ok().flatten()) { s.remind(t.thread_id, moment(&z, monday + 11, 540))?; }
     // Two invitations: one from its host, and one whose sender is somebody else and claims to change an event that is here.
     let inbox = s.folders(account_id)?.iter().find(|f| f.role == Role::Inbox).map_or(0, |f| f.id);

@@ -96,7 +96,7 @@ unsafe fn shown(e: &EKEvent) -> Shown {
     let served = hosts && e.attendees().iter().flat_map(|a| a.to_vec()).any(|p| !p.isCurrentUser());
     let detached = e.isDetached();
     let original = e.occurrenceDate().map_or(from, |d| ms(&d));
-    let draft = EventDraft { calendar_id: 0, title: e.title().to_string(), start, end, all_day, zone: if all_day { String::new() } else { zone }, place, notes, repeats: if detached { String::new() } else { repeats }, guests, alerts, free: e.availability().0 == 1 };
+    let draft = EventDraft { calendar_id: 0, title: e.title().to_string(), start, end, all_day, zone: if all_day { String::new() } else { zone }, place, notes, repeats: if detached { String::new() } else { repeats }, guests, alerts, free: e.availability().0 == 1, ..Default::default() };
     Shown { id: name(e), original_start: if all_day { day_of(original) * DAY * 1000 } else { original }, detached, entry: Entry { join, me, served, host_hidden, cancelled: e.status().0 == 3, ..Entry::new(draft) } }
 }
 unsafe fn made_rule(text: &str) -> Option<Retained<EKRecurrenceRule>> {
@@ -152,7 +152,9 @@ impl SystemCalendars for EventKit {
                 if EKEventStore::class().instance_method(sel!(requestFullAccessToEventsWithCompletion:)).is_some() { s.requestFullAccessToEventsWithCompletion(p) } else { #[allow(deprecated)] s.requestAccessToEntityType_completion(EKEntityType::Event, p) }
             }
         });
-        let _ = rx.recv_timeout(Duration::from_secs(600));
+        let yes = rx.recv_timeout(Duration::from_secs(600)).unwrap_or(false);
+        // The answer comes before the status knows of it: on iOS that still says "not asked" for a moment.
+        for _ in 0..30 { if !yes || access() == Access::Allowed { break } std::thread::sleep(Duration::from_millis(100)) }
         // One that was opened before the answer sees nothing.
         *self.store.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match access() { Access::NotAsked => Access::Refused, a => a }

@@ -15,6 +15,22 @@ pub enum Freq { Daily, Weekly, Monthly, Yearly }
 /// The last moment, or the last whole day in the event's own zone, or what the clocks there show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Until { Moment(i64), Day(i64), Local(i64) }
+impl Until {
+    /// The last day, by these clocks, on which a series that began at `start` can still be on: where the end lies before its hour, that is the
+    /// day before. Microsoft and people count in days, and the whole day is in it.
+    pub fn last(self, start: i64, z: &TimeZone) -> i64 {
+        let begin = local(start, z);
+        let time = begin.rem_euclid(DAY);
+        let day = match self {
+            Until::Day(d) => d,
+            Until::Local(s) => (s - time).div_euclid(DAY),
+            Until::Moment(ms) => { let d = local(ms, z).div_euclid(DAY); if moment(d * DAY + time, z).is_some_and(|t| t > ms) { d - 1 } else { d } }
+        };
+        day.max(begin.div_euclid(DAY))
+    }
+    /// All of that day is in it, whatever the hour.
+    pub fn through(day: i64, all_day: bool, z: &TimeZone) -> Self { if all_day { Until::Day(day) } else { moment((day + 1) * DAY, z).map_or(Until::Day(day), |t| Until::Moment(t - 1000)) } }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
@@ -22,6 +38,9 @@ pub struct Rule {
     /// Which one in the month or year, 0 for all, and the weekday from Monday, 0.
     pub by_day: Vec<(i32, u8)>, pub by_month_day: Vec<i32>, pub by_month: Vec<u32>, pub by_set_pos: Vec<i32>, pub week_start: u8,
 }
+
+/// Whether the two do not end alike, however they are written.
+pub(crate) fn ends_elsewhere(a: &str, b: &str) -> bool { let end = |r: &str| Rule::parse(r).map(|r| (r.count, r.until)); end(a) != end(b) }
 
 const DAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 

@@ -166,7 +166,7 @@ fn busy_weeks(s: &Store) -> ugot_core::Result<()> {
     for day in monday - 7..monday + 21 {
         for i in 0..if (day - monday).rem_euclid(7) < 5 { 13 } else { 7 } {
             let start = moment(&z, day, 8 * 60 + dice.of(44) as i32 * 15);
-            s.add_event(&EventDraft { calendar_id: cals[i % 3], title: dice.words(3), start, end: start + (1 + dice.of(7) as i64) * 900_000, zone: z.id.clone(), place: if i % 3 == 0 { dice.words(2) } else { String::new() }, all_day: false, notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false })?;
+            s.add_event(&EventDraft { calendar_id: cals[i % 3], title: dice.words(3), start, end: start + (1 + dice.of(7) as i64) * 900_000, zone: z.id.clone(), place: if i % 3 == 0 { dice.words(2) } else { String::new() }, all_day: false, notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false, ..Default::default() })?;
             if (monday..monday + 7).contains(&day) { n += 1 }
         }
     }

@@ -4,7 +4,7 @@ use std::{path::Path, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::broadcast;
 
 /// Each step brings the database one version further. Never change one that has shipped.
-const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql")];
+const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql"), include_str!("known.sql")];
 
 /// For so long at least, and so many looks a minute or more apart that find nothing more, mail that is missing after a folder began anew is
 /// waited for. Proton Mail Bridge can take hours to fill its folders.
@@ -328,6 +328,8 @@ fn migrate(c: &Connection) -> Result<()> {
     for step in STEPS.iter().skip(v as usize) { tx.execute_batch(step)?; }
     // A new database has no mail yet.
     if (1..11).contains(&v) { reindex(&tx)? }
+    // Before that there were no calendars.
+    if v == 14 { crate::calendar::known::heal(&tx)? }
     tx.pragma_update(None, "user_version", STEPS.len() as i64)?;
     tx.commit()?;
     Ok(())

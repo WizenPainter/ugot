@@ -81,7 +81,7 @@ const NAMES: &[(&str, &str)] = &[
     ("composer::SendNow", mark("Send")), ("composer::SendArchive", mark("Send and archive")), ("composer::Leave", mark("Save as a draft and close")), ("composer::MakeLink", mark("Link")), ("composer::Bullets", mark("List")), ("composer::Numbers", mark("Numbered list")), ("composer::QuoteLines", mark("Quote")), ("composer::NewLine", mark("Go on with the list on a new line")),
     ("palette::Up", mark("Line above")), ("palette::Down", mark("Line below")), ("palette::Choose", mark("Do it")), ("palette::Back", mark("One step back, or close")), ("palette::Erase", mark("One step back, when nothing is typed")),
     ("recipients::Up", mark("Name above")), ("recipients::Down", mark("Name below")), ("recipients::Take", mark("Take this name")), ("recipients::Next", mark("Take this name and go on")), ("recipients::Erase", mark("Remove the last one, when nothing is typed")), ("recipients::Shut", mark("Close the list of names")),
-    ("person::Close", mark("Close the card")), ("connect::Back", mark("One step back, or close")), ("phone::Back", mark("One step back, or close")), ("settings::Leave", mark("Close")), ("sidebar::Cancel", mark("Leave the name as it was")), ("find::CloseFind", mark("Close")), ("naming::Forget", mark("Leave without an event")), ("find::Do", mark("Find previous")),
+    ("person::Close", mark("Close the card")), ("connect::Back", mark("One step back, or close")), ("phone::Back", mark("One step back, or close")), ("settings::Leave", mark("Close")), ("sidebar::Cancel", mark("Leave the name as it was")), ("find::CloseFind", mark("Close")), ("naming::Forget", mark("Leave without an event")), ("naming::More", mark("All details")), ("find::Do", mark("Find previous")),
 ];
 const GROUPS: &[(&str, &str)] = &[("ugot", mark("Window")), ("composer", mark("While writing")), ("naming", mark("While naming an event")), ("palette", mark("In the command palette")), ("person", mark("On a person’s card")), ("recipients", mark("In To, Cc and Bcc")), ("find", mark("In the find field")), ("settings", mark("In Settings")), ("sidebar", mark("While renaming in the sidebar")), ("connect", mark("While adding an account")), ("phone", mark("While setting up a phone"))];
 
@@ -214,7 +214,8 @@ pub fn judge(row: &Row, keys: &str) -> Verdict {
     if MAC && keys.split(' ').any(|k| MACOS.contains(&k)) { return Verdict::No(t!("macOS keeps this key for itself, so Ugot would never get it.")) }
     const OTHERS: &[&str] = &["alt-tab", "alt-shift-tab", "alt-escape", "alt-space", "alt-f4", "cmd-escape", "cmd-shift-escape", "cmd-alt-delete"];
     if !MAC && keys.split(' ').any(|k| OTHERS.contains(&k) || split(k).0.contains("ctrl-")) { return Verdict::No(t!("Usually this system keeps this key for itself, so Ugot would never get it.")) }
-    if keys.split(' ').any(|k| ["cmd-c", "cmd-x", "cmd-v"].contains(&k)) { return Verdict::No(t!("This key copies, cuts or pastes.")) }
+    // On the calendar they copy, cut and paste events.
+    if !row.usual.iter().any(|u| u == keys) && keys.split(' ').any(|k| ["cmd-c", "cmd-x", "cmd-v"].contains(&k)) { return Verdict::No(t!("This key copies, cuts or pastes.")) }
     let usual = row.usual.iter().any(|u| u == keys);
     let text = row.in_text();
     let wide = row.spots(keys).contains(&"Ugot") || row.spots(keys).contains(&"") || text;

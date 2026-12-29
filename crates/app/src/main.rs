@@ -12,11 +12,11 @@ mod app;
 mod background;
 #[cfg(feature = "bench")]
 mod bench;
-mod calendar;
+/// What the calendar is about, apart from drawing it, is shared with the iPhone.
+mod calendar { pub use ugot_core::calendar::{days::*, demo, typed}; }
 mod commands;
 mod demo;
 mod files;
-mod format;
 mod fresh;
 mod fuzzy;
 mod html;
@@ -43,17 +43,15 @@ mod updates;
 mod views;
 #[cfg_attr(not(target_os = "macos"), path = "web/drawn.rs")]
 mod web;
-mod when;
-mod who;
 mod window;
 mod words;
-mod zones;
 
+use ugot_core::{format, when, who, zones};
 use ugot_core::{secrets, KeychainSecrets, MemorySecrets, SecretStore, Store};
 use gpui_kit::*;
 use std::{borrow::Cow, sync::Arc};
 
-gpui_kit::assets::icon_assets!(Icons, [Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download]);
+gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus]);
 
 /// The app's icons, then those the components draw themselves.
 struct Assets;

@@ -1,11 +1,11 @@
 //! An event in one line: "Lunch with Ana tomorrow 1pm 45m", "Call Ken fri 9am singapore time for 30 min". The time
 //! may stand anywhere in it. `when` reads that, so it works in every language of the app, and the rest is the title.
 
-use crate::calendar::{moment, spot, whole, DAY};
+use crate::calendar::days::{moment, spot, whole, DAY};
 use crate::when::{self, AT_WORK};
 use crate::zones::{self, plain, Zone};
 use chrono::{Datelike, Weekday};
-use ugot_core::now_ms;
+use crate::now_ms;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed { pub title: String, pub start: i64, pub end: i64, pub all_day: bool, /// Where the clock hangs, if a place was named.
@@ -16,6 +16,8 @@ pub struct Typed { pub title: String, pub start: i64, pub end: i64, pub all_day:
 
 /// Without a length, in minutes.
 pub const USUAL: i32 = 60;
+/// The same as the user wants it.
+pub fn usual() -> i32 { super::habits::now().length }
 const MINUTES: &[&str] = &["m", "min", "mins", "min.", "minute", "minutes", "minuten", "minuti", "minutos", "minuto", "分", "分钟", "分鐘", "분"];
 const HOURS: &[&str] = &["h", "hr", "hrs", "hour", "hours", "std", "std.", "stunde", "stunden", "heure", "heures", "hora", "horas", "ora", "ore", "小时", "小時", "時間", "시간"];
 const FOR: &[&str] = &["for", "fur", "pendant", "durante", "por", "per", "for a"];
@@ -60,6 +62,18 @@ fn length(s: &str, w: &[(usize, usize)]) -> Option<(usize, i32, bool)> {
     let (_, m) = rest.split_once('h')?;
     let m: i32 = m.trim_end_matches("min").trim_end_matches('m').parse().ok().filter(|m| *m < 60)?;
     Some((1, n as i32 * 60 + m, true))
+}
+
+const DAYS: &[&str] = &["d", "day", "days", "tag", "tage", "tagen", "jour", "jours", "dia", "dias", "giorno", "giorni", "日", "天", "일"];
+const WEEKS: &[&str] = &["w", "week", "weeks", "woche", "wochen", "semaine", "semaines", "semana", "semanas", "settimana", "settimane", "週間", "週", "周", "주"];
+/// A length alone, from minutes to weeks: "25 min", "3 hours", "2 days".
+pub fn minutes(text: &str) -> Option<i32> {
+    let w = words(text);
+    if let Some((_, m, _)) = length(text, &w).filter(|l| l.0 == w.len()) { return Some(m) }
+    let t = plain(text).replace(' ', "");
+    let (n, unit) = t.split_at(t.find(|c: char| !c.is_ascii_digit())?);
+    let n: i32 = n.parse().ok().filter(|n| *n < 100)?;
+    Some(n * if DAYS.contains(&unit) { DAY } else if WEEKS.contains(&unit) { 7 * DAY } else { return None })
 }
 
 /// Hours and minutes, and whether am or pm was said.
@@ -167,19 +181,28 @@ pub fn read(text: &str, now: i64, slot: i64, theirs: Option<&Zone>, here: &Zone)
             break
         }
     }
-    let minutes = i64::from(long.unwrap_or(USUAL)) * 60_000;
+    let minutes = i64::from(long.unwrap_or_else(usual)) * 60_000;
     let Some(t) = t else { return vec![Typed { title: s, start: slot, end: slot + minutes, all_day: false, zone: None, ask: None, repeats: rule.into(), offered: true, sized: long.is_some() }] };
     let title = cut(&s, t.from, t.to);
     let title = title.trim_matches([',', ';', ' ', '，', '、']).to_string();
     t.found.into_iter().map(|f| {
         let z = f.zone.as_ref().unwrap_or(here);
         let (mut day, minute) = spot(z, f.at);
-        if rule.contains("BYDAY") { while matches!(crate::calendar::date(day).weekday(), Weekday::Sat | Weekday::Sun) { day += 1 } }
+        if rule.contains("BYDAY") { while matches!(crate::calendar::days::date(day).weekday(), Weekday::Sat | Weekday::Sun) { day += 1 } }
         // A day alone is a whole day, and with a length it begins as work does.
         let all_day = t.all_day && long.is_none();
         let start = if all_day { whole(day) } else { moment(z, day, minute) };
         Typed { title: title.clone(), start, end: if all_day { whole(day + 1) } else { start + minutes }, all_day, zone: f.zone.filter(|_| !all_day), ask: f.ask, repeats: rule.into(), offered: false, sized: long.is_some() }
     }).collect()
+}
+/// The same for one who looks at a certain day: what names no day is on that one, and what names no hour either begins as work does.
+pub fn on(text: &str, now: i64, day: i32, here: &Zone) -> Vec<Typed> {
+    let from_now = when::english(text).split(' ').any(|w| matches!(w, "today" | "tonight" | "tomorrow" | "in" | "now"));
+    let slot = moment(here, day, 540);
+    let at = |d: i32| read(text, moment(here, d, 0), slot, None, here);
+    let (a, b) = (at(day), at(day - 3));
+    // It moves along with the day it is asked on, so no day was named.
+    if !from_now && a.first().zip(b.first()).is_some_and(|(a, b)| spot(here, a.start).0 - spot(here, b.start).0 == 3) { a } else { read(text, now, slot, None, here) }
 }
 /// Another time for an event that begins at `start`: an hour alone is on its day, a weekday in its week. Without a length it keeps its own.
 pub fn change(text: &str, now: i64, start: i64, end: i64, here: &Zone, week: Weekday) -> Vec<Typed> {
@@ -189,7 +212,7 @@ pub fn change(text: &str, now: i64, start: i64, end: i64, here: &Zone, week: Wee
     let all = if from_now { read(text, now, start, None, here) } else {
         let (a, b) = (at(day), at(day - 3));
         // It moves along with the day it is asked on, so no day was named; a weekday stays or jumps by a week. On a Monday, Monday is the next one.
-        if a.first().zip(b.first()).is_some_and(|(a, b)| spot(here, a.start).0 - spot(here, b.start).0 == 3) { a } else { at(crate::calendar::week_of(day, week) - 1) }
+        if a.first().zip(b.first()).is_some_and(|(a, b)| spot(here, a.start).0 - spot(here, b.start).0 == 3) { a } else { at(crate::calendar::days::week_of(day, week) - 1) }
     };
     all.into_iter().map(|t| if t.sized || t.all_day { t } else { Typed { end: t.start + (end - start), ..t } }).collect()
 }
@@ -211,7 +234,7 @@ mod tests {
         let z = Zone::here();
         all.into_iter().map(|t| {
             let w = t.zone.clone().unwrap_or(z.clone());
-            let when = if t.all_day { crate::calendar::date(crate::calendar::whole_day(t.start)).format("%m-%d all day").to_string() } else { format!("{} +{}", w.clock(t.start).format("%m-%d %H:%M"), (t.end - t.start) / 60_000) };
+            let when = if t.all_day { crate::calendar::days::date(crate::calendar::days::whole_day(t.start)).format("%m-%d all day").to_string() } else { format!("{} +{}", w.clock(t.start).format("%m-%d %H:%M"), (t.end - t.start) / 60_000) };
             format!("{}|{when}{}{}{}", t.title, t.zone.map_or(String::new(), |z| format!(" {}", z.name)), if t.repeats.is_empty() { String::new() } else { format!(" {}", t.repeats) }, if t.offered { " offered" } else { "" })
         }).collect()
     }

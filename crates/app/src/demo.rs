@@ -107,6 +107,40 @@ pub fn breathe(s: &Store, accounts: &[Account]) {
     for a in accounts { if s.health(a.id).receiving.ok_at.is_some_and(|t| now_ms() - t > 120_000) { let _ = s.update_health(a.id, |h| if h.receiving.state == State::Ok { h.receiving.ok_at = Some(now_ms()) } else if h.receiving.trouble.is_some() { h.receiving.next_try = Some(now_ms() + 40_000) }); } }
 }
 
+/// For the window tests: series of other people on two CalDAV servers, one that is known to write to the host and one that nobody knows yet, a
+/// private event, and a calendar of this Mac, which keeps nothing private. The first server answers after a moment.
+#[cfg(feature = "driver")]
+fn club(s: &Store) -> Result<()> {
+    use ugot_core::{calendar::{days::{date, moment, spot}, repeats::write_time, sync::{Item, Remote, Source, What}, Answer, Entry, EventDraft, Found, Guest, Origin}, zones::Zone};
+    let z = Zone::here();
+    let monday = { let t = spot(&z, now_ms()).0; t - chrono::Datelike::weekday(&date(t)).num_days_from_monday() as i32 };
+    let draft = |calendar_id, title: &str, day: i32, minute: i32| { let start = moment(&z, monday + day, minute); EventDraft { calendar_id, title: title.into(), start, end: start + 3_600_000, zone: z.id.clone(), ..Default::default() } };
+    s.add_event(&EventDraft { private: true, ..draft(s.calendars()?[0].id, "Doctor", 1, 840) })?;
+    let source = |origin, title: &str, username: &str| s.save_calendar_source(&Source { id: 0, origin, account_id: None, title: title.into(), address: format!("https://{title}.example/"), username: username.into(), secret: String::new(), mails: false, checked_at: None, error: None });
+    let found = |id, name: &str, color| s.found_calendars(id, &[Remote { remote_id: name.into(), name: name.into(), color: Some(color), writable: true }]).map(|k| k[0].id);
+    found(source(Origin::System, "mac", "")?.id, "On this Mac", 0x0EA5E9)?;
+    let mut known = 0;
+    for (club, name, title, minute, color) in [("evenings", "Evenings", "Reading group", 1020, 0x7C3AED), ("choir", "Choir", "Rehearsal", 1200, 0xDB2777)] {
+        let (me, host) = (format!("alex@{club}.example"), format!("ann@{club}.example"));
+        let src = source(Origin::CalDav, club, &me)?;
+        let k = found(src.id, name, color)?;
+        if club == "evenings" { s.server_serves(src.id, true)?; known = k }
+        let guest = |name: &str, email: &str, organizer| Guest { email: email.into(), name: name.into(), answer: Answer::Yes, organizer };
+        let d = EventDraft { repeats: "FREQ=DAILY;COUNT=30".into(), guests: vec![guest("Ann Berg", &host, true), guest("Alex Rivera", &me, false)], ..draft(k, title, -7, minute) };
+        let at = |t: i64| write_time(t / 1000);
+        let raw = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//club//EN", "BEGIN:VEVENT", &format!("UID:{club}@example"), &format!("DTSTART:{}Z", at(d.start)), &format!("DTEND:{}Z", at(d.end)), &format!("SUMMARY:{title}"), "RRULE:FREQ=DAILY;COUNT=30",
+            &format!("ORGANIZER;CN=Ann Berg:mailto:{host}"), &format!("ATTENDEE;CN=Ann Berg;PARTSTAT=ACCEPTED:mailto:{host}"), &format!("ATTENDEE;CN=Alex Rivera;PARTSTAT=ACCEPTED:mailto:{me}"), "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
+        let entry = Entry { me: Some(me), ..Entry::new(d) };
+        s.came_down(k, &[Item { remote_id: format!("{club}.ics"), etag: "1".into(), raw: Some(raw), what: What::Event { found: Found { uid: format!("{club}@example"), entry, times: vec![] }, whole: true } }], None, "")?;
+    }
+    let s = s.clone();
+    std::thread::spawn(move || while let Ok(all) = s.calendar_uploads(known) {
+        for p in all { let name = p.remote_id.clone().unwrap_or_else(|| format!("new-{}", p.id)); if s.went_up(&p, &name, "2", None, false, &[]).is_err() { return } }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    });
+    Ok(())
+}
+
 /// `ugot --demo offline|outage|signin|busy|sending|fetching`: what trouble looks like.
 pub fn trouble(s: &Store, what: &str) -> Result<()> {
     let (accounts, now) = (s.accounts()?, now_ms());
@@ -132,6 +166,8 @@ pub fn trouble(s: &Store, what: &str) -> Result<()> {
             s.send_postponed(a, now + 38_000, "could not reach smtp.example.com: timed out")?;
             s.send_failed(b, "Nothing was sent, because the server refused marta@example.com: 550 No such user")?;
         }
+        #[cfg(feature = "driver")]
+        "club" => club(s)?,
         "fetching" => { s.update_health(hotmail.id, |h| { h.receiving = Default::default(); h.receiving.state = State::Fetching; h.progress = Some((125, 840)) })?; }
         _ => {
             s.add_incident(Incident { at: min(95), account_id: Some(gmail.id), sending: false, state: State::Busy, detail: Some("Too many connections".into()) })?;

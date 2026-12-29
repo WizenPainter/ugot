@@ -9,12 +9,13 @@ mod eventkit;
 pub(crate) mod google;
 pub(crate) mod graph;
 pub(crate) mod link;
+pub mod share;
 pub mod system;
 
 use crate::{jmap::is_safe, lock, one_line, trust::Judge, Engine, Error, Result, Shared};
 use reqwest::{header, Method, StatusCode};
 use std::{collections::{HashMap, HashSet}, future::Future, sync::Arc, time::{Duration, Instant}};
-use ugot_core::{calendar::{invitations::MAX_INVITATION, sync::{Item, Push, Remote, Source}, Answer as Reply, EventUndo, Invitation, InvitationState, Origin}, AuthKind, Draft, Event, OAuthClient, Provider, Store};
+use ugot_core::{calendar::{invitations::MAX_INVITATION, sync::{Item, Push, Remote, Source}, Answer as Reply, Calendar, EventUndo, Found, Invitation, InvitationState, Origin}, AuthKind, Draft, Event, OAuthClient, Provider, Store};
 use url::Url;
 
 pub use caldav::CalendarServer;
@@ -31,7 +32,11 @@ pub(crate) enum Up {
 }
 #[derive(Debug, Default)]
 pub(crate) struct There { pub id: String, pub etag: String, pub raw: Option<String>, pub served: bool, /// Single times: start by the rule, name, version.
-    pub times: Vec<(i64, String, String)> }
+    pub times: Vec<(i64, String, String)>,
+    /// How the event is there now, for the link of its online meeting, and why it has none.
+    pub made: Option<Found>, pub trouble: Option<String>,
+    /// All that was sent, as the service has it now.
+    pub now: Vec<Item> }
 #[derive(Debug, Default)]
 pub(crate) struct Down { pub items: Vec<Item>, /// The names of everything there is, if this was all of it.
     pub all: Option<HashSet<String>>, pub sync: String }
@@ -42,6 +47,10 @@ pub(crate) trait Calendars: Sync {
     fn up(&self, calendar: &str, p: &Push) -> impl Future<Output = Result<Up>> + Send;
 }
 
+/// How long to wait each time for a link that the service has promised.
+const PROMISED: [u64; 4] = [300, 700, 1500, 2500];
+async fn moment(ms: u64) { tokio::time::sleep(Duration::from_millis(ms)).await }
+
 /// Everything of one source, once: what was changed here first.
 pub(crate) async fn step(store: &Store, source: &Source, s: &impl Calendars) -> Result<()> {
     let list = s.list().await?;
@@ -49,8 +58,13 @@ pub(crate) async fn step(store: &Store, source: &Source, s: &impl Calendars) -> 
     for k in store.found_calendars(source.id, &list)? {
         let r = async {
             for p in store.calendar_uploads(k.id)? {
+                let Some(p) = store.about_to_send(&p)? else { continue };
                 match s.up(&k.remote_id, &p).await? {
-                    Up::Done(t) => store.went_up(&p, &t.id, &t.etag, t.raw.as_deref(), t.served, &t.times)?,
+                    Up::Done(t) => {
+                        store.went_up(&p, &t.id, &t.etag, t.raw.as_deref(), t.served, &t.times)?;
+                        if p.meets() && !p.gone { store.meeting_answered(&p, t.made.as_ref(), t.trouble.map(|w| one_line(&w, 300)).as_deref())? }
+                        if !p.gone { store.confirmed(&p, &t.now)? }
+                    }
                     Up::Clash(theirs) => store.lost_to(&p, theirs.as_ref())?,
                     Up::No(why, theirs) => store.turned_down(&p, theirs.as_ref(), &one_line(&why, 300))?,
                 }
@@ -137,7 +151,7 @@ impl Shared {
     async fn step_calendar(&self, s: &Source) -> Result<()> {
         let store = &self.store;
         match s.origin {
-            Origin::CalDav => { let password = self.secret_of(s)?; step(store, s, &caldav::CalDav::new(&s.address, &s.username, &password).await?).await }
+            Origin::CalDav => { let password = self.secret_of(s)?; let dav = caldav::CalDav::new(&s.address, &s.username, &password).await?; store.server_serves(s.id, dav.serves)?; step(store, s, &dav).await }
             Origin::Link => { let link = self.secret_of(s)?; step(store, s, &link::Link::new(&link, &s.title, self.services.any_address)?).await }
             Origin::System => step(store, s, &system::OnThisMac(self.services.system.clone(), store.clone())).await,
             Origin::Google | Origin::Microsoft => {
@@ -151,6 +165,8 @@ impl Shared {
             Origin::Ugot => Ok(()),
         }
     }
+    /// Sharing does not wait until the sync is through.
+    fn sharing_turn(&self, k: &Calendar) -> Arc<tokio::sync::Mutex<()>> { self.calendar_turn(-1 - k.source_id.unwrap_or(0)) }
     fn calendar_turn(&self, id: i64) -> Arc<tokio::sync::Mutex<()>> { lock(&self.calendar_turns).entry(id).or_default().clone() }
     async fn look_at_calendar(&self, s: &Source) -> Result<()> {
         // One at a time, whoever asked.
@@ -168,7 +184,7 @@ impl Shared {
         let new = self.store.save_calendar_source(&s)?;
         let old = known.iter().find(|k| k.id == new.id);
         // The same one again: its old secret is of no use now.
-        if let Some(old) = old { if old.secret != new.secret && !old.secret.is_empty() { tokio::task::block_in_place(|| self.secrets.delete(&old.secret))?; } self.tokens.forget_calendar(new.id); }
+        if let Some(old) = old { if old.secret != new.secret { self.forget_secrets(old)? } self.tokens.forget_calendar(new.id); }
         let r = self.look_at_calendar(&new).await;
         if r.is_err() && old.is_none() { self.forget_calendars(std::slice::from_ref(&new))?; }
         r?;
@@ -178,8 +194,13 @@ impl Shared {
         for s in all {
             self.store.remove_calendar_source(s.id)?;
             self.tokens.forget_calendar(s.id);
-            if !s.secret.is_empty() { tokio::task::block_in_place(|| self.secrets.delete(&s.secret))?; }
+            self.forget_secrets(s)?;
         }
+        Ok(())
+    }
+    fn forget_secrets(&self, s: &Source) -> Result<()> {
+        if s.secret.is_empty() { return Ok(()) }
+        tokio::task::block_in_place(|| { if s.origin == Origin::Google { self.secrets.delete(&s.sharing_key())? } self.secrets.delete(&s.secret) })?;
         Ok(())
     }
 }

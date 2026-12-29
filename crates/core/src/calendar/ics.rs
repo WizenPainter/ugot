@@ -1,10 +1,10 @@
 //! Calendar files (iCalendar, RFC 5545): read, written, and changed in place so that what Ugot does not know stays in them.
 //! They come from strangers. Whatever arrives, the result is bounded and nothing here may panic or loop.
 
-use super::{repeats::{stamp, write_day, write_time, Freq, Rule, Series, Until, WORK}, zones::{self, days, local, moment, DAY}, Answer, Entry, EventDraft, Found, Guest, Moved};
+use super::{repeats::{ends_elsewhere, stamp, write_day, write_time, Freq, Rule, Series, Until, WORK}, zones::{self, days, local, moment, DAY}, Answer, Entry, EventDraft, Found, Guest, Moved};
 use crate::{actions::valid_email, now_ms, Error, Result};
 use jiff::{tz::TimeZone, Timestamp};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MAX_FILE: usize = 30 << 20;
 pub const MAX_EVENTS: usize = 50_000;
@@ -78,7 +78,7 @@ fn short(s: &str) -> String { plain(s, 2000).split_whitespace().collect::<Vec<_>
 impl Part {
     fn new(name: &str) -> Self { Self { name: name.into(), ..Self::default() } }
     pub fn line(&self, name: &str) -> Option<&Line> { self.lines.iter().find(|l| l.name == name) }
-    fn text(&self, name: &str) -> &str { self.line(name).map_or("", |l| l.value.trim()) }
+    pub(super) fn text(&self, name: &str) -> &str { self.line(name).map_or("", |l| l.value.trim()) }
     pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Part> { self.parts.iter().filter(move |p| p.name == name) }
     fn write_to(&self, out: &mut String) {
         Line::new("BEGIN", self.name.as_str()).write(out);
@@ -218,39 +218,31 @@ fn guest(l: &Line, organizer: bool) -> Option<Guest> {
     Some(Guest { email, name, answer, organizer })
 }
 
-/// A link to join a call. Only from services that are known for it, because it becomes a button.
-pub fn join_link<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    const CALLS: [&str; 17] = ["meet.google.com/", "zoom.us/j/", "zoom.us/my/", "zoom.us/w/", "zoomgov.com/j/", "teams.microsoft.com/l/meetup-join", "teams.microsoft.com/meet/", "teams.live.com/meet/", "webex.com/", "whereby.com/", "meet.jit.si/", "facetime.apple.com/join", "chime.aws/", "gotomeeting.com/join", "bluejeans.com/", "meet.proton.me/", "meet.ugotmai.co/"];
-    for t in texts {
-        for (i, _) in t.match_indices("https://").take(200) {
-            let url: &str = t[i..].split(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '\\')).next().unwrap_or_default().trim_end_matches(['.', ',', ';']);
-            let (host, path) = url[8..].split_once('/').unwrap_or((&url[8..], ""));
-            if url.len() > 2000 || host.contains(['@', ':']) { continue }
-            let ours = |c: &&str| { let (h, p) = c.split_once('/').unwrap_or((c, "")); (host == h || host.strip_suffix(h).is_some_and(|r| r.ends_with('.'))) && path.starts_with(p) && path.len() > p.len().max(1) };
-            if CALLS.iter().any(|c| ours(&c)) { return Some(url.into()) }
-        }
-    }
-    None
-}
+pub use super::meetings::link as join_link;
 
-/// One VEVENT, and which time of a repeating one it stands for.
-fn event(p: &Part, z: &mut Zones) -> Option<(Entry, Option<(i64, bool)>)> {
+/// Whether a series is of whole days, the second of the day that it starts at, and by which clock.
+type Shape = (bool, i64, TimeZone);
+fn shape(start: i64, all_day: bool, zone: &str) -> Shape { let z = zones::zone(zone).unwrap_or(TimeZone::UTC); (all_day, if all_day { 0 } else { local(start, &z).rem_euclid(DAY) }, z) }
+/// One VEVENT, and which time of a repeating one it stands for. `series`: the one that it belongs to, where that is known. A single time may
+/// be a whole day in a series with hours, or the other way round, and still has the name that the series gives it.
+fn event(p: &Part, z: &mut Zones, series: Option<&Shape>) -> Option<(Entry, Option<i64>)> {
     let first = p.line("DTSTART")?;
     let (start, all_day, zone) = when(first, &first.value, z)?;
     let end = p.line("DTEND").and_then(|l| when(l, &l.value, z)).filter(|e| e.1 == all_day).map(|e| e.0)
         .or_else(|| duration(p.text("DURATION")).map(|d| start + d * 1000)).unwrap_or(if all_day { start + DAY * 1000 } else { start });
     let end = end.max(if all_day { start + DAY * 1000 } else { start });
+    let end_zone = p.line("DTEND").filter(|_| !all_day).and_then(|l| when(l, &l.value, z)).map(|w| w.2).filter(|n| !n.is_empty() && *n != zone).unwrap_or_default();
     let zoned = zones::zone(&zone).unwrap_or(TimeZone::UTC);
+    let own = shape(start, all_day, &zone);
     // A day alone means the time of the event on that day.
-    let time = if all_day { 0 } else { local(start, &zoned).rem_euclid(DAY) };
-    let one = |l: &Line, v: &str, z: &mut Zones| { let w = when(l, v.split('/').next()?, z)?; Some(if w.1 && !all_day { moment(w.0 / 1000 + time, &zoned)? } else if !w.1 && all_day { local(w.0, &zones::zone(&w.2)?).div_euclid(DAY) * DAY * 1000 } else { w.0 }) };
+    let one = |l: &Line, v: &str, z: &mut Zones, (all_day, time, zoned): &Shape| { let w = when(l, v.split('/').next()?, z)?; Some(if w.1 && !all_day { moment(w.0 / 1000 + time, zoned)? } else if !w.1 && *all_day { local(w.0, &zones::zone(&w.2)?).div_euclid(DAY) * DAY * 1000 } else { w.0 }) };
     let mut many = |name: &str| -> Vec<i64> {
         let mut v: Vec<i64> = vec![];
-        for l in p.lines.iter().filter(|l| l.name == name) { for x in l.value.split(',') { if v.len() < MAX_TIMES { v.extend(one(l, x, z)) } } }
+        for l in p.lines.iter().filter(|l| l.name == name) { for x in l.value.split(',') { if v.len() < MAX_TIMES { v.extend(one(l, x, z, &own)) } } }
         v.sort_unstable(); v.dedup(); v
     };
     let (more, without) = (many("RDATE"), many("EXDATE"));
-    let of = p.line("RECURRENCE-ID").and_then(|l| one(l, &l.value, z)).map(|t| (t, true));
+    let of = p.line("RECURRENCE-ID").and_then(|l| one(l, &l.value, z, series.unwrap_or(&own)));
     let mut guests: Vec<Guest> = p.line("ORGANIZER").and_then(|l| guest(l, true)).into_iter().collect();
     let host_hidden = guests.is_empty() && !p.text("ORGANIZER").is_empty();
     for g in p.lines.iter().filter(|l| l.name == "ATTENDEE").take(MAX_GUESTS).filter_map(|l| guest(l, false)) {
@@ -278,7 +270,7 @@ fn event(p: &Part, z: &mut Zones) -> Option<(Entry, Option<(i64, bool)>)> {
         let s = Series { first: start, all_day, zone: &zoned, rule: Some(&r), last: None, more: &[], without: &[] };
         if let Some(r) = s.cut(&mut z.work) { repeats = r.write(); z.cut += 1 }
     }
-    let draft = EventDraft { calendar_id: 0, title, start, end, all_day, zone, place, notes, repeats, guests, alerts, free };
+    let draft = EventDraft { calendar_id: 0, title, start, end, all_day, zone, place, notes, repeats, guests, alerts, free, end_zone, private: matches!(p.text("CLASS").to_ascii_uppercase().as_str(), "PRIVATE" | "CONFIDENTIAL"), color: crate::colors::by_name(p.text("COLOR")) };
     Some((Entry { more, without, join, sequence: p.text("SEQUENCE").parse().unwrap_or(0), changed, cancelled: is("STATUS", "CANCELLED"), host_hidden, ..Entry::new(draft) }, of))
 }
 
@@ -299,12 +291,16 @@ pub fn read_tree(root: &Part, here: &str) -> File {
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut lone: BTreeMap<usize, Vec<Moved>> = BTreeMap::new();
     let mut order: Vec<(String, Option<Entry>)> = vec![];
+    let single = |p: &&Part| p.line("RECURRENCE-ID").is_some();
+    let ids: HashSet<&str> = root.named("VEVENT").filter(single).map(|p| p.text("UID")).collect();
+    let mut shapes: HashMap<&str, Shape> = HashMap::new();
+    for p in root.named("VEVENT").filter(|p| !single(p) && ids.contains(p.text("UID"))) { if let Some(w) = p.line("DTSTART").and_then(|l| when(l, &l.value, &mut z)) { shapes.insert(p.text("UID"), shape(w.0, w.1, &w.2)); } }
     for p in root.named("VEVENT") {
-        let Some((entry, of)) = event(p, &mut z) else { f.unread += 1; continue };
+        let Some((entry, of)) = event(p, &mut z, shapes.get(p.text("UID"))) else { f.unread += 1; continue };
         let uid = Some(p.text("UID").chars().filter(|c| !c.is_control()).take(1000).collect::<String>()).filter(|u| !u.is_empty()).unwrap_or_else(|| made_up(&entry.draft));
         let i = *at.entry(uid.clone()).or_insert_with(|| { order.push((uid, None)); order.len() - 1 });
         match of {
-            Some((t, _)) => { let v = lone.entry(i).or_default(); v.retain(|m| m.original_start != t || (m.entry.sequence, m.entry.changed) > (entry.sequence, entry.changed)); if !v.iter().any(|m| m.original_start == t) { v.push(Moved { original_start: t, entry }) } }
+            Some(t) => { let v = lone.entry(i).or_default(); v.retain(|m| m.original_start != t || (m.entry.sequence, m.entry.changed) > (entry.sequence, entry.changed)); if !v.iter().any(|m| m.original_start == t) { v.push(Moved { original_start: t, entry }) } }
             None => if order[i].1.as_ref().is_none_or(|o| (o.sequence, o.changed) <= (entry.sequence, entry.changed)) { order[i].1 = Some(entry) },
         }
     }
@@ -356,7 +352,7 @@ fn event_part(uid: &str, e: &Entry, of: Option<i64>, series: &EventDraft) -> Par
     p.lines.push(Line::new("DTSTAMP", format!("{}Z", write_time(now_ms() / 1000))));
     if let Some(t) = of { p.lines.push(time_line("RECURRENCE-ID", t, series.all_day, &series.zone)) }
     p.lines.push(time_line("DTSTART", d.start, d.all_day, &d.zone));
-    p.lines.push(time_line("DTEND", d.end, d.all_day, &d.zone));
+    p.lines.push(time_line("DTEND", d.end, d.all_day, if d.end_zone.is_empty() { &d.zone } else { &d.end_zone }));
     if of.is_none() {
         if !d.repeats.is_empty() { p.lines.push(Line::new("RRULE", d.repeats.as_str())) }
         for t in &e.more { p.lines.push(time_line("RDATE", *t, d.all_day, &d.zone)) }
@@ -366,6 +362,8 @@ fn event_part(uid: &str, e: &Entry, of: Option<i64>, series: &EventDraft) -> Par
     if !d.place.is_empty() { p.lines.push(Line::new("LOCATION", escaped(&d.place))) }
     if !d.notes.is_empty() { p.lines.push(Line::new("DESCRIPTION", escaped(&d.notes))) }
     p.lines.push(Line::new("TRANSP", if d.free { "TRANSPARENT" } else { "OPAQUE" }));
+    if d.private { p.lines.push(Line::new("CLASS", "PRIVATE")) }
+    if let Some(c) = d.color { p.lines.push(Line::new("COLOR", crate::colors::name(c))) }
     p.lines.push(Line::new("SEQUENCE", e.sequence.to_string()));
     if e.cancelled { p.lines.push(Line::new("STATUS", "CANCELLED")) }
     // Without the host, guests would become somebody else's.
@@ -419,6 +417,9 @@ fn add_zones(root: &mut Part) {
     root.parts.splice(0..0, new);
 }
 
+/// The color is the user's own business.
+fn plainly(root: &mut Part) { for p in root.parts.iter_mut() { p.lines.retain(|l| l.name != "COLOR") } }
+
 /// `method` as in a mail about it, or empty for a file.
 pub fn write(events: &[Found], method: &str) -> String {
     let mut root = Part::new("VCALENDAR");
@@ -430,6 +431,7 @@ pub fn write(events: &[Found], method: &str) -> String {
         root.parts.push(event_part(&f.uid, &f.entry, None, &f.entry.draft));
         for m in &f.times { root.parts.push(event_part(&f.uid, &m.entry, Some(m.original_start), &f.entry.draft)) }
     }
+    if !method.is_empty() { plainly(&mut root) }
     add_zones(&mut root);
     root.write()
 }
@@ -438,6 +440,7 @@ pub fn write_times(f: &Found, method: &str) -> String {
     let mut root = Part::new("VCALENDAR");
     root.lines = vec![Line::new("VERSION", "2.0"), Line::new("PRODID", HEAD), Line::new("CALSCALE", "GREGORIAN"), Line::new("METHOD", method)];
     for m in &f.times { root.parts.push(event_part(&f.uid, &m.entry, Some(m.original_start), &f.entry.draft)) }
+    plainly(&mut root);
     add_zones(&mut root);
     root.write()
 }
@@ -447,17 +450,20 @@ pub fn edit(raw: &str, f: &Found, quiet: bool) -> Result<String> {
     let mut root = Part::read(raw)?;
     let mut had = read_tree(&root, "UTC").events.into_iter().find(|e| e.uid == f.uid).ok_or_else(|| Error::Invalid(t!("This event can only be changed where it comes from").into()))?;
     let mut f = with_gaps(f);
+    for m in &mut f.times { m.entry = m.entry.over(had.times.iter().find(|h| h.original_start == m.original_start).map_or(&had.entry, |h| &h.entry)) }
+    f.entry = f.entry.over(&had.entry);
     let hidden = had.entry.host_hidden || had.times.iter().any(|m| m.entry.host_hidden);
     for f in [&mut had, &mut f] { for e in f.times.iter_mut().map(|m| &mut m.entry).chain([&mut f.entry]) { e.host_hidden = hidden } }
     let mut z = Zones { parts: HashMap::new(), known: HashMap::new(), here: "UTC".into(), odd: 0, work: WORK, cut: 0 };
     let mine = |p: &Part| p.name == "VEVENT" && p.text("UID") == f.uid;
     let mut done = vec![];
+    let series = shape(had.entry.draft.start, had.entry.draft.all_day, &had.entry.draft.zone);
     let parts = std::mem::take(&mut root.parts);
     let copies: Vec<Part> = parts.iter().filter(|p| p.name == "VTIMEZONE").cloned().collect();
     z.parts = copies.iter().filter_map(|p| Some((p.line("TZID")?.value.trim(), p))).collect();
     for mut p in parts {
         if !mine(&p) { root.parts.push(p); continue }
-        let of = if p.line("RECURRENCE-ID").is_some() { event(&p, &mut z).and_then(|e| e.1).map(|x| had.times.iter().map(|m| m.original_start).min_by_key(|t| (t - x.0).abs()).unwrap_or(x.0)) } else { None };
+        let of = if p.line("RECURRENCE-ID").is_some() { event(&p, &mut z, Some(&series)).and_then(|e| e.1).map(|x| had.times.iter().map(|m| m.original_start).min_by_key(|t| (t - x).abs()).unwrap_or(x)) } else { None };
         if p.line("RECURRENCE-ID").is_some() {
             let (Some(t), Some(now)) = (of, f.times.iter().find(|m| Some(m.original_start) == of)) else { continue };
             let Some(old) = had.times.iter().find(|m| m.original_start == t) else { continue };
@@ -468,18 +474,33 @@ pub fn edit(raw: &str, f: &Found, quiet: bool) -> Result<String> {
         } else { merge(&mut p, &event_part(&f.uid, &had.entry, None, &had.entry.draft), &event_part(&f.uid, &f.entry, None, &f.entry.draft)) }
         root.parts.push(p);
     }
-    // One more that differs has the same people, also those that Ugot cannot read.
-    let people: Vec<Line> = root.parts.iter().find(|p| hidden && mine(p)).map(|p| p.lines.iter().filter(|l| matches!(l.name.as_str(), "ORGANIZER" | "ATTENDEE")).cloned().collect()).unwrap_or_default();
-    for m in f.times.iter().filter(|m| !done.contains(&m.original_start)) { let mut p = event_part(&f.uid, &m.entry, Some(m.original_start), &f.entry.draft); p.lines.extend(people.iter().cloned()); root.parts.push(p) }
+    // One more that differs is as the others in all that Ugot does not know, also in people whom it cannot read.
+    let whole = root.parts.iter().find(|p| mine(p) && p.line("RECURRENCE-ID").is_none()).cloned();
+    for m in f.times.iter().filter(|m| !done.contains(&m.original_start)) {
+        let new = event_part(&f.uid, &m.entry, Some(m.original_start), &f.entry.draft);
+        let Some(mut p) = whole.clone() else { root.parts.push(new); continue };
+        merge(&mut p, &event_part(&f.uid, &f.entry, None, &f.entry.draft), &new);
+        const OWN: [&str; 9] = ["DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID", "CREATED"];
+        p.lines.retain(|l| !OWN.contains(&l.name.as_str()));
+        p.lines.extend(new.lines.iter().filter(|l| OWN.contains(&l.name.as_str())).cloned());
+        p.parts.retain(|a| a.name != "VALARM");
+        p.parts.extend(new.parts);
+        root.parts.push(p);
+    }
     root.lines.retain(|l| l.name != "METHOD");
     // A server that hears this about the host stops passing on answers, and changes that come from them. So only where something is said.
     let people = |e: &Entry| { let mut g: Vec<_> = e.draft.guests.iter().map(|g| (g.email.clone(), g.answer)).collect(); g.sort_unstable_by(|a, b| a.0.cmp(&b.0)); g };
     let said = |f: &Found| (people(&f.entry), f.times.iter().map(|m| (m.original_start, people(&m.entry))).filter(|m| m.1 != people(&f.entry)).collect::<Vec<_>>());
     let guest = f.entry.host_hidden || f.entry.draft.guests.iter().any(|g| g.organizer && f.entry.me.as_ref().is_some_and(|m| *m != g.email));
-    if quiet && !(guest && said(&had) == said(&f)) { hush(&mut root) }
+    // A guest who takes a time out of the series declines it for the server, which tells the host (RFC 6638, 3.2.2.3). What a server makes of
+    // an earlier end is not written anywhere.
+    let leaves = f.entry.without.iter().any(|t| !had.entry.without.contains(t)) || ends_elsewhere(&had.entry.draft.repeats, &f.entry.draft.repeats);
+    if quiet && !(guest && !leaves && said(&had) == said(&f)) { hush(&mut root) }
     add_zones(&mut root);
     Ok(root.write())
 }
+/// Whether its server leaves the host of this event alone, and may keep back what the host changes.
+pub fn is_quiet(raw: &str) -> bool { Part::read(raw).is_ok_and(|r| r.named("VEVENT").flat_map(|p| &p.lines).any(|l| l.name == "ORGANIZER" && l.param("SCHEDULE-AGENT").is_some_and(|a| !a.eq_ignore_ascii_case("SERVER")))) }
 /// The same event under another name, for one that is made anew from what it was. Only for a file with one event.
 pub fn renamed(raw: &str, uid: &str) -> Result<String> {
     let mut root = Part::read(raw)?;
@@ -493,7 +514,7 @@ fn hush(root: &mut Part) { for l in root.parts.iter_mut().filter(|p| p.name == "
 /// `old` and `new` are written the same way, so where they are alike the user changed nothing.
 fn merge(p: &mut Part, old: &Part, new: &Part) {
     let all = |p: &Part, n: &str| p.lines.iter().filter(|l| l.name == n).cloned().collect::<Vec<_>>();
-    for n in ["DTSTART", "DTEND", "RRULE", "RDATE", "EXDATE", "SUMMARY", "LOCATION", "DESCRIPTION", "TRANSP", "STATUS", "ORGANIZER"] {
+    for n in ["DTSTART", "DTEND", "RRULE", "RDATE", "EXDATE", "SUMMARY", "LOCATION", "DESCRIPTION", "TRANSP", "CLASS", "COLOR", "STATUS", "ORGANIZER"] {
         let (a, b) = (all(old, n), all(new, n));
         if a == b { continue }
         p.lines.retain(|l| l.name != n && !(n == "DTEND" && l.name == "DURATION") && !(n == "DESCRIPTION" && l.name == "X-ALT-DESC"));

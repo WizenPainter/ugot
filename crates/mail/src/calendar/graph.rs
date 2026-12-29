@@ -7,27 +7,27 @@ use super::{Answer, Auth, Calendars, Down, There, Up, Web};
 use crate::{Error, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use ugot_core::{calendar::{ics, repeats::{Freq, Rule, Until}, sync::{alike, Item, Push, Remote, What}, zones::{self, DAY}, Answer as Said, Entry, EventDraft, Found, Guest, Moved}, now_ms};
+use ugot_core::{calendar::{ics, known, meetings::{self, Online}, repeats::{Freq, Rule}, sync::{alike, Item, Push, Remote, What}, zones::{self, DAY}, Answer as Said, Entry, EventDraft, Found, Guest, Moved}, now_ms};
 use url::Url;
 
 pub struct Graph { web: Web, base: Url, token: String, me: String }
 
-const FIELDS: &str = "id,changeKey,type,iCalUId,subject,body,start,end,isAllDay,originalStartTimeZone,location,attendees,organizer,isOrganizer,responseStatus,showAs,isReminderOn,reminderMinutesBeforeStart,recurrence,isCancelled,onlineMeeting,isOnlineMeeting,lastModifiedDateTime,originalStart,transactionId";
+const FIELDS: &str = "id,changeKey,type,iCalUId,subject,body,start,end,isAllDay,originalStartTimeZone,originalEndTimeZone,sensitivity,location,attendees,organizer,isOrganizer,responseStatus,showAs,isReminderOn,reminderMinutesBeforeStart,recurrence,isCancelled,onlineMeeting,isOnlineMeeting,lastModifiedDateTime,originalStart,transactionId";
 const MASTER: &str = "exceptionOccurrences,cancelledOccurrences,occurrenceId";
 
 fn text(v: &Value) -> String { v.as_str().unwrap_or_default().into() }
-fn reason(a: &Answer) -> String { serde_json::from_str::<Value>(&a.body).map(|v| text(&v["error"]["message"])).unwrap_or_default() }
+pub(super) fn reason(a: &Answer) -> String { serde_json::from_str::<Value>(&a.body).map(|v| text(&v["error"]["message"])).unwrap_or_default() }
 fn refused(a: &Answer) -> Option<String> { matches!(a.status.as_u16(), 400 | 403 | 405 | 409 | 413 | 422).then(|| { let r = reason(a); if r.is_empty() { a.status.to_string() } else { r } }) }
 
 impl Graph {
     pub fn new(base: &str, token: &str, me: &str) -> Result<Self> { let base = Url::parse(base).map_err(|e| Error::Invalid(e.to_string()))?; Ok(Self { web: Web::new(base.host_str().unwrap_or_default())?, base, token: token.into(), me: me.to_lowercase() }) }
-    fn at(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
+    pub(super) fn at(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
         let mut u = self.base.clone();
         if let Ok(mut p) = u.path_segments_mut() { p.pop_if_empty().extend(path); }
         if !query.is_empty() { u.query_pairs_mut().extend_pairs(query); }
         u
     }
-    async fn ask(&self, method: &str, url: &Url, body: Option<Value>) -> Result<Answer> {
+    pub(super) async fn ask(&self, method: &str, url: &Url, body: Option<Value>) -> Result<Answer> {
         // One that names another server must not get the token.
         if url.origin() != self.base.origin() { return Err(Error::Server(t!("the calendar server gave an unreadable answer").into())) }
         let mut heads = vec![("prefer", r#"IdType="ImmutableId", outlook.body-content-type="text""#)];
@@ -36,13 +36,14 @@ impl Graph {
         if matches!(a.status.as_u16(), 401 | 429 | 500..=599) { return Err(a.failed(&reason(&a))) }
         Ok(a)
     }
-    async fn pages(&self, first: Url) -> Result<Vec<Value>> {
+    pub(super) async fn pages(&self, first: Url) -> Result<Vec<Value>> {
         let (mut out, mut url) = (vec![], first);
         for _ in 0..2000 {
             let a = self.ask("GET", &url, None).await?;
             if !a.status.is_success() { return Err(a.failed(&reason(&a))) }
             let mut v = a.json()?;
-            if let Value::Array(a) = v["value"].take() { out.extend(a) }
+            let Value::Array(a) = v["value"].take() else { return Err(Error::Server(t!("the calendar server gave an unreadable answer").into())) };
+            out.extend(a);
             let next = text(&v["@odata.nextLink"]);
             if next.is_empty() { return Ok(out) }
             url = Url::parse(&next).map_err(|e| Error::Server(e.to_string()))?;
@@ -96,6 +97,7 @@ impl Graph {
         };
         let start = when(&v["start"])?;
         let end = when(&v["end"]).unwrap_or(start).max(start);
+        let known::Facts { private, end_zone, .. } = known::microsoft(v);
         let who = |r: &Value| (text(&r["emailAddress"]["address"]).to_lowercase(), text(&r["emailAddress"]["name"]));
         let mut guests: Vec<Guest> = vec![];
         for (i, a) in [&v["organizer"]].into_iter().chain(v["attendees"].as_array().into_iter().flatten().filter(|a| a["type"] != "resource")).enumerate() {
@@ -110,36 +112,45 @@ impl Graph {
         let served = mine && guests.iter().any(|g| !g.organizer);
         let notes = text(&v["body"]["content"]).replace("\r\n", "\n").trim().to_string();
         let place = text(&v["location"]["displayName"]);
-        let join = Some(text(&v["onlineMeeting"]["joinUrl"])).filter(|u| u.starts_with("https://")).or_else(|| ics::join_link([place.as_str(), &notes]));
+        let join = v["onlineMeeting"]["joinUrl"].as_str().and_then(meetings::known).or_else(|| ics::join_link([place.as_str(), &notes]));
         let alerts = if v["isReminderOn"] == true { v["reminderMinutesBeforeStart"].as_i64().and_then(|m| m.try_into().ok()).into_iter().collect() } else { vec![] };
-        let draft = EventDraft { calendar_id: 0, title: crate::one_line(&text(&v["subject"]), 2000), start, end, all_day, zone: if all_day { String::new() } else { zone }, place, notes, repeats: rule(&v["recurrence"]).unwrap_or_default(), guests, alerts, free: v["showAs"] == "free" };
+        let draft = EventDraft { calendar_id: 0, title: crate::one_line(&text(&v["subject"]), 2000), start, end, all_day, zone: if all_day { String::new() } else { zone }, place, notes, repeats: rule(&v["recurrence"]).unwrap_or_default(), guests, alerts, free: v["showAs"] == "free", end_zone: end_zone.unwrap_or_default(), private: private == Some(true), color: None };
         Some(Entry { join, me, served, changed: v["lastModifiedDateTime"].as_str().and_then(zones::rfc3339).unwrap_or(0), cancelled: v["isCancelled"] == true, ..Entry::new(draft) })
     }
-    /// The same words under another version are no conflict.
-    fn same(&self, p: &Push, theirs: &Value) -> bool { matches!((p.raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).and_then(|b: Value| self.found(&b)), self.found(theirs)), (Some(a), Some(b)) if alike(&a, &b)) }
+    /// The same words under another version are no conflict. What an older Ugot did not ask for is no difference.
+    fn same(&self, p: &Push, theirs: &Value) -> bool {
+        let fill = |a: &mut Value, b: &Value| for k in ["sensitivity", "originalEndTimeZone"] { if a.get(k).is_none() { a[k] = b[k].clone() } };
+        let Some(mut base) = p.raw.as_deref().and_then(|r| serde_json::from_str::<Value>(r).ok()).filter(Value::is_object) else { return false };
+        fill(&mut base, theirs);
+        for x in base["exceptionOccurrences"].as_array_mut().into_iter().flatten().filter(|x| x.is_object()) { if let Some(t) = theirs["exceptionOccurrences"].as_array().into_iter().flatten().find(|t| t["id"] == x["id"]) { fill(x, t) } }
+        matches!((self.found(&base), self.found(theirs)), (Some(a), Some(b)) if alike(&a, &b))
+    }
 
     /// Only what is different. `Err` holds what Microsoft cannot keep.
     fn patch(&self, old: Option<(&Entry, &Value)>, new: &Entry, tell: bool, single: bool) -> std::result::Result<Value, String> {
+        let new = &old.map_or_else(|| new.clone(), |o| new.over(o.0));
         let mut m = Map::new();
         let (o, n) = (old.map(|o| &o.0.draft), &new.draft);
         if o.map_or("", |o| &o.title) != n.title { m.insert("subject".into(), n.title.as_str().into()); }
         if o.map_or("", |o| &o.place) != n.place { m.insert("location".into(), json!({ "displayName": n.place })); }
         if o.map_or("", |o| &o.notes) != n.notes {
             // The way into the meeting is in there, and Microsoft shuts it when that is overwritten.
-            if old.is_some_and(|o| o.1["isOnlineMeeting"] == true) { return Err(t!("the notes of an online meeting can only be changed in Outlook").into()) }
-            m.insert("body".into(), json!({ "contentType": "text", "content": n.notes }));
+            let on = old.is_some_and(|o| o.1["isOnlineMeeting"] == true);
+            if on && new.online.is_none() { return Err(t!("the notes of an online meeting can only be changed in Outlook").into()) }
+            if !on { m.insert("body".into(), json!({ "contentType": "text", "content": n.notes })); }
         }
-        if o.is_none_or(|o| (o.start, o.end, o.all_day, &o.zone) != (n.start, n.end, n.all_day, &n.zone)) {
+        if o.is_none_or(|o| (o.start, o.end, o.all_day, &o.zone, &o.end_zone) != (n.start, n.end, n.all_day, &n.zone, &n.end_zone)) {
             let zone = if n.all_day { "UTC" } else { &n.zone };
             m.insert("isAllDay".into(), n.all_day.into());
             m.insert("start".into(), zoned(n.start, zone));
-            m.insert("end".into(), zoned(n.end, zone));
+            m.insert("end".into(), zoned(n.end, if n.all_day || n.end_zone.is_empty() { zone } else { &n.end_zone }));
         }
         // It begins on the day of the event, so a moved one needs it again.
         if !single && (o.map_or("", |o| &o.repeats) != n.repeats || !n.repeats.is_empty() && m.contains_key("start")) {
             m.insert("recurrence".into(), if n.repeats.is_empty() { Value::Null } else { pattern(n).ok_or_else(|| -> String { t!("the calendar of Microsoft cannot repeat an event like this").into() })? });
         }
         if o.is_some_and(|o| o.free) != n.free { m.insert("showAs".into(), if n.free { "free" } else { "busy" }.into()); }
+        if o.is_some_and(|o| o.private) != n.private { m.insert("sensitivity".into(), if n.private { "private" } else { "normal" }.into()); }
         if o.is_none_or(|o| o.alerts != n.alerts) {
             // It keeps one, and the earliest is the one that must not be missed.
             let first = n.alerts.iter().max().filter(|a| **a >= 0);
@@ -152,16 +163,20 @@ impl Graph {
             let all: Vec<Value> = n.guests.iter().filter(|g| !g.organizer).map(|g| had.iter().find(|h| text(&h["emailAddress"]["address"]).eq_ignore_ascii_case(&g.email)).cloned().unwrap_or_else(|| json!({ "type": "required", "emailAddress": { "address": g.email, "name": if g.name.is_empty() { &g.email } else { &g.name } } }))).collect();
             m.insert("attendees".into(), json!(all));
         }
+        // It cannot be switched off again.
+        if matches!(new.online, Some(Online::New | Online::Same(_))) && old.is_none_or(|o| o.1["isOnlineMeeting"] != true) { m.insert("isOnlineMeeting".into(), true.into()); m.insert("onlineMeetingProvider".into(), "teamsForBusiness".into()); }
         Ok(Value::Object(m))
     }
     /// Brings one event, or one time of it, to what the user wants. `Some`: why Microsoft does not.
-    async fn change(&self, id: &str, now: &Value, new: &Entry, tell: bool, single: bool) -> Result<Option<String>> {
+    async fn change(&self, id: &str, now: &Value, new: &Entry, tell: bool, single: bool, trouble: &mut Option<String>) -> Result<Option<String>> {
         let Some(old) = self.read(now) else { return Err(Error::Server(t!("the calendar server gave an unreadable answer").into())) };
-        let body = match self.patch(Some((&old, now)), new, tell, single) { Ok(b) => b, Err(why) => return Ok(Some(why)) };
-        if body.as_object().is_some_and(|b| !b.is_empty()) {
-            let a = self.ask("PATCH", &self.at(&["events", id], &[]), Some(body)).await?;
+        let mut body = match self.patch(Some((&old, now)), new, tell, single) { Ok(b) => b, Err(why) => return Ok(Some(why)) };
+        while body.as_object().is_some_and(|b| !b.is_empty()) {
+            let a = self.ask("PATCH", &self.at(&["events", id], &[]), Some(body.clone())).await?;
+            if refused(&a).is_some_and(|w| less(&mut body, trouble, w)) { continue }
             if let Some(w) = refused(&a) { return Ok(Some(w)) }
             if !a.status.is_success() { return Err(a.failed(&reason(&a))) }
+            break
         }
         let mine = |e: &Entry| old.me.as_ref().and_then(|m| e.draft.guests.iter().find(|g| g.email == *m && !g.organizer)).map(|g| g.answer);
         if let (Some(a), true) = (mine(new), mine(new) != mine(&old)) {
@@ -174,6 +189,14 @@ impl Graph {
     }
 }
 
+/// Refused with a meeting: once more without it. The event matters more.
+fn less(body: &mut Value, trouble: &mut Option<String>, why: String) -> bool {
+    let Some(b) = body.as_object_mut() else { return false };
+    let had = b.remove("isOnlineMeeting").is_some();
+    b.remove("onlineMeetingProvider");
+    if had { *trouble = Some(why) }
+    had
+}
 fn said(v: &Value) -> Said { match v.as_str() { Some("accepted" | "organizer") => Said::Yes, Some("tentativelyAccepted") => Said::Maybe, Some("declined") => Said::No, _ => Said::Waiting } }
 /// `2026-03-18T09:30:00.0000000`: what the clocks there show, in seconds.
 fn seconds(s: &str) -> Option<i64> { zones::rfc3339(&format!("{}Z", s.split('.').next()?.trim_end_matches('Z'))).map(|ms| ms / 1000) }
@@ -193,7 +216,9 @@ fn named(id: &str, master: &Entry) -> Option<i64> {
 }
 fn original(v: &Value, master: &Entry) -> Option<i64> {
     let exact = if master.draft.all_day { None } else { v["originalStart"].as_str().and_then(zones::rfc3339) };
-    exact.or_else(|| named(v["occurrenceId"].as_str()?, master))
+    // An hour that the series does not have is from before it moved. The day still says which one it is.
+    let fits = |t: &i64| zones::zone(&master.draft.zone).is_none_or(|z| (zones::local(*t, &z) - zones::local(master.draft.start, &z)).rem_euclid(DAY) == 0);
+    exact.filter(fits).or_else(|| named(v["occurrenceId"].as_str()?, master)).or(exact)
 }
 
 const DAYS: [(&str, &str); 7] = [("monday", "MO"), ("tuesday", "TU"), ("wednesday", "WE"), ("thursday", "TH"), ("friday", "FR"), ("saturday", "SA"), ("sunday", "SU")];
@@ -256,7 +281,7 @@ fn pattern(d: &EventDraft) -> Option<Value> {
     }
     let mut range = json!({ "startDate": dashed(first), "recurrenceTimeZone": zoned(d.start, if d.all_day { "UTC" } else { &d.zone })["timeZone"], "type": "noEnd" });
     if let Some(n) = r.count { range["type"] = "numbered".into(); range["numberOfOccurrences"] = n.into() }
-    else if let Some(u) = r.until { range["type"] = "endDate".into(); range["endDate"] = dashed(match u { Until::Moment(ms) => zones::local(ms, &z).div_euclid(DAY), Until::Day(d) => d, Until::Local(s) => s.div_euclid(DAY) }).into() }
+    else if let Some(u) = r.until { range["type"] = "endDate".into(); range["endDate"] = dashed(u.last(d.start, &z)).into() }
     Some(json!({ "pattern": p, "range": range }))
 }
 
@@ -269,7 +294,10 @@ impl Calendars for Graph {
         let list = |fields: &str, top: &str| self.at(&["calendars", calendar, "events"], &[("$select", fields), ("$top", top)]);
         let heads = self.pages(list("id,changeKey,type", "500")).await?;
         // A series should have another version when one of its times has. In case it does not, all are read once a day.
-        let today = format!("D{}", now_ms() / 1000 / DAY);
+        let today = format!("E{}", now_ms() / 1000 / DAY);
+        // Versions of Ugot that wrote another letter there did not ask what is private: all of it once more.
+        let none = HashMap::new();
+        let known = if sync.starts_with('E') { known } else { &none };
         let news: Vec<&Value> = heads.iter().filter(|h| known.get(&text(&h["id"])).is_none_or(|k| h["changeKey"] != k.as_str()) || sync != today && h["type"] == "seriesMaster").collect();
         let many = if news.iter().filter(|n| n["type"] != "seriesMaster").count() > 20 { self.pages(list(FIELDS, "100")).await? } else { vec![] };
         let many: HashMap<String, Value> = many.into_iter().map(|v| (text(&v["id"]), v)).collect();
@@ -284,10 +312,11 @@ impl Calendars for Graph {
 
     async fn up(&self, calendar: &str, p: &Push) -> Result<Up> {
         if !p.entry.more.is_empty() && !p.gone { let theirs = match &p.remote_id { Some(id) => self.there(id).await?, None => None }; return Ok(Up::No(t!("the calendar of Microsoft cannot repeat an event like this").into(), theirs.as_ref().and_then(|v| self.item(v)))) }
+        let mut trouble = None;
         let (id, now, fresh) = match &p.remote_id {
             Some(id) => {
                 let Some(v) = self.there(id).await? else { return Ok(if p.gone { Up::Done(There::default()) } else { Up::Clash(None) }) };
-                if v["changeKey"] != p.etag.as_str() && !self.same(p, &v) { return Ok(Up::Clash(self.item(&v))) }
+                if v["changeKey"] != p.etag.as_str() && !self.same(p, &v) && !self.found(&v).is_some_and(|t| p.wrote_series(p.raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).and_then(|b: Value| self.found(&b)).as_ref(), &t)) { return Ok(Up::Clash(self.item(&v))) }
                 (id.clone(), v, false)
             }
             None => {
@@ -301,7 +330,10 @@ impl Calendars for Graph {
                 } else {
                     let mut body = match self.patch(None, &p.entry, p.tell, false) { Ok(b) => b, Err(why) => return Ok(Up::No(why, None)) };
                     body["transactionId"] = p.uid.as_str().into();
-                    let a = self.ask("POST", &self.at(&["calendars", calendar, "events"], &[]), Some(body)).await?;
+                    let a = loop {
+                        let a = self.ask("POST", &self.at(&["calendars", calendar, "events"], &[]), Some(body.clone())).await?;
+                        if a.status.as_u16() == 409 || !refused(&a).is_some_and(|w| less(&mut body, &mut trouble, w)) { break a }
+                    };
                     let v = if a.status.as_u16() == 409 { match ours().await? { Some(v) => v, None => return Ok(Up::No(reason(&a), None)) } } else if let Some(w) = refused(&a) { return Ok(Up::No(w, None)) } else if a.status.is_success() { a.json()? } else { return Err(a.failed(&reason(&a))) };
                     let id = text(&v["id"]);
                     let Some(v) = self.there(&id).await? else { return Ok(Up::Clash(None)) };
@@ -310,8 +342,10 @@ impl Calendars for Graph {
             }
         };
         let served = |v: &Value| self.read(v).is_some_and(|e| e.served);
+        // Whoever has the guests told about the whole series means its single times too, which only go up again because it moved.
+        let all = p.dirty && p.tell;
         // It became a meeting meanwhile, and nobody agreed to mail its guests.
-        if served(&now) && !fresh && ((p.gone || p.dirty) && !p.tell || p.times.iter().any(|t| t.dirty && !t.tell)) { return Ok(Up::Clash(self.item(&now))) }
+        if served(&now) && !fresh && ((p.gone || p.dirty) && !p.tell || !all && p.times.iter().any(|t| t.dirty && !t.tell)) { return Ok(Up::Clash(self.item(&now))) }
         if p.gone {
             let a = self.ask("DELETE", &self.at(&["events", &id], &[]), None).await?;
             if let Some(w) = refused(&a) { return Ok(Up::No(w, self.item(&now))) }
@@ -319,38 +353,66 @@ impl Calendars for Graph {
         }
         let stop = async |why: String| -> Result<Up> { Ok(Up::No(why, self.there(&id).await?.as_ref().and_then(|v| self.item(v)))) };
         // A new one only if an earlier try brought an older version: guests are mailed with every change, also with one that is none.
-        let older = || self.read(&now).is_some_and(|e| { let f = |d: &EventDraft| (d.title.clone(), d.start, d.end, d.all_day, d.place.clone(), d.notes.trim().to_string()); f(&e.draft) != f(&p.entry.draft) });
-        if p.dirty && (!fresh || older()) { if let Some(w) = self.change(&id, &now, &p.entry, p.tell, false).await? { return stop(w).await } }
-        // A new one comes with gaps that a rule cannot say.
-        let gaps = p.entry.without.iter().filter(|_| fresh).map(|t| (*t, None, p.tell));
-        let mut changes: Vec<(i64, Option<&Entry>, bool)> = gaps.collect();
-        for t in p.times.iter().filter(|t| t.dirty) { let c = (t.moved.original_start, (!t.moved.entry.cancelled).then_some(&t.moved.entry), t.tell); if let Some(o) = changes.iter_mut().find(|o| o.0 == c.0) { *o = c } else { changes.push(c) } }
-        if !changes.is_empty() {
+        let older = || self.read(&now).is_some_and(|e| { let f = |d: &EventDraft| (d.title.clone(), d.start, d.end, d.all_day, d.place.clone(), if now["isOnlineMeeting"] == true { String::new() } else { d.notes.trim().to_string() }); f(&e.draft) != f(&p.entry.draft) || !known::same_rule(&e.draft, &p.entry.draft) || e.draft.private != p.entry.draft.private });
+        if p.dirty && (!fresh || older()) { if let Some(w) = self.change(&id, &now, &p.entry, p.tell, false, &mut trouble).await? { return stop(w).await } }
+        // A new one comes with gaps that a rule cannot say. Another rule or other hours make Microsoft forget them, and every time of the
+        // series that was not like the rest.
+        // `now` may be what an earlier try left there, whose answer was lost. What stood there before it is in the copy.
+        let was = p.raw.as_deref().filter(|_| now["changeKey"] != p.etag.as_str()).and_then(|r| serde_json::from_str::<Value>(r).ok()).and_then(|v| self.found(&v)).or_else(|| self.found(&now)).filter(|_| p.dirty && !fresh);
+        let had: HashSet<i64> = was.as_ref().map(|f| f.times.iter().map(|t| t.original_start).chain(f.entry.without.iter().copied()).collect()).unwrap_or_default();
+        let mut changes: Vec<(i64, Option<&Entry>, bool, bool)> = p.entry.without.iter().filter(|_| fresh || p.dirty).map(|t| (*t, None, p.tell, false)).collect();
+        for t in p.times.iter().filter(|t| t.dirty || had.contains(&t.moved.original_start)) { let c = (t.moved.original_start, (!t.moved.entry.cancelled).then_some(&t.moved.entry), t.tell || all, t.dirty); if let Some(o) = changes.iter_mut().find(|o| o.0 == c.0) { *o = c } else { changes.push(c) } }
+        // Those that the user takes back are deleted there, and only another rule brings them again.
+        let back: Vec<i64> = was.as_ref().filter(|w| w.entry.draft.start == p.entry.draft.start).map(|w| w.entry.without.clone()).unwrap_or_default().into_iter().filter(|t| !changes.iter().any(|c| c.0 == *t)).collect();
+        if !changes.is_empty() || !back.is_empty() {
             let Some(v) = self.master(&id).await? else { return Ok(Up::Clash(None)) };
             let Some(m) = self.found(&v) else { return Err(Error::Server(t!("the calendar server gave an unreadable answer").into())) };
-            for (at, to, tell) in changes {
+            if back.iter().any(|t| m.entry.without.contains(t)) { return stop(t!("Microsoft cannot bring back a time that was deleted").into()).await }
+            for (at, to, tell, wish) in changes {
+                if !wish && (m.entry.without.contains(&at) || m.times.iter().any(|t| t.original_start == at)) { continue }
                 let old = m.times.iter().find(|t| t.original_start == at).map_or(at, |t| t.entry.draft.start);
                 let Some(i) = self.instance(&id, &m.entry, at, old).await? else {
-                    if to.is_none() { continue }
+                    if to.is_none() || !wish { continue }
                     return stop(t!("Microsoft cannot bring back a time that was deleted").into()).await
                 };
                 let name = text(&i["id"]);
                 match to {
-                    Some(new) => if let Some(w) = self.change(&name, &i, new, tell, true).await? { return stop(w).await },
+                    Some(new) => {
+                        // Forgotten there: what stands in its place now is the series, which says nothing about this one. So all of it is
+                        // said, as it was before the series changed.
+                        let one = |f: &Found| f.times.iter().find(|t| t.original_start == at).map(|t| t.entry.clone());
+                        let forgotten = one(&m).is_none() && (had.contains(&at) || p.times.iter().any(|t| t.moved.original_start == at && t.remote_id.is_some()));
+                        let new = &if !forgotten { new.clone() } else if let Some(before) = was.as_ref().and_then(one) { new.over(&before) } else { new.in_full() };
+                        if let Some(w) = self.change(&name, &i, new, tell, true, &mut trouble).await? { return stop(w).await }
+                    }
                     None => { let a = self.ask("DELETE", &self.at(&["events", &name], &[]), None).await?; if let Some(w) = refused(&a) { return stop(w).await } if !a.status.is_success() && a.status.as_u16() != 404 { return Err(a.failed(&reason(&a))) } }
                 }
             }
         }
         // Outlook puts a declined meeting away. The next look takes it away here too.
-        let Some(v) = self.there(&id).await? else { return Ok(Up::Done(There { id, etag: p.etag.clone(), raw: p.raw.clone(), ..There::default() })) };
-        Ok(Up::Done(There { id, etag: text(&v["changeKey"]), served: served(&v), raw: Some(v.to_string()), times: vec![] }))
+        let Some(mut v) = self.there(&id).await? else { return Ok(Up::Done(There { id, etag: p.etag.clone(), raw: p.raw.clone(), trouble, ..There::default() })) };
+        let wants = |e: &Entry| matches!(e.online, Some(Online::New | Online::Same(_)));
+        // The link may come a moment later.
+        if wants(&p.entry) && trouble.is_none() {
+            for ms in super::PROMISED {
+                if v["isOnlineMeeting"] != true || v["onlineMeeting"]["joinUrl"].is_string() { break }
+                super::moment(ms).await;
+                if let Some(n) = self.there(&id).await? { v = n }
+            }
+        }
+        let made = self.found(&v);
+        // Personal accounts take the wish and do nothing about it.
+        let lacks = |f: &Found| wants(&p.entry) && f.entry.join.is_none() || p.times.iter().any(|t| t.dirty && !t.moved.entry.cancelled && wants(&t.moved.entry) && f.times.iter().find(|x| x.original_start == t.moved.original_start).is_none_or(|x| x.entry.join.is_none()));
+        if trouble.is_none() && made.as_ref().is_some_and(lacks) { trouble = Some(t!("Microsoft did not make one. It needs an account of work or school with Teams.").into()) }
+        if p.entry.online == Some(Online::Off) && v["isOnlineMeeting"] == true { trouble = Some(t!("Microsoft does not take the Teams meeting off an event again. Delete the event to be rid of it.").into()) }
+        Ok(Up::Done(There { id, etag: text(&v["changeKey"]), served: served(&v), raw: Some(v.to_string()), times: vec![], made, trouble, now: self.item(&v).into_iter().collect() }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn draft(repeats: &str) -> EventDraft { EventDraft { calendar_id: 0, title: String::new(), start: zones::rfc3339("2026-03-18T08:30:00Z").unwrap(), end: 0, all_day: false, zone: "Europe/Berlin".into(), place: String::new(), notes: String::new(), repeats: repeats.into(), guests: vec![], alerts: vec![], free: false } }
+    fn draft(repeats: &str) -> EventDraft { EventDraft { calendar_id: 0, title: String::new(), start: zones::rfc3339("2026-03-18T08:30:00Z").unwrap(), end: 0, all_day: false, zone: "Europe/Berlin".into(), place: String::new(), notes: String::new(), repeats: repeats.into(), guests: vec![], alerts: vec![], free: false, ..Default::default() } }
     #[test]
     fn rules_there_and_back() {
         for (there, back) in [("FREQ=DAILY;INTERVAL=3;COUNT=5", ""), ("FREQ=WEEKLY;BYDAY=MO,WE", ""), ("FREQ=WEEKLY", "FREQ=WEEKLY;BYDAY=WE"), ("FREQ=DAILY;BYDAY=MO,TU", "FREQ=WEEKLY;BYDAY=MO,TU"), ("FREQ=MONTHLY", "FREQ=MONTHLY;BYMONTHDAY=18"), ("FREQ=MONTHLY;BYDAY=-1FR", ""), ("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", ""),
@@ -360,7 +422,8 @@ mod tests {
             assert_eq!(Rule::parse(&rule(&p).unwrap()).unwrap(), want, "{there}: {p}");
         }
         for no in ["FREQ=MONTHLY;BYMONTHDAY=1,15", "FREQ=MONTHLY;BYMONTHDAY=-1", "FREQ=YEARLY;BYDAY=20MO", "FREQ=MONTHLY;BYDAY=5MO", "FREQ=DAILY;INTERVAL=2;BYDAY=MO", "FREQ=MONTHLY;BYMONTH=1,2"] { assert!(pattern(&draft(no)).is_none(), "{no}") }
-        let p = pattern(&draft("FREQ=DAILY;UNTIL=20260320T230000Z")).unwrap();
+        for (until, end) in [("20260320T230000Z", "2026-03-20"), ("20260320T083000Z", "2026-03-20"), ("20260320T082959Z", "2026-03-19"), ("20260320", "2026-03-20"), ("20260301T000000Z", "2026-03-18")] { assert_eq!(pattern(&draft(&format!("FREQ=DAILY;UNTIL={until}"))).unwrap()["range"]["endDate"], end, "{until}") }
+        let p = pattern(&draft("FREQ=DAILY;UNTIL=20260321T230000Z")).unwrap();
         assert_eq!((&p["range"]["startDate"], &p["range"]["endDate"], &p["range"]["recurrenceTimeZone"]), (&json!("2026-03-18"), &json!("2026-03-21"), &json!("W. Europe Standard Time")));
     }
     #[test]

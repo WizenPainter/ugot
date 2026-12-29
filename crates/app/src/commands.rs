@@ -21,8 +21,8 @@ pub enum Cmd {
     /// The n-th line under Accounts: everything, a group or an account.
     Scope(u8),
     SendLater, Remind, Snippets, IntroReply, InviteYes, InviteMaybe, InviteNo, GoReminders,
-    GoCalendar, CalCreate, CalToday, CalNext, CalPrevious, CalDay, CalWeek, CalMonth, CalDate, CalZones, CalAdd, CalJoin, BlockTime, FreeTimes,
-    CalDown, CalUp, CalEdit, CalDelete, CalEarlier, CalLater, CalDayBefore, CalDayAfter, CalShorter, CalLonger,
+    GoCalendar, CalCreate, CalNew, CalToday, CalNext, CalPrevious, CalDay, CalWeek, CalMonth, CalDate, CalZones, CalAdd, CalJoin, BlockTime, FreeTimes,
+    CalDown, CalUp, CalEdit, CalDelete, CalEarlier, CalLater, CalDayBefore, CalDayAfter, CalShorter, CalLonger, CalCopy, CalCut, CalPaste, CalDuplicate,
     /// So many days side by side.
     Days(u8),
 }
@@ -123,9 +123,10 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::GoArchive, "Go to Archive", &["g e"], ""),
     c(Cmd::GoSpam, "Go to Spam", &["g j"], "junk"),
     c(Cmd::GoTrash, "Go to Trash", &["g b"], "bin deleted"),
-    c(Cmd::GoCalendar, "Go to the calendar", &["g c"], "events week schedule agenda appointments meetings"),
+    c(Cmd::GoCalendar, "Go to the calendar", &["g c"], "calendar events week schedule agenda appointments meetings"),
     c(Cmd::GoFolder, "Go to folder or label…", &["g l"], "open label"),
     c(Cmd::CalCreate, "New event…", &["c"], "calendar create add appointment meeting call block time schedule"),
+    c(Cmd::CalNew, "New event with all details…", &["shift-c"], "calendar create add appointment meeting start end all day repeat guests"),
     c(Cmd::CalToday, "Go to today", &["t"], "calendar now"),
     c(Cmd::CalNext, "Next days", &["j", "right"], "calendar week forward"),
     c(Cmd::CalPrevious, "Previous days", &["k", "left"], "calendar week back"),
@@ -142,6 +143,10 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::CalUp, "Previous event", &["up", "shift-tab"], "calendar select"),
     c(Cmd::CalEdit, "Rename the event", &["e", "enter"], "calendar edit change title"),
     c(Cmd::CalDelete, "Delete the event", &["backspace", "delete"], "calendar remove cancel"),
+    c(Cmd::CalCopy, "Copy the event", &["cmd-c"], "calendar clipboard"),
+    c(Cmd::CalCut, "Cut the event", &["cmd-x"], "calendar clipboard move"),
+    c(Cmd::CalPaste, "Paste the event", &["cmd-v"], "calendar clipboard insert copied"),
+    c(Cmd::CalDuplicate, "Duplicate the event", &["cmd-d"], "calendar copy again same"),
     c(Cmd::CalEarlier, "Move the event earlier", &["alt-up"], "calendar time"),
     c(Cmd::CalLater, "Move the event later", &["alt-down"], "calendar time"),
     c(Cmd::CalDayBefore, "Move the event to the day before", &["alt-left"], "calendar"),
@@ -172,8 +177,8 @@ pub const EVERYWHERE: &[Cmd] = &[Cmd::Palette, Cmd::Compose, Cmd::Search, Cmd::F
 
 /// Only while the calendar is shown, where single keys mean something else.
 pub fn in_calendar(cmd: Cmd) -> bool {
-    matches!(cmd, Cmd::CalCreate | Cmd::CalToday | Cmd::CalNext | Cmd::CalPrevious | Cmd::CalDay | Cmd::CalWeek | Cmd::CalMonth | Cmd::CalAdd | Cmd::CalDate | Cmd::CalZones | Cmd::CalDown | Cmd::CalUp | Cmd::CalEdit | Cmd::CalDelete
-        | Cmd::CalEarlier | Cmd::CalLater | Cmd::CalDayBefore | Cmd::CalDayAfter | Cmd::CalShorter | Cmd::CalLonger | Cmd::Days(_))
+    matches!(cmd, Cmd::CalCreate | Cmd::CalNew | Cmd::CalToday | Cmd::CalNext | Cmd::CalPrevious | Cmd::CalDay | Cmd::CalWeek | Cmd::CalMonth | Cmd::CalAdd | Cmd::CalDate | Cmd::CalZones | Cmd::CalDown | Cmd::CalUp | Cmd::CalEdit | Cmd::CalDelete
+        | Cmd::CalEarlier | Cmd::CalLater | Cmd::CalDayBefore | Cmd::CalDayAfter | Cmd::CalShorter | Cmd::CalLonger | Cmd::CalCopy | Cmd::CalCut | Cmd::CalPaste | Cmd::CalDuplicate | Cmd::Days(_))
 }
 /// The parts of the window where a key of this command works, apart from those that work everywhere.
 pub fn spots(cmd: Cmd, key: &str) -> &'static [&'static str] {
@@ -216,7 +221,7 @@ pub const SHEET: &[(&str, &[Cmd])] = &[
     (mark("Write"), &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::InviteYes, Cmd::InviteMaybe, Cmd::InviteNo, Cmd::SendLater, Cmd::Remind, Cmd::Snippets, Cmd::FreeTimes]),
     ("Ugot", &[Cmd::Palette, Cmd::Search, Cmd::Refresh, Cmd::Summarize, Cmd::Ask, Cmd::Settings, Cmd::Shortcuts, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize]),
     (mark("Read"), &[Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Look, Cmd::Print, Cmd::Source]),
-    (mark("Calendar"), &[Cmd::CalCreate, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrevious, Cmd::CalDate, Cmd::CalDay, Cmd::CalWeek, Cmd::CalMonth, Cmd::CalZones, Cmd::CalAdd, Cmd::CalJoin, Cmd::CalDown, Cmd::CalUp, Cmd::CalEdit, Cmd::CalDelete, Cmd::CalEarlier, Cmd::CalLater, Cmd::CalDayBefore, Cmd::CalDayAfter, Cmd::CalShorter, Cmd::CalLonger]),
+    (mark("Calendar"), &[Cmd::CalCreate, Cmd::CalNew, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrevious, Cmd::CalDate, Cmd::CalDay, Cmd::CalWeek, Cmd::CalMonth, Cmd::CalZones, Cmd::CalAdd, Cmd::CalJoin, Cmd::CalDown, Cmd::CalUp, Cmd::CalEdit, Cmd::CalDelete, Cmd::CalCopy, Cmd::CalCut, Cmd::CalPaste, Cmd::CalDuplicate, Cmd::CalEarlier, Cmd::CalLater, Cmd::CalDayBefore, Cmd::CalDayAfter, Cmd::CalShorter, Cmd::CalLonger]),
 ];
 
 #[cfg(test)]

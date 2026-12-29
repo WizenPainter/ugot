@@ -82,10 +82,18 @@ const asBridge = (line, open) => {
   }
   const [, read, low] = line.match(/^(\S+) UID FETCH (\d+):\* /) ?? []
   if (read && (imap.getMailbox(open)?.messages ?? []).every((m) => m.uid < low)) return `${read} OK FETCH\r\n`
+  const among = (set) => (u) => set.split(',').some((r) => { const [a, b = a] = r.split(':').map(Number); return u >= a && u <= b })
+  // A message is in a folder or under a label only once. Copied there again, it gets a new number (gluon, `actionAddMessagesToMailbox`).
+  const [, copied, into] = line.match(/^\S+ UID COPY (\S+) "(.*)"$/) ?? []
+  const target = copied && into !== open && imap.getMailbox(into)
+  if (target) {
+    const again = new Set(imap.getMailbox(open).messages.filter((m) => among(copied)(m.uid)).map((m) => m.raw.toString()))
+    target.messages = target.messages.filter((m) => !again.has(m.raw.toString()))
+  }
   // What is erased in Trash is gone, unless it has a star or a label. From anywhere else it only leaves that folder.
   const [, , set] = line.match(/^(\S+) UID EXPUNGE (\S+)$/) ?? []
   if (set && open === 'Trash') {
-    const chosen = (u) => set.split(',').some((r) => { const [a, b = a] = r.split(':').map(Number); return u >= a && u <= b })
+    const chosen = among(set)
     const id = (m) => m.raw.toString().match(/^Message-ID: (.*?)\r?$/im)?.[1]
     const labelled = new Set(Object.values(imap.folderCache ?? {}).filter((f) => f.path.startsWith('Labels/')).flatMap((f) => f.messages.map(id)))
     const gone = new Set(imap.getMailbox(open).messages.filter((m) => chosen(m.uid) && m.flags.includes('\\Deleted') && !m.flags.includes('\\Flagged')).map(id).filter((i) => !labelled.has(i)))
@@ -100,6 +108,7 @@ const asBridge = (line, open) => {
 // Sits in front of the server to record what the client says and to cut its line.
 let log = []
 let refuse = null // [command, answer, only in this folder]
+let pause = null // [command, ms]: does it at once and answers that much later, once
 let before = null // [command, folder, mail]: another app puts it there just before the server hears this command, once
 const sockets = new Set()
 const front = net.createServer((c) => {
@@ -112,6 +121,7 @@ const front = net.createServer((c) => {
     const own = opt.bridge && lines.map((l) => asBridge(l, open)).find(Boolean)
     if (own) return c.write(own)
     if (before && lines.some((l) => new RegExp(`^\\S+ (?:${before[0]})`).test(l))) { const [, path, raw] = before; before = null; return ops.append({ path, raw }).then(() => s.write(d)) }
+    if (pause && lines.some((l) => new RegExp(`^\\S+ (?:${pause[0]})`).test(l))) { const ms = pause[1]; pause = null; s.unpipe(c); s.pause(); setTimeout(() => s.pipe(c), ms); return s.write(d) }
     const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
     // The line drops when this is asked, before or after the server does it. With DOWN there is no other line until the gate opens.
     if (no && refuse[1].startsWith('CUT')) { const after = refuse[1].startsWith('CUT AFTER'), down = refuse[1].endsWith('DOWN'), cut = async () => { c.destroy(); if (down) { await setGate({ what: 'imap', mode: 'down' }); cuts += 1 } }; if (!refuse[1].endsWith('ALWAYS')) refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(cut, 100) } return cut() }
@@ -331,6 +341,7 @@ const ops = {
   cuts: () => cuts,
   tries: ({ what }) => gates[what].tries,
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
+  pause: ({ command, ms }) => { pause = [command, ms] },
   before: ({ command, path, raw }) => { before = [command, path, raw] },
   cert: ({ name }) => { for (const t of encrypted) t.setSecureContext(cert(name)); smtp.updateSecureContext(cert(name)) },
   ...jmap.ops,

@@ -38,7 +38,22 @@ impl Version {
 impl std::fmt::Display for Version { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}.{}.{}", self.0[0], self.0[1], self.0[2]) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Update { Ready(Version), #[cfg_attr(not(target_os = "macos"), allow(dead_code))] Working(Version) }
+pub enum Update { Ready(Version), #[cfg_attr(not(target_os = "macos"), allow(dead_code))] Working(Version, Step) }
+/// How far an update is. The size is 0 until the server has said it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Step { Loading { done: u64, all: u64 }, Checking, Restarting }
+impl Step {
+    /// The part of the bar that is full, in percent. The download is nearly all of the time. `None` when nobody can tell.
+    fn full(self) -> Option<f32> {
+        match self {
+            Step::Loading { all: 0, .. } => None,
+            Step::Loading { done, all } => Some((done as f64 / all as f64).min(1.) as f32 * 90.),
+            Step::Checking => Some(95.),
+            Step::Restarting => Some(100.),
+        }
+    }
+}
 
 /// The build that runs, for people to tell apart. Only a Mac app says one.
 pub fn build() -> Option<&'static str> {
@@ -112,21 +127,54 @@ impl Drop for Fetched {
         let _ = run!("/usr/bin/hdiutil", "detach", "-quiet", "-force", &self.disk());
         // Not everything below it: if the image is still open, its files are not ours to remove.
         let _ = std::fs::remove_file(self.dir.join("Ugot.dmg"));
+        let _ = std::fs::remove_file(self.dir.join("head"));
         let _ = std::fs::remove_dir(self.disk());
         let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
 #[cfg(target_os = "macos")]
-fn fetch(v: Version) -> Result<Fetched, String> {
+/// The size of what is on its way. GitHub sends the reader on, so there are several answers, and the last one counts.
+fn length(head: &str) -> u64 {
+    let last = head.rfind("HTTP/").map_or(head, |at| &head[at..]);
+    last.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, n)| n.trim().parse().ok()).unwrap_or(0)
+}
+
+#[cfg(target_os = "macos")]
+/// Downloads into a file and says how far it is while it does. `head` is a file for the server's answers, gone afterwards.
+fn load(url: &str, to: &Path, head: &Path, protocols: &str, tell: &dyn Fn(Step)) -> Result<(), String> {
+    let e = |e: std::io::Error| e.to_string();
+    let mut curl = Command::new("/usr/bin/curl").args(["-sfL", "--proto", protocols, "--proto-redir", protocols, "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "500000000", "-A", "Ugot", "-D"])
+        .arg(head).arg("-o").arg(to).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(e)?;
+    let mut all = 0;
+    let ended = loop {
+        let ended = curl.try_wait().map_err(e)?;
+        let done = std::fs::metadata(to).map_or(0, |m| m.len());
+        // Read once the file has begun: then the last answer is there.
+        if all == 0 && done > 0 { all = std::fs::read_to_string(head).map_or(0, |h| length(&h)) }
+        tell(Step::Loading { done, all });
+        if let Some(s) = ended { break s }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = std::fs::remove_file(head);
+    if ended.success() { Ok(()) } else { log::warn!("the update could not be downloaded: {ended}"); Err(t!("The update could not be downloaded. Try again later").into()) }
+}
+
+#[cfg(target_os = "macos")]
+fn fetch(v: Version, tell: &dyn Fn(Step)) -> Result<Fetched, String> {
     use std::os::unix::fs::DirBuilderExt;
     let dir = std::env::temp_dir().join(format!("ugot-update-{}-{}", std::process::id(), ugot_core::now_ms()));
     // Fails if it exists, and nobody else may look inside.
     std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
     let f = Fetched { dir };
     let dmg = f.dir.join("Ugot.dmg");
-    run!("/usr/bin/curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "500000000", "-A", "Ugot", "-o", &dmg, &format!("{FILES}/v{v}/Ugot.dmg"))
-        .map_err(|_| t!("The update could not be downloaded. Try again later"))?;
+    // A test gives it from this computer. What it gives is checked like any other.
+    #[cfg(feature = "driver")]
+    let (files, protocols) = std::env::var("UGOT_TEST_FILES").map_or((FILES.to_string(), "=https"), |f| (f, "=http"));
+    #[cfg(not(feature = "driver"))]
+    let (files, protocols) = (FILES, "=https");
+    load(&format!("{files}/v{v}/Ugot.dmg"), &dmg, &f.dir.join("head"), protocols, tell)?;
+    tell(Step::Checking);
     std::fs::create_dir(f.disk()).map_err(|e| e.to_string())?;
     run!("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", &f.disk(), &dmg).map_err(|_| t!("The update could not be opened"))?;
     genuine(&f.app(), v)?;
@@ -217,7 +265,7 @@ impl Ugot {
 
     /// The user asked.
     pub fn ask_for_update(&mut self, cx: &mut Context<Self>) {
-        if crate::ALONE || matches!(self.update, Some(Update::Working(_))) { return }
+        if crate::ALONE || matches!(self.update, Some(Update::Working(..))) { return }
         #[cfg(target_os = "macos")]
         if self.placed.is_some() { return self.say(t!("A new version is ready. Restart Ugot at the bottom of the sidebar"), None, false, cx) }
         self.say(t!("Looking for a new version…"), None, false, cx);
@@ -239,10 +287,29 @@ impl Ugot {
         if crate::ALONE { return }
         let Some(Update::Ready(v)) = self.update else { return };
         let app = match place() { Ok(a) => a, Err(e) => return self.say(e, None, true, cx) };
-        self.update = Some(Update::Working(v));
+        let step = Step::Loading { done: 0, all: 0 };
+        self.update = Some(Update::Working(v, step));
         cx.notify();
+        let now = std::sync::Arc::new(std::sync::Mutex::new(step));
+        let tell = { let now = now.clone(); move |s| if let Ok(mut n) = now.lock() { *n = s } };
+        // The window looks how far it is, and is drawn again only when that has changed.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let Some(s) = now.lock().ok().map(|n| *n) else { break };
+            let on = this.update(cx, |this, cx| {
+                let Some(Update::Working(_, shown)) = &mut this.update else { return false };
+                if *shown != s && *shown != Step::Restarting { *shown = s; cx.notify() }
+                true
+            });
+            if !on.unwrap_or(false) { break }
+        }).detach();
         cx.spawn(async move |this, cx| {
-            let r = cx.background_spawn(async move { fetch(v) }).await;
+            let r = cx.background_spawn(async move { fetch(v, &tell) }).await;
+            if r.is_ok() {
+                let _ = this.update(cx, |this, cx| { this.update = Some(Update::Working(v, Step::Restarting)); cx.notify() });
+                // Long enough to read why the window closes.
+                cx.background_executor().timer(Duration::from_millis(900)).await;
+            }
             let _ = this.update(cx, |this, cx| {
                 let start = r.and_then(|f| {
                     // Keeps what is being written as a draft.
@@ -272,16 +339,31 @@ impl Ugot {
             .child(go.w_full().label(t!("Restart"))).into_any_element() })
     }
 
+    /// What the update is doing, with a bar.
+    fn update_progress(&self, v: Version, step: Step, rail: bool, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::{progress::Progress, v_flex};
+        let c = cx.theme().colors;
+        let name = format!("Ugot {v}");
+        let text: SharedString = match step { Step::Loading { .. } => t!("Downloading {name}").into(), Step::Checking => t!("Checking the update…").into(), Step::Restarting => t!("Installing. Ugot restarts in a moment").into() };
+        let size = match step { Step::Loading { done, all } if all > 0 => Some(t!("{} of {}", crate::format::size(done.min(all)), crate::format::size(all))), _ => None };
+        let bar = Progress::new("update-bar").xsmall().color(c.primary).accessibility_label(text.clone()).loading(step.full().is_none()).value(step.full().unwrap_or(0.));
+        let d = v_flex().id("update").role(Role::Group).aria_label(text.clone()).test_support().flex_none().px_2().py_2().gap(px(6.)).text_sm();
+        if rail { return d.px_1().child(h_flex().justify_center().child(Icon::new(IconName::Download).small().text_color(c.primary))).child(bar).tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)).into_any_element() }
+        d.child(div().font_weight(FontWeight::MEDIUM).child(text)).child(bar)
+            .children(size.map(|s| div().id("update-size").test_support().text_xs().text_color(c.muted_foreground).child(s)))
+            .tooltip(|window, cx| Tooltip::new(t!("Ugot restarts by itself when it is ready")).build(window, cx)).into_any_element()
+    }
+
     pub fn update_line(&self, rail: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         #[cfg(target_os = "macos")]
         if let Some(l) = self.placed_line(rail, cx) { return Some(l) }
-        let (text, busy) = match self.update? { Update::Ready(v) => (if cfg!(target_os = "macos") { t!("Update to {v}") } else { t!("Get Ugot {v}") }, false), Update::Working(v) => (t!("Getting {v}…"), true) };
+        let text = match self.update? { Update::Ready(v) => if cfg!(target_os = "macos") { t!("Update to {v}") } else { t!("Get Ugot {v}") }, Update::Working(v, step) => return Some(self.update_progress(v, step, rail, cx)) };
         let c = cx.theme().colors;
-        let icon = Icon::new(if busy { IconName::Clock } else { IconName::Download }).small().text_color(c.primary);
+        let icon = Icon::new(IconName::Download).small().text_color(c.primary);
         Some(h_flex().id("update").role(Role::Button).aria_label(text.clone()).min_h(px(32.)).flex_none().px_2().gap_2().rounded_md().text_sm().font_weight(FontWeight::MEDIUM)
-            .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(c.sidebar_accent)))
+            .cursor_pointer().hover(|s| s.bg(c.sidebar_accent))
             .map(|d| if rail { d.justify_center().px_0().child(icon) } else { d.child(icon.flex_none()).child(div().flex_1().min_w_0().child(text)) })
-            .tooltip(move |window, cx| Tooltip::new(if busy { t!("Ugot restarts by itself when it is ready") } else if cfg!(target_os = "macos") { t!("Downloads it, then restarts Ugot") } else { t!("Opens the page to download it from") }).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(if cfg!(target_os = "macos") { t!("Downloads it, then restarts Ugot") } else { t!("Opens the page to download it from") }).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
             .test_support().into_any_element())
     }
@@ -365,6 +447,44 @@ mod tests {
         assert!(waits.wait().unwrap().success());
         assert!(fs::read_to_string(d.join("opened")).unwrap().trim().ends_with("Apps/Ugot.app --args --demo"));
         assert_eq!(fs::read_to_string(d.join("Apps/Ugot.app/v")).unwrap(), "old", "nothing is moved");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_bar_only_goes_forward() {
+        let l = |done, all| Step::Loading { done, all }.full();
+        assert_eq!((l(0, 0), l(5, 0), l(0, 100), l(50, 100), l(100, 100), l(200, 100)), (None, None, Some(0.), Some(45.), Some(90.), Some(90.)));
+        assert!(l(100, 100) < Step::Checking.full() && Step::Checking.full() < Step::Restarting.full());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_download_says_how_far_it_is() {
+        use std::io::{Read, Write};
+        assert_eq!(length("HTTP/2 302\r\ncontent-length: 0\r\nlocation: x\r\n\r\nHTTP/2 200\r\nContent-Length: 50881668\r\n\r\n"), 50_881_668);
+        assert_eq!((length(""), length("HTTP/1.1 200 OK\r\ncontent-length: many\r\n")), (0, 0));
+        const PART: usize = 200_000;
+        // Sends the reader on once, as GitHub does, then gives the file in four parts.
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", web.local_addr().unwrap());
+        let serve = std::thread::spawn({ let at = at.clone(); move || for n in 0..3 {
+            let (mut s, _) = web.accept().unwrap();
+            let mut asked = [0; 4096]; let _ = s.read(&mut asked).unwrap();
+            match n {
+                0 => write!(s, "HTTP/1.1 302 Found\r\nLocation: {at}/file\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
+                1 => { write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PART * 4).unwrap(); for _ in 0..4 { s.write_all(&vec![7; PART]).unwrap(); s.flush().unwrap(); std::thread::sleep(Duration::from_millis(300)) } }
+                _ => write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
+            }
+        } });
+        let d = stage("load");
+        let (to, head, told) = (d.join("dl/Ugot.dmg"), d.join("dl/head"), std::cell::RefCell::new(vec![]));
+        load(&at, &to, &head, "=http", &|s| told.borrow_mut().push(s)).unwrap();
+        let full: Vec<f32> = told.borrow().iter().filter_map(|s| s.full()).collect();
+        assert!(full.is_sorted() && full.iter().any(|f| *f > 0. && *f < 90.) && full.last() == Some(&90.), "{full:?}");
+        assert_eq!((fs::metadata(&to).unwrap().len(), head.exists()), (PART as u64 * 4, false));
+        assert!(load(&at, &to, &head, "=http", &|_| {}).is_err());
+        assert!(load(&at, &to, &head, "=https", &|_| {}).is_err(), "nothing without a lock");
+        serve.join().unwrap();
         fs::remove_dir_all(d).unwrap();
     }
 

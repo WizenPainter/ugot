@@ -2,19 +2,22 @@
 //! mouse are in `grid`, the chosen event in `side`, whom a change is told in `guests`, mail in `marks`.
 
 mod add;
+mod form;
 mod grid;
 mod guests;
+mod hand;
 mod invite;
 mod list;
 mod marks;
+mod meet;
 mod month;
 pub(crate) mod next;
 mod find;
 mod offer;
+mod share;
 mod side;
 
-pub use guests::Heard;
-use guests::Change;
+use ugot_core::calendar::{changes::Change, habits::{self, Habits}, usual, words::{self, blank, long, span, span_of_days, span_there}};
 
 use super::palette::{self, Entry, Step};
 use crate::app::{Place, Ugot, Undoable};
@@ -29,11 +32,14 @@ use gpui_kit::*;
 use std::{cell::Cell, rc::Rc, time::{Duration, Instant}};
 use ugot_core::calendar::{Calendar, EventDraft, Occurrence, Planned, Scope};
 use ugot_core::{now_ms, Store};
+use gpui_kit::component::menu::ContextMenuExt;
+use hand::Under;
 
-actions!(naming, [Forget, Before, After]);
+actions!(naming, [Forget, Before, After, More]);
 pub fn bind(cx: &mut App) {
+    form::bind(cx);
     let typed = Some("TypedEvent > Input");
-    cx.bind_keys([KeyBinding::new("escape", Forget, Some("NamingEvent")), KeyBinding::new("escape", Forget, Some("NamingEvent > Input")), KeyBinding::new("up", Before, typed), KeyBinding::new("down", After, typed), KeyBinding::new("tab", After, typed), KeyBinding::new("shift-tab", Before, typed)])
+    cx.bind_keys([KeyBinding::new("escape", Forget, Some("NamingEvent")), KeyBinding::new("escape", Forget, Some("NamingEvent > Input")), KeyBinding::new("cmd-enter", More, typed), KeyBinding::new("up", Before, typed), KeyBinding::new("down", After, typed), KeyBinding::new("tab", After, typed), KeyBinding::new("shift-tab", Before, typed)])
 }
 
 /// Kept: the time zones beside the hours, the nearest to the days first. Nothing stands for this computer's own.
@@ -46,20 +52,20 @@ const GLIDE: Duration = Duration::from_millis(160);
 
 /// Something moved, made longer, or drawn on empty time with the mouse.
 pub(super) struct Drag { what: Hold, from: Point<Pixels>, at: Point<Pixels>, /// It has left the spot where the button went down.
-    moved: bool, start: i64, end: i64, all_day: bool }
+    moved: bool, start: i64, end: i64, all_day: bool, /// Only the event in the panel is changed by it, which is kept later.
+    edit: bool }
 #[derive(Clone)]
 pub(super) enum Hold { /// Where it began, as day and minute, or as a day alone.
     New(i32, i32, bool), /// An event, and how far into it the pointer is, in minutes.
     Move(Box<Occurrence>, i32), Top(Box<Occurrence>), Bottom(Box<Occurrence>), /// Scheduled mail, and how far into it.
     Mail(Planned, i32) }
 
-/// A new event that is being named.
-pub(super) struct Naming { draft: EventDraft, input: Entity<InputState>, _sub: Subscription }
 /// A new event in one line: what it can mean, which of that is meant, and where the user was looking before.
 struct Writing { /// A mail that time is found for. Then only the time is written, or drawn on the days.
     title: Option<String>, input: Entity<InputState>, lines: Vec<typed::Typed>, at: usize, slot: i64, before: (f64, f32), _sub: Subscription }
-/// An event as it would be: held, typed, named, or changed and not kept yet.
-struct Ghost { start: i64, end: i64, all_day: bool, calendar: i64, title: SharedString }
+/// An event as it would be: held, typed, or changed and not kept yet. What is in the panel can be taken in the hand.
+struct Ghost { start: i64, end: i64, all_day: bool, tone: Tone, title: SharedString, o: Option<Occurrence> }
+impl Ghost { fn up(&self) -> bool { self.all_day || self.end - self.start >= MS } }
 
 pub struct Cal {
     zones: Vec<Zone>,
@@ -84,16 +90,24 @@ pub struct Cal {
     /// The event chosen, and when it starts.
     pub chosen: Option<(i64, i64)>,
     drag: Option<Drag>,
-    naming: Option<Naming>,
     writing: Option<Writing>,
     panel: Option<side::Panel>,
     /// Changed, while the question about it is open.
     pending: Option<EventDraft>,
+    /// What the right button of the mouse went down on, and the event that was copied.
+    under: Option<hand::Under>,
+    copied: Option<hand::Copied>,
+    /// The month that the small one in the sidebar was turned to, by its first day. Otherwise the one looked at.
+    small: Option<i32>,
+    /// What was in the panel then. It comes back if nothing is answered.
+    asked: Option<side::Panel>,
     /// An event just changed, which may have another number and time now.
     follow: Option<(i64, i64, String)>,
     pub(super) planned: Vec<Planned>,
     /// How each calendar is drawn, and for which theme.
     tones: (u64, Vec<(i64, Tone)>),
+    /// The same for the colors of single events.
+    shades: Vec<(u32, Tone)>,
     /// How wide one clock beside the hours is.
     clock: f32,
     minute: i64,
@@ -105,11 +119,13 @@ pub struct Cal {
 }
 impl Cal {
     pub fn new(store: &Store) -> Self {
+        let habits = Habits::read(store);
+        habits.hold();
         let ids: Vec<String> = store.setting(ZONES).ok().flatten().unwrap_or_default();
         let mut zones: Vec<Zone> = ids.iter().filter_map(|id| if id.is_empty() { Some(Zone::here()) } else { Zone::by_id(id) }).take(MOST).collect();
         if zones.is_empty() { zones.push(Zone::here()) }
         let days: i32 = store.setting(DAYS).ok().flatten().filter(|d| (1..=9).contains(d) || *d == month::MONTH).unwrap_or(7);
-        let mut this = Self { zones, days, left: 0., top: 7.5, glide: None, settling: None, area: Default::default(), calendars: vec![], events: vec![], loaded: None, stale: true, changes: 0, invited: None, card: Default::default(), chosen: None, drag: None, naming: None, writing: None, panel: None, pending: None, follow: None, planned: vec![], tones: (0, vec![]), clock: 56., minute: 0, offer: None, next: ((0, u64::MAX), None), ahead: None };
+        let mut this = Self { zones, days, left: 0., top: habits.work.map_or(7.5, |w| (w.0 as f32 / 60. - 0.5).max(0.)), glide: None, settling: None, area: Default::default(), calendars: vec![], events: vec![], loaded: None, stale: true, changes: 0, invited: None, card: Default::default(), chosen: None, drag: None, writing: None, panel: None, pending: None, under: None, copied: None, small: None, asked: None, shades: vec![], follow: None, planned: vec![], tones: (0, vec![]), clock: 56., minute: 0, offer: None, next: ((0, u64::MAX), None), ahead: None };
         this.left = f64::from(this.first_for(this.today()));
         this
     }
@@ -132,7 +148,7 @@ impl Cal {
         // From far away only the end of the way is seen.
         let from = self.left.clamp(to - f64::from(self.days), to + f64::from(self.days));
         if cx.reduce_motion() || from == to { (self.left, self.glide) = (to, None) } else { (self.left, self.glide) = (from, Some((from, to, Instant::now()))) }
-        self.settling = None;
+        (self.settling, self.small) = (None, None);
     }
     /// What is needed around the days shown, read again when it is not there or has changed.
     fn load(&mut self, store: &Store) -> ugot_core::Result<()> {
@@ -144,28 +160,40 @@ impl Cal {
         self.calendars = store.calendars()?;
         let (a, b) = (moment(self.zone(), from, 0), moment(self.zone(), to, 0));
         self.events = store.occurrences(a - MS, b + MS)?;
+        if !habits::now().declined { self.events.retain(|o| o.answer != Some(ugot_core::calendar::Answer::No)) }
         self.planned = store.planned(a, b)?;
         self.tones.1.clear();
         if let Some((id, start, title)) = self.follow.take() { self.chosen = self.events.iter().find(|o| (o.event_id, o.event.start) == (id, start)).or(self.events.iter().find(|o| o.event.start == start && o.event.title == title)).map(|o| (o.event_id, o.event.start)) }
         Ok(())
     }
     fn tint(&mut self, cx: &App) {
+        if self.tones.0 != theme::stamp() { self.shades.clear() }
+        let own: Vec<u32> = self.events.iter().map(|o| &o.event).chain(self.panel.as_ref().map(|p| &p.draft)).chain(self.pending.as_ref()).filter_map(|e| e.color).collect();
+        for color in own { if !self.shades.iter().any(|s| s.0 == color) { self.shades.push((color, theme::tone(color, cx))) } }
         if self.tones.0 == theme::stamp() && self.tones.1.len() == self.calendars.len() { return }
         self.tones = (theme::stamp(), self.calendars.iter().map(|c| (c.id, theme::tone(c.color, cx))).collect());
     }
     fn tone(&self, calendar: i64) -> Tone { self.tones.1.iter().find(|t| t.0 == calendar).or(self.tones.1.first()).map_or_else(|| Tone { bar: blue(), wash: blue(), hover: blue(), text: white(), small: white(), open: blue(), old: blue(), old_text: white(), full: blue() }, |t| t.1) }
-    fn ghost(&self, cx: &App) -> Option<Ghost> {
-        let of = |d: &EventDraft| Ghost { start: d.start, end: d.end, all_day: d.all_day, calendar: d.calendar_id, title: named(&d.title) };
+    /// An event may have a color of its own.
+    fn tone_of(&self, e: &EventDraft) -> Tone { e.color.and_then(|c| self.shades.iter().find(|s| s.0 == c)).map_or_else(|| self.tone(e.calendar_id), |s| s.1) }
+    /// Somewhere else than it is kept: held by the mouse, or moved in the panel.
+    fn gone(&self, o: &Occurrence) -> bool {
+        let same = |h: &Occurrence| (h.event_id, h.original_start) == (o.event_id, o.original_start);
+        self.drag.as_ref().is_some_and(|d| d.moved && matches!(&d.what, Hold::Move(h, _) | Hold::Top(h) | Hold::Bottom(h) if same(h))) || self.panel.as_ref().is_some_and(|p| !p.new && p.moved() && same(&p.o))
+    }
+    fn ghost(&self) -> Option<Ghost> {
+        let titled = |t: &str| if t.trim().is_empty() { t!("New event").into() } else { named(t) };
+        let of = |d: &EventDraft| Ghost { start: d.start, end: d.end, all_day: d.all_day, tone: self.tone_of(d), title: named(&d.title), o: None };
         if let Some(d) = self.drag.as_ref().filter(|d| d.moved) {
-            let (calendar, title) = match &d.what { Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) => (o.event.calendar_id, named(&o.event.title)), Hold::Mail(Planned::Mail { subject, .. }, _) => (0, subject.clone().into()), _ => (self.home(), t!("New event").into()) };
-            return Some(Ghost { start: d.start, end: d.end, all_day: d.all_day, calendar, title })
+            let (tone, title) = match &d.what { Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) => (self.tone_of(&o.event), if o.event_id == 0 { titled(&o.event.title) } else { named(&o.event.title) }), Hold::Mail(Planned::Mail { subject, .. }, _) => (self.tone(0), subject.clone().into()), _ => (self.tone(self.home()), t!("New event").into()) };
+            return Some(Ghost { start: d.start, end: d.end, all_day: d.all_day, tone, title, o: None })
         }
-        if let Some(w) = &self.writing { return w.lines.get(w.at).map(|t| Ghost { start: t.start, end: t.end, all_day: t.all_day, calendar: self.home(), title: if t.title.is_empty() { t!("New event").into() } else { named(&t.title) } }) }
-        if let Some(n) = &self.naming { let v = n.input.read(cx).value(); return Some(Ghost { title: if v.trim().is_empty() { t!("New event").into() } else { v }, ..of(&n.draft) }) }
-        self.pending.as_ref().map(of).or(self.panel.as_ref().filter(|p| p.moved()).map(|p| of(&p.draft)))
+        if let Some(w) = &self.writing { return w.lines.get(w.at).map(|t| Ghost { start: t.start, end: t.end, all_day: t.all_day, tone: self.tone(self.home()), title: titled(&t.title), o: None }) }
+        if let Some(d) = &self.pending { return Some(of(d)) }
+        self.panel.as_ref().filter(|p| p.moved()).map(|p| Ghost { title: if p.new { titled(&p.draft.title) } else { named(&p.draft.title) }, o: p.held(), ..of(&p.draft) })
     }
     /// The calendar a new event goes to.
-    fn home(&self) -> i64 { self.calendars.iter().find(|c| c.writable && c.shown).or(self.calendars.iter().find(|c| c.writable)).map_or(1, |c| c.id) }
+    fn home(&self) -> i64 { let own = habits::now().calendar; self.calendars.iter().find(|c| c.writable && Some(c.id) == own).or(self.calendars.iter().find(|c| c.writable && c.shown)).or(self.calendars.iter().find(|c| c.writable)).map_or(1, |c| c.id) }
     fn writable(&self, o: &Occurrence) -> bool { self.calendars.iter().any(|c| c.id == o.event.calendar_id && c.writable) }
     fn chosen(&self) -> Option<&Occurrence> { let (id, at) = self.chosen?; self.events.iter().find(|o| (o.event_id, o.event.start) == (id, at)) }
     fn show_event(&mut self, d: &EventDraft, cx: &App) { let at = if d.all_day { moment(self.zone(), whole_day(d.start), (self.top * 60.) as i32 + 1) } else { d.start }; self.show_time(at, cx) }
@@ -178,37 +206,18 @@ impl Cal {
         if hidden { let to = self.first_for(day); self.go_to(to, cx) }
         let (hour, tall) = (minute as f32 / 60., grid::hours_high(self.area.get()));
         // What is typed would be under the field in the lower part, and an offered time under the card.
-        let tall = if self.offer.is_some() { (tall - 4.).max(1.6) } else if self.writing.is_some() { tall * 0.6 } else { tall };
-        if hour < self.top || hour + 1. > self.top + tall { self.top = hour - tall / 3. }
+        let tall = if self.offer.is_some() { (tall - 4.).max(1.2) } else if self.writing.is_some() { tall * 0.6 } else { tall };
+        if hour < self.top || hour + 1. > self.top + tall { self.top = hour - (tall / 3.).min((tall - 1.).max(0.)) }
     }
 }
 fn first_weekday() -> Weekday {
+    if let Some(d) = habits::now().first.and_then(|d| Weekday::try_from(d).ok()) { return d }
     static FIRST: std::sync::OnceLock<Weekday> = std::sync::OnceLock::new();
     *FIRST.get_or_init(|| week_start(&std::env::var("UGOT_TEST_REGION").ok().filter(|_| cfg!(feature = "driver")).or_else(sys_locale::get_locale).unwrap_or_default()))
 }
-fn blank(calendar: i64, start: i64, end: i64, all_day: bool, zone: &Zone) -> EventDraft {
-    EventDraft { calendar_id: calendar, title: String::new(), start, end, all_day, zone: zone.id.clone(), place: String::new(), notes: String::new(), repeats: String::new(), guests: vec![], alerts: vec![], free: false }
-}
-pub(super) fn named(title: &str) -> SharedString { if title.trim().is_empty() { t!("(no title)").into() } else { title.to_string().into() } }
-
-/// "Thu 17 Dec 13:00–13:45" on the clock there.
-pub(super) fn span(z: &Zone, start: i64, end: i64) -> String {
-    let (a, b) = (z.clock(start), z.clock(end));
-    let to = if a.date() == b.date() || end - start < MS / 2 { b.format("%H:%M").to_string() } else { format::write_there(b, format::WEEKDAY_DAY_AND_TIME) };
-    format!("{}–{to}", format::write_there(a, format::WEEKDAY_DAY_AND_TIME))
-}
-/// The first and last day of a whole-day event.
-fn span_of_days(start: i64, end: i64) -> String {
-    let day = |d: i32| format::write_there(date(d).and_time(Default::default()), format::WEEKDAY_AND_DAY);
-    let (a, b) = (whole_day(start), whole_day(end) - 1);
-    if b <= a { day(a) } else { format!("{} – {}", day(a), day(b)) }
-}
-/// The same moment elsewhere: "Thu 17 Dec 20:00–20:45 in Madrid · 7 h ahead".
-pub(super) fn span_there(z: &Zone, start: i64, end: i64) -> String {
-    let there = t!("{} {}||time, place", span(z, start, end), z.place());
-    let d = zones::difference(z.offset(start), zones::here(start));
-    if zones::night(z.clock(start)) { t!("{there} · {d} · it is night there") } else { format!("{there} · {d}") }
-}
+/// The name of a day, from Monday, 0.
+pub(super) fn day_of_week(d: i32) -> String { format::write_there(date(week_of(0, Weekday::Mon) + d).and_time(Default::default()), "%A") }
+pub(super) fn named(title: &str) -> SharedString { words::named(title).into() }
 
 impl Ugot {
     pub(crate) fn chosen_event(&self) -> Option<&Occurrence> { self.cal.chosen() }
@@ -233,7 +242,7 @@ impl Ugot {
                 Cmd::Back => { self.end_offer(false, window, cx); return true }
                 Cmd::CalEdit => { self.enter_offer(window, cx); return true }
                 Cmd::CalDelete => { if let Some(o) = &mut self.cal.offer { o.slots.pop(); } cx.notify(); return true }
-                Cmd::CalCreate | Cmd::CalMonth | Cmd::CalDown | Cmd::CalUp => return true,
+                Cmd::CalCreate | Cmd::CalNew | Cmd::CalMonth | Cmd::CalDown | Cmd::CalUp | Cmd::CalPaste => return true,
                 _ => {}
             }
         }
@@ -245,6 +254,7 @@ impl Ugot {
                 self.go(Place::Calendar, self.scope.clone(), window, cx)
             }
             Cmd::CalCreate if here => self.write_event(None, window, cx),
+            Cmd::CalNew => { if !here { self.go_calendar(window, cx) } self.new_in_full(window, cx) }
             // The event has the name of the mail.
             Cmd::BlockTime => { let Some(s) = self.open.as_ref().map(|t| named(&t.summary.subject).to_string()) else { return true }; self.go_calendar(window, cx); self.write_event(Some(s), window, cx) }
             Cmd::CalCreate => { Self::warm_words(cx); let s = self.new_event_step(); palette::show(self, s, window, cx) }
@@ -258,7 +268,7 @@ impl Ugot {
             Cmd::Search if here => { let s = self.find_event_step(cx); palette::show(self, s, window, cx) }
             Cmd::Back if here => {
                 if self.cancel_drag(window, cx) || self.cal.drag.take().is_some() { cx.notify(); return true }
-                if self.cal.writing.is_some() || self.cal.naming.is_some() { self.forget_naming(window, cx) } else { self.cal.chosen = None }
+                if self.cal.writing.is_some() { self.forget_naming(window, cx) } else if self.cal.panel.as_ref().is_some_and(|p| p.new || p.changed()) { self.leave_panel(window, cx) } else { self.cal.chosen = None }
                 cx.notify();
             }
             _ if !crate::commands::in_calendar(cmd) => return false,
@@ -277,6 +287,10 @@ impl Ugot {
             Cmd::CalDown | Cmd::CalUp => self.step_event(cmd == Cmd::CalDown, cx),
             Cmd::CalEdit => if let Some(o) = self.cal.chosen().cloned() { if self.may_change(&o, cx) { self.edit_panel(window, cx) } },
             Cmd::CalDelete => if let Some(o) = self.cal.chosen().cloned() { if self.may_change(&o, cx) { self.remove_event(o, window, cx) } },
+            Cmd::CalCopy => if let Some(o) = self.cal.chosen().cloned() { self.copy_event(&o, cx) },
+            Cmd::CalCut => if let Some(o) = self.cal.chosen().cloned() { self.cut_event(o, window, cx) },
+            Cmd::CalPaste => self.paste_event(None, window, cx),
+            Cmd::CalDuplicate => if let Some(o) = self.cal.chosen().cloned() { self.duplicate_event(&o, window, cx) },
             Cmd::CalEarlier => self.nudge(-SNAP, 0, 0, window, cx),
             Cmd::CalLater => self.nudge(SNAP, 0, 0, window, cx),
             Cmd::CalDayBefore => self.nudge(0, -1, 0, window, cx),
@@ -287,6 +301,13 @@ impl Ugot {
         }
         cx.notify();
         true
+    }
+    /// Something was set about the calendar. The days looked at stay, by weeks that may begin with another day.
+    pub(crate) fn new_habits(&mut self, cx: &mut Context<Self>) {
+        self.cal.stale = true;
+        let day = if self.cal.is_month() { self.cal.month() } else { self.cal.heading() + 3 };
+        if self.cal.is_month() || self.cal.days == 7 { (self.cal.left, self.cal.glide) = (f64::from(self.cal.first_for(day)), None) }
+        cx.notify()
     }
     pub(super) fn show_days(&mut self, n: i32, cx: &mut Context<Self>) {
         // The day looked at stays: the chosen event's, today if it is there, or the first.
@@ -337,11 +358,12 @@ impl Ugot {
         self.change_event(o, d, window, cx)
     }
     /// Keeps a change, and asks first which ones it is for if the event repeats.
-    fn change_event(&mut self, o: Occurrence, to: EventDraft, window: &mut Window, cx: &mut Context<Self>) {
-        if o.event == to { return }
+    fn change_event(&mut self, o: Occurrence, to: EventDraft, window: &mut Window, cx: &mut Context<Self>) { self.change_online(o, to, None, window, cx) }
+    fn change_online(&mut self, o: Occurrence, to: EventDraft, online: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        if o.event == to && online.is_none() { return }
         // Seen where it would go until it is there, or not.
         self.cal.pending = Some(to.clone());
-        self.which(&o, t!("Change||an event"), move |this, o, scope, window, cx| this.settle_event(Change::Set(Box::new(o.clone()), scope, to.clone()), window, cx), window, cx)
+        self.which(&o, t!("Change||an event"), move |this, o, scope, window, cx| this.settle_online(Change::Set(Box::new(o.clone()), scope, to.clone()), online, window, cx), window, cx)
     }
     fn remove_event(&mut self, o: Occurrence, window: &mut Window, cx: &mut Context<Self>) {
         self.which(&o, t!("Delete"), |this, o, scope, window, cx| this.settle_event(Change::Remove(Box::new(o.clone()), scope), window, cx), window, cx)
@@ -355,25 +377,27 @@ impl Ugot {
         }).collect();
         palette::show(self, Step { title: title.into(), placeholder: t!("This event repeats. Which ones?").into(), entries, ..Default::default() }, window, cx)
     }
-    /// A field for the title, beside the new event.
-    fn name_event(&mut self, draft: EventDraft, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.cal.writing.take().and_then(|w| w.title).unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("What is it?")).default_value(title));
-        input.update(cx, |s, cx| s.focus(window, cx));
-        let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| if let InputEvent::PressEnter { .. } = e { this.keep_naming(window, cx) });
-        self.cal.naming = Some(Naming { draft, input, _sub: sub });
-        cx.notify();
-    }
-    fn keep_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = self.cal.naming.take() else { return };
-        self.focus.focus(window, cx);
-        self.settle_event(Change::Add(EventDraft { title: n.input.read(cx).value().trim().to_string(), ..n.draft }), window, cx);
-    }
     fn forget_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(w) = self.cal.writing.take() { (self.cal.left, self.cal.top, self.cal.glide) = (w.before.0, w.before.1, None) }
-        self.cal.naming = None;
         self.focus.focus(window, cx);
         cx.notify()
+    }
+    /// Empty, with the alerts that events of its calendar have.
+    fn fresh(&self, calendar: i64, start: i64, end: i64, all_day: bool, z: &Zone) -> EventDraft { EventDraft { alerts: usual::alerts(&self.store, calendar, all_day), ..blank(calendar, start, end, all_day, z) } }
+    /// With all there is to say about it.
+    fn new_in_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let written = self.written();
+        if written.is_none() && self.save_panel(window, cx) { return }
+        let calendar = self.home_calendar();
+        let title = self.cal.writing.take().and_then(|w| w.title.or(Some(w.input.read(cx).value().trim().to_string()))).unwrap_or_default();
+        let d = written.unwrap_or_else(|| {
+            // On the days that are looked at.
+            let (first, today, slot) = (self.cal.heading(), self.cal.today(), self.slot());
+            let day = if self.cal.is_month() { self.cal.month() } else { first };
+            let start = if self.cal.chosen().is_some() || (first..first + self.cal.days).contains(&today) { slot } else { moment(self.cal.zone(), day, 9 * 60) };
+            EventDraft { title, ..self.fresh(calendar, start, start + i64::from(typed::usual()) * 60_000, false, self.cal.zone()) }
+        });
+        self.open_new(d, window, cx)
     }
 
     // ------------------------------------------------------------ typing
@@ -398,7 +422,6 @@ impl Ugot {
             _ => {}
         });
         self.cal.writing = Some(Writing { title, input, lines: vec![], at: 0, slot: self.slot(), before: (f64::from(self.cal.heading()), self.cal.top), _sub: sub });
-        self.cal.naming = None;
         cx.notify();
     }
     fn show_written(&mut self, cx: &mut Context<Self>) {
@@ -406,7 +429,7 @@ impl Ugot {
         cx.notify()
     }
     fn written(&self) -> Option<EventDraft> { let w = self.cal.writing.as_ref()?; w.lines.get(w.at).map(|t| self.draft_of(t, self.cal.home())) }
-    fn draft_of(&self, t: &typed::Typed, calendar: i64) -> EventDraft { EventDraft { title: t.title.clone(), repeats: t.repeats.clone(), ..blank(calendar, t.start, t.end, t.all_day, &t.zone.clone().unwrap_or_else(Zone::here)) } }
+    fn draft_of(&self, t: &typed::Typed, calendar: i64) -> EventDraft { EventDraft { title: t.title.clone(), repeats: t.repeats.clone(), ..self.fresh(calendar, t.start, t.end, t.all_day, &t.zone.clone().unwrap_or_else(Zone::here)) } }
     fn choose_written(&mut self, by: i32, cx: &mut Context<Self>) { if let Some(w) = self.cal.writing.as_mut().filter(|w| !w.lines.is_empty()) { w.at = (w.at as i32 + by).rem_euclid(w.lines.len() as i32) as usize; self.show_written(cx) } }
     fn keep_written(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.written() else { return };
@@ -418,7 +441,7 @@ impl Ugot {
     /// The same from anywhere else, where what it came to stands below on both clocks.
     fn new_event_step(&mut self) -> Step {
         let (calendar, zones) = (self.home_calendar(), self.cal.zones.clone());
-        let slot = self.slot();
+        let (slot, store) = (self.slot(), self.store.clone());
         let here = Zone::here();
         let line = move |t: typed::Typed| {
             let time = if t.all_day { span_of_days(t.start, t.end) } else { span(&here, t.start, t.end) };
@@ -426,7 +449,7 @@ impl Ugot {
             let there = t.zone.as_ref().or(zones.iter().find(|z| z.offset(t.start) != here.offset(t.start))).filter(|z| !t.all_day && z.offset(t.start) != here.offset(t.start));
             let hint = match there { Some(z) => span_there(z, t.start, t.end), None if t.offered => t!("The next free half hour. Add a time to choose another").into(), None => String::new() };
             let mut d = blank(calendar, t.start, t.end, t.all_day, t.zone.as_ref().unwrap_or(&here));
-            (d.title, d.repeats) = (t.title.clone(), t.repeats);
+            (d.title, d.repeats, d.alerts) = (t.title.clone(), t.repeats, usual::alerts(&store, calendar, t.all_day));
             let e = Entry::new(t.ask.unwrap_or_default(), format!("{} · {time}", if t.title.is_empty() { t!("New event").into() } else { named(&t.title) }), move |this, window, cx| this.settle_event(Change::Add(d.clone()), window, cx));
             e.hint(hint)
         };

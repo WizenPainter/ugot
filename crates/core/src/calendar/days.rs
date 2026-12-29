@@ -2,9 +2,6 @@
 //! the wall, also those with 23 or 25: an event stands where its clock says, and its length is only taken from the
 //! real time where the clock goes back in between.
 
-pub mod demo;
-pub mod typed;
-
 use crate::zones::Zone;
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Weekday};
 
@@ -78,6 +75,14 @@ pub fn beside(spans: &[(i32, i32)]) -> Vec<Beside> {
         i = n;
     }
     out
+}
+
+/// How many minutes of each can be seen until another one lies on it or begins below it.
+pub fn clear(spans: &[(i32, i32)], at: &[Beside]) -> Vec<i32> {
+    (0..spans.len()).map(|i| {
+        let (from, a) = (spans[i].0, at[i]);
+        spans.iter().zip(at).filter(|(s, b)| s.0 > from && b.left < a.left + a.wide - 0.001 && a.left < b.left + b.wide - 0.001).map(|(s, _)| s.0 - from).min().unwrap_or(DAY)
+    }).collect()
 }
 
 /// Bars over several days, each in the first row that is free: the first and last day of each, to its row.

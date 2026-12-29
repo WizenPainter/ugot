@@ -36,6 +36,8 @@ const MAIL_SCOPES: &str = "https://outlook.office.com/IMAP.AccessAsUser.All http
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
 /// Asked for only when the user connects a calendar, with a sign-in and a token of its own: Google adds no permission to one that is there.
 const GOOGLE_CALENDARS: [(&str, &str); 2] = [("https://www.googleapis.com/auth/calendar.calendarlist.readonly", mark("to see the list of your calendars")), ("https://www.googleapis.com/auth/calendar.events", mark("to view and edit your events"))];
+/// Asked for when the user shares a calendar for the first time, never before. Kept apart, so the sign-in for the calendars stays as it is.
+const GOOGLE_SHARING: &str = "https://www.googleapis.com/auth/calendar.acls";
 const GRAPH_CALENDARS: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
 /// Graph takes 4 MB a request, and base64 adds a third.
 const GRAPH_MAX: usize = 2_900_000;
@@ -172,6 +174,7 @@ impl Tokens {
         let scopes = if provider == Provider::Google { GOOGLE_CALENDARS.map(|s| s.0).join(" ") } else { format!("openid email profile offline_access {GRAPH_CALENDARS}") };
         self.begin_with(provider, Some(email), &scopes)
     }
+    pub fn begin_sharing(&self, email: &str) -> Result<Pending> { self.begin_with(Provider::Google, Some(email), &format!("openid email {GOOGLE_SHARING}")) }
     fn begin_with(&self, provider: Provider, login_hint: Option<&str>, scopes: &str) -> Result<Pending> {
         let client = self.client(provider)?.clone();
         let io = |e: std::io::Error| Error::Network(t!("could not wait for the browser: {e}"));
@@ -240,11 +243,27 @@ impl Tokens {
         let refresh = t.refresh_token.ok_or_else(|| Error::Invalid(t!("The provider did not grant lasting access. Try again.").into()))?;
         Ok((Kept { refresh, client: p.client }, t.access_token, who))
     }
+    /// What to keep of the permission to share, and who gave it.
+    pub async fn finish_sharing(&self, p: Pending) -> Result<(Kept, Vec<String>)> {
+        let (t, p) = self.exchange(p, "").await?;
+        if t.scope.as_deref().is_some_and(|g| !g.split(' ').any(|g| g == GOOGLE_SHARING)) { return Err(Error::Invalid(t!("Google did not give Ugot permission to share your calendars. Try again and leave that box ticked.").into())) }
+        let who = claims(&t, &p.client)?.email.into_iter().collect();
+        let refresh = t.refresh_token.ok_or_else(|| Error::Invalid(t!("The provider did not grant lasting access. Try again.").into()))?;
+        Ok((Kept { refresh, client: p.client }, who))
+    }
     /// A working token for the calendars of this source.
-    pub async fn calendar_access(&self, shared: &Shared, s: &Source, renew: bool) -> Result<String> {
-        let slot = self.calendars.lock().unwrap_or_else(|e| e.into_inner()).entry(s.id).or_default().clone();
+    pub async fn calendar_access(&self, shared: &Shared, s: &Source, renew: bool) -> Result<String> { self.kept_access(shared, s, s.id, &s.secret, renew).await }
+    /// One for sharing them. `None` when the user has not allowed that, or not any more.
+    pub async fn sharing_access(&self, shared: &Shared, s: &Source, renew: bool) -> Result<Option<String>> {
+        let key = s.sharing_key();
+        if tokio::task::block_in_place(|| shared.secrets.get(&key))?.is_none() { return Ok(None) }
+        match self.kept_access(shared, s, -s.id, &key, renew).await { Ok(t) => Ok(Some(t)), Err(Error::SignIn(_)) => Ok(None), Err(e) => Err(e) }
+    }
+    async fn kept_access(&self, shared: &Shared, s: &Source, slot: i64, key: &str, renew: bool) -> Result<String> {
+        let slot = self.calendars.lock().unwrap_or_else(|e| e.into_inner()).entry(slot).or_default().clone();
         let mut slot = slot.lock().await;
-        let kept: Kept = serde_json::from_str(&shared.secret_of(s)?).map_err(|_| Error::SignIn(t!("The sign-in for this calendar is missing. Connect it again.").into()))?;
+        let text = tokio::task::block_in_place(|| shared.secrets.get(key))?.unwrap_or_default();
+        let kept: Kept = serde_json::from_str(&text).map_err(|_| Error::SignIn(t!("The sign-in for this calendar is missing. Connect it again.").into()))?;
         if let Some(c) = slot.as_ref().filter(|c| !renew && c.refresh == kept.refresh && c.until > Instant::now()) { return Ok(c.access.clone()) }
         *slot = None;
         let p = if s.origin == Origin::Google { Provider::Google } else { Provider::Microsoft };
@@ -253,12 +272,12 @@ impl Tokens {
         // Not for one that was removed meanwhile.
         if next != kept.refresh && shared.store.calendar_source(s.id)?.is_some_and(|n| n.secret == s.secret) {
             let text = serde_json::to_string(&Kept { refresh: next.clone(), client: kept.client }).map_err(|e| Error::Invalid(e.to_string()))?;
-            tokio::task::block_in_place(|| shared.secrets.set(&s.secret, &text))?;
+            tokio::task::block_in_place(|| shared.secrets.set(key, &text))?;
         }
         *slot = Some(Cached { refresh: next, access: t.access_token.clone(), until: Instant::now() + Duration::from_secs(t.expires_in.unwrap_or(300).clamp(60, 86_400) - 60) });
         Ok(t.access_token)
     }
-    pub fn forget_calendar(&self, source: i64) { self.calendars.lock().unwrap_or_else(|e| e.into_inner()).remove(&source); }
+    pub fn forget_calendar(&self, source: i64) { let mut c = self.calendars.lock().unwrap_or_else(|e| e.into_inner()); c.remove(&source); c.remove(&-source); }
 
     async fn request(&self, p: Provider, client: &OAuthClient, params: &[(&str, &str)]) -> Result<TokenAnswer> {
         let url = Url::parse(&self.services.of(p).token_url).map_err(|e| Error::Invalid(e.to_string()))?;

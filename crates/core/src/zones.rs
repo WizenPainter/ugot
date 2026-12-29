@@ -3,6 +3,7 @@
 //! them, for the user to choose. The rules come from the system's zone files.
 
 mod names;
+pub use crate::calendar::zones::settle;
 pub use names::at_the_start;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use jiff::{civil, tz::{Offset, TimeZone}, Timestamp};
@@ -21,7 +22,7 @@ impl Zone {
     pub fn by_id(id: &str) -> Option<Self> { Self::named(id, &city(id)) }
     /// Where this computer is.
     pub fn here() -> Self {
-        let tz = TimeZone::system();
+        let tz = crate::calendar::zones::system();
         let id = tz.iana_name().unwrap_or_default().to_string();
         Self { name: if id.is_empty() || id == "UTC" { "UTC".into() } else { city(&id) }, tz, id }
     }
@@ -190,10 +191,16 @@ pub fn both(at: i64, z: &Zone, now: i64) -> (String, String, String) {
 /// Few are awake.
 pub fn night(t: NaiveDateTime) -> bool {
     // So that a picture does not depend on when it was taken.
-    #[cfg(feature = "driver")]
+    #[cfg(debug_assertions)]
     if std::env::var_os("UGOT_TEST_NIGHT").is_some() { return true }
     !(7..22).contains(&t.hour())
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part { Work, /// Awake, but not at work: early, late, or at the weekend.
+    Off, Night }
+/// What people do at that hour, as far as anybody can guess.
+pub fn part(t: NaiveDateTime) -> Part { if night(t) { Part::Night } else if (9..18).contains(&t.hour()) && t.weekday().number_from_monday() < 6 { Part::Work } else { Part::Off } }
 
 /// Someone's time zone, and how it is known: "as of their last mail, 3 Dec", or nothing when the user said so.
 pub fn of(store: &ugot_core::Store, email: &str) -> Option<(Zone, Option<String>)> {

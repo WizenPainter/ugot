@@ -1,6 +1,7 @@
 //! How Ugot looks: the palettes, the user's changes to them, light and dark,
 //! and the size of everything. The palettes are Shuffle's, so both apps match.
 
+use ugot_core::colors::{contrast, event_shades, is_dark, mix, readable};
 use ugot_core::Store;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -132,25 +133,6 @@ impl Looks {
 
 // ------------------------------------------------------------------ colors
 
-fn channels(c: u32) -> [f32; 3] { [16, 8, 0].map(|s| (c >> s & 255) as f32) }
-fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let (a, b) = (channels(a), channels(b));
-    (0..3).fold(0, |o, i| o << 8 | (a[i] + (b[i] - a[i]) * t).round() as u32)
-}
-fn is_dark(c: u32) -> bool { let [r, g, b] = channels(c); 0.299 * r + 0.587 * g + 0.114 * b < 128. }
-fn luminance(c: u32) -> f32 {
-    let [r, g, b] = channels(c).map(|v| { let v = v / 255.; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } });
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-/// 1 for the same color, 21 for black on white.
-fn contrast(a: u32, b: u32) -> f32 { let (a, b) = (luminance(a), luminance(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) }
-
-/// `c`, moved toward black or white only as far as needed to be read on every one of `on`.
-fn readable(c: u32, on: &[u32], least: f32) -> u32 {
-    let worst = |c| on.iter().map(|b| contrast(c, *b)).fold(f32::MAX, f32::min);
-    let end = if worst(0xFFFFFF) > worst(0) { 0xFFFFFF } else { 0 };
-    (0..=20).map(|i| mix(c, end, i as f32 / 20.)).find(|c| worst(*c) >= least).unwrap_or(end)
-}
 /// Black or white for a label on `c`; white when both can be read.
 fn label(c: u32) -> u32 { if contrast(0xFFFFFF, c) >= 4. || contrast(0xFFFFFF, c) > contrast(0x111111, c) { 0xFFFFFF } else { 0x111111 } }
 
@@ -163,11 +145,7 @@ pub fn tone(c: u32, cx: &App) -> Tone {
     let [wash, hover, open, old, text, small, old_text, full] = shades(c, &looks(cx).paint(dark_now(cx))).map(|c| Hsla::from(rgb(c)));
     Tone { bar: rgb(c).into(), wash, hover, text, small, open, old, old_text, full }
 }
-fn shades(c: u32, p: &Paint) -> [u32; 8] {
-    let [wash, hover, open, old] = [0.17, 0.26, 0.08, 0.09].map(|t| mix(p.bg, c, t));
-    let on = [wash, hover, open];
-    [wash, hover, open, old, readable(p.text, &on, 4.5), readable(mix(p.text, wash, 0.3), &on, 4.5), readable(mix(p.text, old, 0.4), &[old, wash], 4.5), readable(c, &[0xFFFFFF], 4.5)]
-}
+fn shades(c: u32, p: &Paint) -> [u32; 8] { event_shades(c, p.bg, p.text) }
 
 /// Every color that is drawn, made readable.
 #[derive(Clone, Copy, PartialEq, Debug, Hash)]

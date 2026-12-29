@@ -2,8 +2,9 @@
 
 > Ugot is a free, open source email client for macOS, with Windows and Linux in beta. It is a native app written in Rust, driven from the keyboard, that puts Gmail, Outlook, iCloud, Yahoo and any IMAP, POP or JMAP account in one inbox. Mail is stored encrypted on the user's computer, which talks to the mail provider directly. There is no Ugot account.
 
-- Newest version: 0.1.4 for macOS, 0.1.3 for Windows and Linux. License: AGPL-3.0. Price: free.
-- New in 0.1.4, on the Mac only: sign-in with Google in the browser, ten languages, about 75 providers known by name, Proton Mail through its Bridge with labels and folders, Ugot Server, safer deletion, "Check all" with a result for every account, and a copy of the database before an update changes it. Windows and Linux do not have these yet: they are in English, and Gmail needs an app password there.
+- Newest version: 0.1.6 for macOS, 0.1.3 for Windows and Linux. License: AGPL-3.0. Price: free.
+- New in 0.1.6, on the Mac only: a calendar with day, week and month, invitations, guests' time zones, alerts and events typed as text. It opens the calendars of the Mac (including Google calendars added there), Outlook, CalDAV servers, shared links and .ics files. Connecting Google Calendar directly waits for Google's approval.
+- New since 0.1.4, on the Mac only: sign-in with Google in the browser, ten languages, about 75 providers known by name, Proton Mail through its Bridge with labels and folders, Ugot Server, safer deletion, "Check all" with a result for every account, and a copy of the database before an update changes it. Windows and Linux do not have these yet: they are in English, and Gmail needs an app password there.
 - Systems: macOS 13 or later (Apple silicon and Intel); Windows 10 or later, 64-bit (beta); Linux x86_64 with glibc 2.35 or later, with a package for Arch and Omarchy (beta). No phone app yet.
 - AI is optional and uses the user's own key (Claude, ChatGPT, Gemini and others) or a local model. "Ask your mail" answers questions and prepares changes such as archiving, deleting, filing and drafting. The user confirms every change. It cannot send mail.
 - Has an MCP server, off by default, for apps such as Claude and Codex.
