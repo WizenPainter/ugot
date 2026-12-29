@@ -1,13 +1,13 @@
 //! Trips in the database. The events of a trip are usual events; what belongs together is kept beside them, and here the rest follows
 //! when one of them is moved, copied into another calendar or deleted.
 
-use super::{live::{Busy, Live, Seen, Status}, mail::{self, Hint, Said}, plan::{self, plan, Choices, Connection, Luggage, Plan, STAY}, Flight, Sketch};
+use super::{live::{Busy, Live, Seen, Status}, mail::{self, Hint, Said}, plan::{self, plan, Choices, Connection, Luggage, Plan, STAY}, Flight, Logo, Sketch};
 use crate::{calendar::{changes::Change, flights::airports::shown, store::{added, changed, entries, guest_mail, load, removed}, usual, GuestMail, EventDraft, EventUndo, Scope}, format::hour, now_ms, Error, Event, Result, Store};
 use rusqlite::{params, Connection as Db, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 const MIN: i64 = 60_000;
-const DAY: i64 = 86_400_000;
+pub(super) const DAY: i64 = 86_400_000;
 const USUAL: &str = "flight_choices";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +94,7 @@ impl EventUndo {
 
 // ----------------------------------------------------------------- rows
 
-fn trip(c: &Db, id: i64) -> Result<Option<Saved>> {
+pub(super) fn trip(c: &Db, id: i64) -> Result<Option<Saved>> {
     let Some(mut s) = c.prepare_cached("SELECT json FROM trips WHERE id = ?")?.query_row([id], |r| crate::store::json::<Saved>(r, "json")).optional()? else { return Ok(None) };
     s.id = id;
     s.pieces = c.prepare_cached("SELECT part, event_id, json FROM trip_events WHERE trip_id = ?")?.query_map([id], |r| {
@@ -116,6 +116,7 @@ fn between(c: &Db, from: i64, to: i64) -> Result<Vec<Saved>> {
     ids.into_iter().filter_map(|id| trip(c, id).transpose()).collect()
 }
 impl Saved {
+    pub(super) fn sketch(&self) -> Sketch { self.flight.sketch() }
     fn new(flight: Flight, choices: Choices) -> Self { Self { id: 0, flight, choices, live: None, busy: None, taken: None, mail: None, pieces: vec![] } }
     fn piece(&self, p: Part) -> Option<&Piece> { self.pieces.iter().find(|x| x.part == p) }
     fn times(&self) -> (i64, i64) { self.taken.unwrap_or((self.flight.departs, self.flight.arrives)) }
@@ -305,7 +306,7 @@ pub(crate) fn keep(c: &Db, message: i64, html: &str) -> Result<()> {
     if !all.is_empty() { note(c, message, &all)? }
     Ok(())
 }
-fn note(c: &Db, message: i64, all: &[Said]) -> Result<()> { c.execute("INSERT OR IGNORE INTO flight_mails (message_id, last, json) VALUES (?, ?, ?)", params![message, last_day(all), serde_json::to_string(all)?])?; Ok(()) }
+pub(super) fn note(c: &Db, message: i64, all: &[Said]) -> Result<()> { c.execute("INSERT OR IGNORE INTO flight_mails (message_id, last, json) VALUES (?, ?, ?)", params![message, last_day(all), serde_json::to_string(all)?])?; Ok(()) }
 
 /// Whose domain a mail address belongs to: "air.example" for "news@mail.air.example".
 fn sender(mail: &str) -> String {
@@ -323,8 +324,8 @@ fn meant<'a>(all: &[Said], n: usize, trips: &'a [Saved]) -> Option<&'a Saved> {
     let away = |t: &&Saved| f.day.map_or(0, |d| (d - t.flight.leaves_at().0).abs());
     free().filter(|t| t.flight.number == f.number && t.flight.from.code == f.from.code).min_by_key(away).or_else(|| free().filter(|t| t.flight.from.code == f.from.code && t.flight.to.code == f.to.code).min_by_key(away))
 }
-struct Letter { id: i64, date: i64, from: String, text: String, all: Vec<Said> }
-fn letter(c: &Db, id: i64) -> Result<Option<Letter>> {
+pub(super) struct Letter { pub id: i64, pub date: i64, pub from: String, pub text: String, pub all: Vec<Said> }
+pub(super) fn letter(c: &Db, id: i64) -> Result<Option<Letter>> {
     Ok(c.prepare_cached("SELECT f.json, m.date, m.from_email, substr(b.text, 1, 200000) FROM flight_mails f JOIN messages m ON m.id = f.message_id JOIN bodies b ON b.message_id = m.id WHERE f.message_id = ? AND m.role NOT IN ('gone', 'spam')")?
         .query_row([id], |r| Ok(Letter { id, all: crate::store::json(r, "json")?, date: r.get(1)?, from: r.get(2)?, text: r.get(3)? })).optional()?)
 }
@@ -429,6 +430,13 @@ impl Store {
     pub fn trip_of(&self, event_id: i64) -> Result<Option<Trip>> { let id = of_event(&self.read(), event_id)?; id.map_or(Ok(None), |id| self.trip(id)) }
     /// By departure.
     pub fn trips(&self, from: i64, to: i64) -> Result<Vec<Trip>> { let c = self.read(); between(&c, from, to)?.into_iter().filter_map(|s| card(&c, s).transpose()).collect() }
+    /// The events that are flights, with what their badge is made of: the number and the picture.
+    pub fn flying(&self, from: i64, to: i64) -> Result<Vec<(i64, String, Logo)>> {
+        let c = self.read();
+        let all = c.prepare_cached("SELECT x.event_id, t.json FROM trips t JOIN trip_events x ON x.trip_id = t.id AND x.part = 'fly' WHERE t.departs >= ? AND t.departs < ?")?
+            .query_map([from, to], |r| { let s: Saved = crate::store::json(r, "json")?; Ok((r.get(0)?, s.flight.number, s.flight.logo)) })?.collect::<rusqlite::Result<_>>()?;
+        Ok(all)
+    }
     /// Each with the one that comes next.
     pub fn connections(&self, from: i64, to: i64) -> Result<Vec<(i64, i64, Connection)>> {
         let all = between(&self.read(), from, to)?;
@@ -537,6 +545,7 @@ impl Store {
 fn renew(s: &mut Saved, mut f: Flight) {
     if (&f.number, f.departs, f.arrives, &f.from.code, &f.to.code) != (&s.flight.number, s.flight.departs, s.flight.arrives, &s.flight.from.code, &s.flight.to.code) { (s.live, s.taken, s.busy) = (None, None, None) }
     else { if f.desk.is_empty() { f.desk = s.flight.desk.clone() } if f.belt.is_empty() { f.belt = s.flight.belt.clone() } }
+    if f.logo.is_empty() && f.number.get(..2) == s.flight.number.get(..2) { f.logo = s.flight.logo.clone() }
     s.flight = f;
 }
 /// The trips that flights of a mail can be about.
@@ -559,7 +568,7 @@ mod tests {
     fn a_flight_moved_elsewhere_takes_the_rest_along() {
         let s = Store::open_in_memory().unwrap();
         let departs = now_ms() / DAY * DAY + 5 * DAY;
-        let f = Flight { number: "LH100".into(), from: Stop::new("FRA"), to: Stop::new("BER"), departs, arrives: departs + 70 * MIN, boards: None, code: String::new(), travellers: vec![], seat: String::new(), desk: String::new(), belt: String::new() };
+        let f = Flight { number: "LH100".into(), from: Stop::new("FRA"), to: Stop::new("BER"), departs, arrives: departs + 70 * MIN, boards: None, code: String::new(), travellers: vec![], seat: String::new(), desk: String::new(), belt: String::new(), logo: Default::default() };
         let (id, _) = s.add_flight(s.calendars().unwrap()[0].id, &f, &Choices::default(), None).unwrap();
         let old = s.trip(id).unwrap().unwrap();
         assert_eq!(s.settle_trips(now_ms()).unwrap(), 0);

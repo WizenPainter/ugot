@@ -41,7 +41,7 @@ fn ugot(at: &[(&'static str, &Server)]) -> Ugot {
 impl Ugot {
     fn add(&self, from: &str, to: &str, departs: i64) -> i64 {
         let departs = departs / MIN * MIN;
-        let f = Flight { number: "LH506".into(), from: Stop::new(from), to: Stop::new(to), departs, arrives: departs + 90 * MIN, boards: None, code: "EXMPL1".into(), travellers: vec!["Ann Example".into()], seat: String::new(), desk: String::new(), belt: String::new() };
+        let f = Flight { number: "LH506".into(), from: Stop::new(from), to: Stop::new(to), departs, arrives: departs + 90 * MIN, boards: None, code: "EXMPL1".into(), travellers: vec!["Ann Example".into()], seat: String::new(), desk: String::new(), belt: String::new(), logo: Default::default() };
         self.store.add_flight(self.store.calendars().unwrap()[0].id, &f, &Choices::default(), None).unwrap().0
     }
     fn service(&self, id: &str) -> FlightService { self.engine.flight_services().into_iter().find(|s| s.id == id).unwrap() }
@@ -86,15 +86,21 @@ fn a_flight_is_looked_up_with_only_its_number_and_day() {
     assert_eq!((f.from.code.as_str(), f.from.terminal.as_str(), f.desk.as_str(), f.departs, f.minutes()), ("FRA", "1", "410-420", departs, 90));
     let a = s.asked().remove(0);
     let (y, m, d) = zones::date(day);
-    assert!(a.starts_with(&format!("GET /flights/number/LH506/{y}-{m:02}-{d:02}?dateLocalRole=Departure")) && a.to_lowercase().contains("x-rapidapi-key: made-up-key\r\n"), "{a}");
+    assert!(a.starts_with(&format!("GET /flights/number/LH506/{y}-{m:02}-{d:02}?dateLocalRole=Departure")) && a.contains("withFlightPlan=false") && a.to_lowercase().contains("x-rapidapi-key: made-up-key\r\n"), "{a}");
     assert!(!a.contains("EXMPL1") && !a.contains("Ann") && !a.to_lowercase().contains("referer") && !a.to_lowercase().contains("ugot"), "{a}");
+
+    // What is here is found without a question to anybody.
+    let said = Sketch { number: "LH506".into(), day: Some(day), ..Sketch::default() };
+    assert_eq!(block_on(u.engine.find_flight(said.clone(), None)).unwrap(), Finding::Nothing);
+    u.add("FRA", "GRU", departs + 7 * 24 * H);
+    assert!(matches!(block_on(u.engine.find_flight(said, None)).unwrap(), Finding::Like(_)) && s.asked().len() == 1 && u.engine.flight_service() == Some("AeroDataBox"));
 
     s.now(204, "");
     assert!(block_on(u.engine.look_up_flight("LH506", day)).unwrap().is_empty());
     s.now(401, "secret words of the server");
     let e = block_on(u.engine.look_up_flight("LH506", day)).unwrap_err();
-    assert!(matches!(&e, Error::SignIn(t) if t == "AeroDataBox (RapidAPI) does not accept this key"), "{e:?}");
-    assert_eq!(u.service(RAPID).trouble.as_deref(), Some("AeroDataBox (RapidAPI) does not accept this key"));
+    assert!(matches!(&e, Error::SignIn(t) if t == "AeroDataBox does not accept this key"), "{e:?}");
+    assert_eq!(u.service(RAPID).trouble.as_deref(), Some("AeroDataBox does not accept this key"));
     s.now(429, "");
     assert!(matches!(block_on(u.engine.look_up_flight("LH506", day)), Err(Error::Busy(_))));
     // A key is not carried to where an answer points.
@@ -112,6 +118,27 @@ fn a_flight_is_looked_up_with_only_its_number_and_day() {
 
     u.engine.set_flight_service(RAPID, false, Some("")).unwrap();
     assert!(!u.service(RAPID).on && u.secrets.get("flight-service-aerodatabox-rapidapi").unwrap().is_none());
+}
+
+/// The names under which 0.1.8 kept a key and what is on. Users have them.
+#[test]
+fn what_was_saved_by_0_1_8_goes_on_working() {
+    let departs = now_ms() / MIN * MIN + 30 * 24 * H;
+    for (id, seller) in [("aerodatabox-rapidapi", "RapidAPI"), ("aerodatabox-market", "API.Market"), ("aerodatabox", "AeroDataBox")] {
+        let s = server(200, json!([answer("FRA", "GRU", departs, 0, "Expected")]));
+        let u = ugot(&[(id, &s)]);
+        u.secrets.set(&format!("flight-service-{id}"), "made-up-key").unwrap();
+        u.store.set_setting("flight_services", &json!({ "flights": id, "airports": [], "trouble": { id: "AeroDataBox (RapidAPI) cannot be reached just now" } })).unwrap();
+        let k = u.service(id);
+        assert!(k.on && k.has_key && (k.name, k.seller) == ("AeroDataBox", seller) && u.engine.flight_services().iter().filter(|s| s.on).count() == 1);
+        assert_eq!(block_on(u.engine.look_up_flight("LH506", departs / (24 * H))).unwrap().len(), 1);
+        assert!(s.asked()[0].contains(": made-up-key\r\n") && u.service(id).trouble.is_none());
+        // Another seller takes over with a key of its own, and this one is kept.
+        let other = if id == "aerodatabox" { "aerodatabox-market" } else { "aerodatabox" };
+        assert!(u.engine.set_flight_service(other, true, None).is_err() && u.service(id).on);
+        u.engine.set_flight_service(other, true, Some("made-up-key-2")).unwrap();
+        assert!(!u.service(id).on && u.service(id).has_key && u.service(other).on);
+    }
 }
 
 #[test]

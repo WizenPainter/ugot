@@ -9143,7 +9143,7 @@ dependencies = [
 
 [[package]]
 name = "ugot"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -9179,7 +9179,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-ai"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "chrono",
  "ego-tree",
@@ -9196,7 +9196,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9206,6 +9206,7 @@ dependencies = [
  "jiff 1.1.1",
  "libc",
  "oo7",
+ "png",
  "rusqlite",
  "security-framework",
  "serde",
@@ -9219,7 +9220,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-mail"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -9259,7 +9260,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-mcp"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "rmcp",
  "schemars",
@@ -9273,7 +9274,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-page"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -9281,7 +9282,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-page-linux"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cairo-rs",
  "gdk",
@@ -9294,7 +9295,7 @@ dependencies = [
 
 [[package]]
 name = "ugot-say"
-version = "0.1.8"
+version = "0.1.9"
 
 [[package]]
 name = "unarray"

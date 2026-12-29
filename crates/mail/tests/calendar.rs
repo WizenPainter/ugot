@@ -2002,7 +2002,7 @@ fn a_flight_that_is_late_sends_its_times_and_nothing_else() {
     let (w, g) = google_server(goo());
     let (u, a) = with_google(&w);
     let s = sign_in(&u, a).unwrap();
-    let f = Flight { number: "LH506".into(), from: Stop::new("FRA"), to: Stop::new("GRU"), departs: t, arrives: t + 12 * H, boards: None, code: String::new(), travellers: vec![], seat: String::new(), desk: String::new(), belt: String::new() };
+    let f = Flight { number: "LH506".into(), from: Stop::new("FRA"), to: Stop::new("GRU"), departs: t, arrives: t + 12 * H, boards: None, code: String::new(), travellers: vec![], seat: String::new(), desk: String::new(), belt: String::new(), logo: Default::default() };
     let (id, _) = u.store.add_flight(u.calendar("Me"), &f, &Choices::default(), None).unwrap();
     u.refresh(&s);
     let parts = || u.store.trip(id).unwrap().unwrap().events.iter().map(|p| p.1).collect::<Vec<_>>();

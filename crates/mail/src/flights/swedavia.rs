@@ -5,7 +5,7 @@ use serde_json::Value;
 use ugot_core::{calendar::{flights::{airports::Airport, Busy, Queue}, zones}, lang};
 
 pub(super) struct Swedavia;
-static INFO: Info = Info { id: "swedavia", name: "Swedavia", base: "https://api.swedavia.se/waittimepublic/v2/airports", key: "https://apideveloper.swedavia.se", site: "https://www.swedavia.com", about: lang::mark("Waiting times at security in Stockholm Arlanda, Stockholm Bromma and Gothenburg. It is told the airport, and your key.") };
+static INFO: Info = Info { id: "swedavia", name: "Swedavia", seller: "", base: "https://api.swedavia.se/waittimepublic/v2/airports", key: "https://apideveloper.swedavia.se", site: "https://www.swedavia.com", about: lang::mark("Waiting times at security in Stockholm Arlanda, Stockholm Bromma and Gothenburg. It is told the airport, and your key.") };
 
 impl AirportData for Swedavia {
     fn info(&self) -> &'static Info { &INFO }

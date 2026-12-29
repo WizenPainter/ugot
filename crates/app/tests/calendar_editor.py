@@ -83,7 +83,10 @@ try:
     press("id:end-day"); do("key left", "key left", "key left", "frame 3", "key enter", "frame 4"); check("the end before the start is said", lambda: there("id:event-wrong")); shot("wrong")
     press("id:event-save"); check("and not saved", lambda: panel() and not events("Tasting"))
     press("id:end-day"); do('type "' + date(3).strftime("%-d %b") + '"', "frame 3"); shot("month-typed"); do("key enter", "frame 4"); check("a day can be typed", lambda: day(3) in label("id:end-day") and not there("id:event-wrong"))
-    press("id:event-save"); check("saved over three days", lambda: has("Tasting", day(1), "14:10", day(3), "16:40")); shot("saved")
+    press("id:start-day"); do(f'type "30.2.{today.year + 1}"', "frame 3", "key enter", "frame 3"); check("a day that does not exist is not taken", lambda: there("id:day-picker") and there("id:day-unread")); shot("no-day")
+    press("id:event-save"); check("and holds the event", lambda: panel() and there("id:day-odd") and "30.2." in label("id:start-day") and not events("Tasting")); shot("no-day-held")
+    press("id:start-day"); do("key cmd-a", f'type "{date(1).strftime("%d.%m.%Y")}"', "frame 3"); check("a day is typed over it", lambda: there("id:day-picker") and not there("id:day-unread"))
+    press("id:event-save"); check("a day that is understood counts without Return, and it is saved over three days", lambda: has("Tasting", day(1), "14:10", day(3), "16:40")); shot("saved")
     do("key escape", "key escape", "frame 3")
 
     # Whole days and back.
@@ -121,6 +124,9 @@ try:
     check("every second week on two days", lambda: "2 weeks" in label("id:event-repeats") and "Fri" in label("id:event-repeats") + label("id:repeat-next"))
     press("id:repeat-3"); check("by the month, with places", lambda: there("id:place-1")); press("id:place-1"); shot("repeat-month")
     press("id:end-times"); shot("repeat-times"); check("a number of times", lambda: there("id:repeat-times-more")); press("id:end-on"); check("or until a date", lambda: there("id:until-day")); shot("repeat-until")
+    was = label("id:until-day"); press("id:until-day"); do('type "31.6.2030"', "frame 3"); b = box("id:event-save"); do(f'click {b["x"] + 6:.0f} {b["y"] + 12:.0f}', "wait 200", "frame 4"); check("an odd last day holds the event as well", lambda: panel() and "31.6.2030" in label("id:until-day") and there("id:day-odd")); shot("until-odd")
+    press("id:until-day"); do("key cmd-a", 'type "1.1.2020"', "frame 3", "key enter", "frame 3"); check("and one before it begins", lambda: there("id:day-odd") and "2020" in label("id:until-day"))
+    press("id:until-day"); do("key cmd-a", 'type "' + was[-11:].split(" ", was[-11:].count(" ") - 2)[-1] + '"', "frame 3"); shot("until-typed"); do("key enter", "frame 3"); check("until the day that stood there", lambda: label("id:until-day") == was and not there("id:day-odd"))
     press("id:repeat-0"); check("and never", lambda: not there("id:repeat-next"))
     # Alerts.
     press("id:event-alerts"); do('type "25 min"', "frame 4"); shot("alert-step"); do("key enter", "frame 4"); check("an alert of one's own", lambda: there("id:alert-off-25"))
@@ -135,6 +141,12 @@ try:
     b = events("Camp")[one("Camp")]; do(f'drag {b["x"] + b["width"] - 4:.0f} {b["y"] + 8:.0f} to {b["x"] + b["width"] - 4 + mw:.0f} {b["y"] + 8:.0f}', "frame 5")
     do("key escape", "key escape", "frame 3"); check("and longer by its edge", lambda: abs(events("Camp")[one("Camp")]["width"] - 4 * mw) < 12); shot("month-longer")
     do("key w", "wait 300", "frame 4")
+    # One line, and going to a date.
+    heads = lambda: " ".join(e["label"] or "" for e in find("role:columnheader"))
+    do("key escape", "key escape", "key c", "frame 3", 'type "Lunch 30.2.2028 13:00"', "wait 200", "frame 3"); check("a line with a day that is none names no other", lambda: "30.2.2028" in label("id:written-0") and ":" not in label("id:written-0")); shot("line-odd")
+    do("key enter", "wait 300", "frame 4"); check("and leads to the field for it", lambda: panel() and there("id:day-odd") and "30.2.2028" in label("id:start-day") and start() == "13:00"); shot("line-odd-form")
+    do("key escape", "key escape", "key escape", "frame 3", "key .", "wait 200", "frame 3", 'type "31.4.2028"', "wait 200", "frame 3"); shot("go-odd"); check("no other day to go to", lambda: any("understand" in (e["label"] or "") for e in find("role:listboxoption") + find("role:label") + find("role:text")) or not any(re.search(r"20\d\d", e["label"] or "") for e in find("role:listboxoption")))
+    do("key cmd-a", 'type "25.1.2028"', "wait 200", "frame 3", "key enter", "wait 700", "frame 4"); shot("went"); check("a date with a year is that date", lambda: "25" in heads() and label("id:jump-name") == "January 2028")
 finally:
     try: do("quit")
     except Exception: pass

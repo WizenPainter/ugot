@@ -1,7 +1,7 @@
 //! "LH 506 14 jan", "flight BA 178 friday", "U2 8123 tomorrow LTN-BCN 13:25 16:35".
 
 use super::{airports::{self, airport}, Sketch, Stop};
-use crate::{calendar::{days, zones::DAY}, format::local, when, zones::plain};
+use crate::{calendar::days, when, zones::plain};
 
 const FLIGHT: &[&str] = &["flight", "flights", "flug", "vol", "vuelo", "voo", "volo", "航班", "便", "フライト", "항공편"];
 const FROM: &[&str] = &["from", "von", "de", "desde", "da", "ab"];
@@ -44,6 +44,9 @@ fn one(text: &str, now: i64) -> Option<Sketch> {
         w.drain(from..to);
     }
 
+    // The day comes out first, or its year would be a time.
+    w.truncate(60);
+    let day = take_day(&mut w, now);
     let mut times = vec![];
     let mut later = None;
     let all = std::mem::take(&mut w);
@@ -61,14 +64,20 @@ fn one(text: &str, now: i64) -> Option<Sketch> {
         i += 1;
     }
     (s.leaves, s.lands) = (times.first().copied(), times.get(1).copied());
-    // What is left is the day, perhaps with a word or two around it.
-    let today = when::midnight(now);
-    let mut day = None;
-    'found: for n in (1..=w.len().min(5)).rev() { for a in 0..=w.len() - n { if let Some(t) = when::parse_from(&w[a..a + n].join(" "), today, when::AT_WORK) { day = Some(t); break 'found } } }
-    s.day = day.map(|t| i64::from(days::number(local(t).date_naive())) - i64::from(days::number(chrono::NaiveDate::default())));
+    s.day = day.map(|d| i64::from(days::number(d)) - i64::from(days::number(chrono::NaiveDate::default())));
+    // A second day, or numbers of which nobody knows what they mean. Without a day they can be one that was not understood.
+    let other = take_day(&mut w.clone(), now).is_some_and(|d| Some(d) != day);
+    // "25 jan 28": the year, or the hour.
+    let number = w.iter().any(|x| x.starts_with(|c: char| c.is_ascii_digit()) && x.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '/' | '-')));
+    if other || number || day.is_none() && w.iter().any(|x| x.chars().any(char::is_numeric)) { s.unread = w.join(" ").chars().take(60).collect() }
     s.lands_on = s.day.zip(later).map(|(d, n)| d + n);
-    debug_assert!(s.day.is_none_or(|d| (d * DAY * 1000 - now).abs() < 9_000 * DAY * 1000));
     Some(s)
+}
+/// The longest run of words that is a day.
+fn take_day(w: &mut Vec<&str>, now: i64) -> Option<chrono::NaiveDate> {
+    let (a, n, day) = (1..=w.len().min(7)).rev().find_map(|n| (0..=w.len() - n).find_map(|a| Some((a, n, when::day(&w[a..a + n].join(" "), now, when::Where::Flight)?))))?;
+    w.drain(a..a + n);
+    Some(day)
 }
 /// "from Munich to Frankfurt": which words it takes, and the codes.
 fn names(w: &[&str]) -> Option<(usize, usize, &'static str, &'static str)> {
@@ -122,6 +131,19 @@ mod tests {
             assert_eq!(got, Some((number.into(), way.into(), day, leaves, lands)), "{t}");
         }
         assert_eq!(read("LH 506 14 jan FRA-GRU 22:05 05:50+1", now()).unwrap().flight().unwrap().minutes(), 11 * 60 + 45);
+    }
+    #[test]
+    fn the_day_is_never_guessed() {
+        use zones::days;
+        for (t, day, times) in [("LH 506 2026-12-28", Some(days(2026, 12, 28)), 0), ("LH 506 2026-12-28 FRA-GRU 22:05 5:50", Some(days(2026, 12, 28)), 2), ("LH 506 25 Jan 2028 FRA-GRU 22:05", Some(days(2028, 1, 25)), 1), ("LH 506 Jan 25, 2028 22:05", Some(days(2028, 1, 25)), 1), ("LH 506 25.1.2028", Some(days(2028, 1, 25)), 0),
+            ("LH 506 2028年1月25日", Some(days(2028, 1, 25)), 0), ("LH 506 25/13/2027", None, 0), ("LH 506 30 feb 2027 FRA-GRU", None, 0), ("LH 506 1/2/2027", None, 0)] {
+            let s = read(t, now()).unwrap();
+            assert_eq!((s.day, usize::from(s.leaves.is_some()) + usize::from(s.lands.is_some())), (day, times), "{t}: {s:?}");
+            assert_eq!(s.unread.is_empty(), day.is_some(), "{t}: {s:?}");
+        }
+        let unread = |t| read(t, now()).unwrap().unread;
+        assert_eq!(unread("LH 506 25 jan 28"), "28");
+        assert_eq!((unread("LH 506 14 jan 16 jan"), unread("LH 506 14 jan with Ana"), unread("LH 506 with Ana")), ("16 jan".into(), String::new(), String::new()));
     }
     #[test]
     fn what_is_no_flight() {

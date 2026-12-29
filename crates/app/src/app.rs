@@ -40,7 +40,8 @@ pub enum Undoable { Mail(Undo, Vec<i64>), Send(i64), /// Back to the time it had
     Folder(i64), /// An account, its name and its group.
     Account(groups::Arrangement, i64, String, String), /// A step the assistant prepared, by its number.
     Asked(u64, Box<Undoable>), /// An event as it was, and one just made.
-    Event(ugot_core::calendar::changes::Back), /// The mail that answers an invitation, and what the answer did here.
+    Event(ugot_core::calendar::changes::Back), /// What was filled into the form of a flight.
+    Filled, /// The mail that answers an invitation, and what the answer did here.
     /// What was queued, and what it changed.
     Answer(i64, ugot_core::calendar::EventUndo) }
 
@@ -437,6 +438,8 @@ impl Ugot {
                 self.show(false, window, cx);
                 return true
             }
+            // The form is closed since then: what was done before that.
+            Undoable::Filled => { if !self.unfill_flight(window, cx) { self.undo_last(window, cx) } return true }
             Undoable::Event(back) => return self.undo_event(text, back, window, cx),
             Undoable::Groups(a) => {
                 if self.check(self.store.arrange(&a), cx).is_none() { return false }

@@ -47,6 +47,9 @@ fn places() -> ugot_mail::Services {
         let at = |port| Endpoint::new("127.0.0.1", port, Security::None);
         s.google = ugot_mail::Service { auth_url: format!("http://127.0.0.1:{web}/auth"), token_url: format!("http://127.0.0.1:{web}/token"), imap: at(t.imap), smtp: at(t.smtp) };
     }
+    // A stand-in for AeroDataBox on this computer.
+    #[cfg(feature = "driver")]
+    if let Ok(at) = std::env::var("UGOT_TEST_FLIGHTS") { for id in ["aerodatabox-rapidapi", "aerodatabox-market", "aerodatabox"] { s.flight_data.insert(id, at.clone()); } }
     s
 }
 

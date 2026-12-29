@@ -232,7 +232,7 @@ fn reservation(r: &Value) -> Vec<Said> {
         let unsure = by_moment != written;
         let (a, b) = if unsure && !likely(by_moment) && likely(written) { written } else { by_moment };
         let minute = |t: i64| (t.rem_euclid(DAY) / 60) as i32;
-        Some(Said { cancelled: cancelled || text(f.get("flightStatus")).to_ascii_lowercase().contains("cancel"), flight: Sketch { number, from, to, day: a.map(|t| t.div_euclid(DAY)), leaves: a.map(minute), lands: b.map(minute), lands_on: b.map(|t| t.div_euclid(DAY)), boards, code: code.clone(), travellers: travellers.clone(), seat: seat.clone(), unsure } })
+        Some(Said { cancelled: cancelled || text(f.get("flightStatus")).to_ascii_lowercase().contains("cancel"), flight: Sketch { number, from, to, day: a.map(|t| t.div_euclid(DAY)), leaves: a.map(minute), lands: b.map(minute), lands_on: b.map(|t| t.div_euclid(DAY)), boards, code: code.clone(), travellers: travellers.clone(), seat: seat.clone(), unsure, logo: Default::default(), unread: String::new() } })
     }).collect()
 }
 

@@ -1,10 +1,14 @@
 //! A flight in the panel at the right: adding one, the question when to be at the airport, and the card of one in the calendar.
 //! Above a mail it offers the flights in it. What anything means is worked out in `ugot_core::calendar::flights`.
 
+pub(super) mod badge;
+mod fill;
+
 use super::*;
 use super::{form::{Earlier, Field, Later}, side::Panel};
 use crate::theme::px;
 use crate::views::{settings::Tab, tick::Tick};
+use fill::{Laid, Next, Pick, Was};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -15,6 +19,8 @@ use gpui_kit::Role;
 use ugot_core::calendar::{days::EPOCH, edit, flights::{airports::{self, shown, Airport}, pass, mail::Hint, typed as written, Ask, Choices, Connection, Flight, Luggage, Offer, OfferState, Part, Plan, Reason, Seen, Sketch, Stop, Trip, Wish}, EventUndo};
 
 const MIN: i64 = 60_000;
+/// The minute that stands there until a departure is known.
+const NOON: i32 = 720;
 /// A day of a flight, as the days here are counted.
 fn day_here(d: i64) -> i32 { d.clamp(-700_000, 2_000_000) as i32 + EPOCH }
 
@@ -39,7 +45,11 @@ struct Form {
     /// In the user's mail and not in the calendar.
     offers: Vec<Offer>,
     /// The service that is on, what it found, and what there is to say about that.
-    service: Option<&'static str>, several: Vec<Seen>, said: Option<(String, bool)>, work: Option<Task<()>>,
+    service: Option<&'static str>, several: Vec<Pick>, said: Option<(String, bool)>, next: Vec<Next>, work: Option<Task<()>>, /// The one that is being asked.
+    asking: Option<&'static str>,
+    /// What of it Ugot put there, the minutes the user typed, whether they chose the day, and the one that stood there at first.
+    laid: Laid, typed: [Option<i32>; 2], dated: bool, first: i32,
+    was: Option<Box<Was>>,
     _subs: Vec<Subscription>,
 }
 /// The flights in the mail that is open.
@@ -50,10 +60,11 @@ pub(super) struct Flown { of: (i64, i64, u64), offers: Vec<(Offer, Option<(Fligh
 
 /// After a colon the languages of Europe go on in small letters, but German has nouns.
 fn said_after(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) if ugot_core::lang::now().code != "de" => f.to_lowercase().chain(c).collect(), _ => s.into() } }
+fn which_flight_day(odd: &str) -> String { t!("A flight. Return opens it, and there you choose the day: “{}” is not clear", odd) }
 /// A flight that was typed where a new event is made from elsewhere.
 pub(super) fn typed_entry(text: &str) -> Option<Entry> {
     let s = written::read(text, now_ms())?;
-    let hint = s.flight().map(|f| t!("{}, by the clocks there", both_times(&f))).unwrap_or_default();
+    let hint = if s.unread.is_empty() { s.flight().map(|f| t!("{}, by the clocks there", both_times(&f))).unwrap_or_default() } else { which_flight_day(&s.unread) };
     Some(Entry::new(t!("Add a flight"), titled(&s), move |this, window, cx| this.open_flight(s.clone(), None, None, window, cx)).hint(hint))
 }
 fn zone_of(a: Option<&Airport>) -> Option<Zone> { a.and_then(|a| Zone::named(a.zone, a.city)) }
@@ -78,8 +89,10 @@ impl Form {
         let stop = |was: &Stop, a: &Airport| if was.code == a.code { was.clone() } else { Stop::new(a.code) };
         let text = |f: &Entity<InputState>| f.read(cx).value().trim().to_string();
         (d.end != d.start).then_some(())?;
-        Some(Flight { number: self.number(cx)?, from: stop(&self.base.from, a), to: stop(&self.base.to, b), departs: d.start, arrives: d.end, boards: self.base.boards, code: text(&self.code).to_uppercase(), travellers: self.base.travellers.clone(), seat: text(&self.seat), desk: String::new(), belt: String::new() })
+        Some(Flight { number: self.number(cx)?, from: stop(&self.base.from, a), to: stop(&self.base.to, b), departs: d.start, arrives: d.end, boards: self.base.boards, code: text(&self.code).to_uppercase(), travellers: self.base.travellers.clone(), seat: text(&self.seat), desk: String::new(), belt: String::new(), logo: self.number(cx).map(|n| self.logo(&n)).unwrap_or_default() })
     }
+    /// The picture of a pass, as long as it is a flight of that airline.
+    fn logo(&self, number: &str) -> badge::Logo { if self.base.number.get(..2) == number.get(..2) { self.base.logo.clone() } else { Default::default() } }
     fn missing(&self, d: &EventDraft, cx: &App) -> Vec<&'static str> {
         [(self.number(cx).is_none(), t!("flight number")), (self.picked[0].is_none(), t!("where from")), (self.picked[1].is_none(), t!("where to")), (d.end == d.start, t!("when it lands"))].into_iter().filter(|x| x.0).map(|x| x.1).collect()
     }
@@ -98,6 +111,7 @@ fn set_zones(d: &mut EventDraft, (a, b): (&Zone, &Zone), (na, nb): (&Zone, &Zone
 
 impl Ugot {
     fn form(&mut self) -> Option<&mut Form> { match self.cal.panel.as_mut()?.flying.as_mut()?.what { What::Form(ref mut f) => Some(f), What::Card(_) => None } }
+    fn form_seen(&self) -> Option<&Form> { match &self.cal.panel.as_ref()?.flying.as_ref()?.what { What::Form(f) => Some(f), What::Card(_) => None } }
     fn trip_card(&mut self) -> Option<&mut Card> { match self.cal.panel.as_mut()?.flying.as_mut()?.what { What::Card(ref mut c) => Some(c), What::Form(_) => None } }
 
     // ------------------------------------------------------------ adding
@@ -115,9 +129,9 @@ impl Ugot {
         let z = zone_of(s.from.airport()).unwrap_or_else(Zone::here);
         let start = moment(&z, s.day.map_or_else(|| self.cal.today() + 1, day_here), s.leaves.unwrap_or(720));
         let whole = s.flight().ok();
-        let ask = whole.as_ref().map_or_else(|| t!("A flight. Return opens it").into(), |f| t!("A flight: {}, by the clocks there. Return opens it", both_times(f)));
+        let ask = whole.as_ref().filter(|_| s.unread.is_empty()).map_or_else(|| if s.unread.is_empty() { t!("A flight. Return opens it").into() } else { which_flight_day(&s.unread) }, |f| t!("A flight: {}, by the clocks there. Return opens it", both_times(f)));
         let (start, end) = whole.map_or((start, start + 60 * MIN), |f| (f.departs, f.arrives));
-        Some(typed::Typed { title: titled(&s), start, end, all_day: false, zone: None, ask: Some(ask), repeats: String::new(), offered: false, sized: true })
+        Some(typed::Typed { title: titled(&s), start, end, all_day: false, zone: None, ask: Some(ask), repeats: String::new(), offered: false, sized: true, unread: s.unread.clone() })
     }
     fn open_flight(&mut self, s: Sketch, mail: Option<i64>, hint: Option<Hint>, window: &mut Window, cx: &mut Context<Self>) {
         if self.place != Place::Calendar { self.go_calendar(window, cx) }
@@ -126,18 +140,21 @@ impl Ugot {
         let a = zone_of(s.from.airport()).unwrap_or_else(|| self.cal.zone().clone());
         let first = self.cal.heading();
         let day = s.day.map_or_else(|| (self.cal.today() + 1).max(if self.cal.is_month() { self.cal.month() } else { first }), day_here);
-        let at = moment(&a, day, s.leaves.unwrap_or(720));
+        let at = moment(&a, day, s.leaves.unwrap_or(NOON));
         let d = self.fresh(calendar, at, at, false, &a);
         self.open_new(d, window, cx);
-        let f = self.form_for(&s, None, mail, hint, window, cx);
+        let f = Form { first: day, ..self.form_for(&s, None, mail, hint, window, cx) };
         let blank = s.number.is_empty();
         if let Some(p) = &mut self.cal.panel { p.flying = Some(Flying { what: What::Form(Box::new(f)), why: false, more: false }) }
         self.lay_sketch(&s, window, cx);
+        self.odd_day(&s);
         if let Some(f) = self.form() {
             let first = if blank { f.number.clone() } else if f.picked[0].is_none() { f.places[0].clone() } else if f.picked[1].is_none() { f.places[1].clone() } else { return self.focus.focus(window, cx) };
             first.update(cx, |s, cx| s.focus(window, cx))
         }
     }
+    /// A day that was typed and not understood stands in the field for it.
+    fn odd_day(&mut self, s: &Sketch) { if let Some(p) = self.cal.panel.as_mut().filter(|_| !s.unread.is_empty()) { p.odd[Field::Start as usize] = Some(s.unread.clone()) } }
     /// The times of a sketch, by the clocks of its airports.
     fn lay_sketch(&mut self, s: &Sketch, window: &mut Window, cx: &mut Context<Self>) {
         let whole = s.flight().ok();
@@ -159,40 +176,28 @@ impl Ugot {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => {
                 // The whole flight in one line, as it stands in many a mail.
-                let read = written::read(&format!("flight {}", f.read(cx).value()), now_ms()).filter(|s| s.from.airport().is_some() || s.day.is_some());
-                if let Some(s) = read { this.fill_flight(s, window, cx) } else if this.form().is_some_and(|f| f.service.is_some()) { this.look_up(window, cx) }
+                let read = written::read(&format!("flight {}", f.read(cx).value()), now_ms()).filter(|s| s.from.airport().is_some() || s.day.is_some() || !s.unread.is_empty());
+                if let Some(s) = read { this.fill_flight(s, window, cx) } else if this.form().is_some_and(|f| f.service.is_some()) { this.fill_in(window, cx) }
                 else if let Some(f) = this.form() { f.places[0].clone().update(cx, |s, cx| s.focus(window, cx)) }
             }
             _ => {}
         })];
         for (i, f) in places.iter().enumerate() { subs.push(cx.subscribe_in(f, window, move |this, f, e: &InputEvent, window, cx| this.place_event(i, f, e, window, cx))) }
         for f in [&code, &seat] { subs.push(cx.subscribe_in(f, window, |this, _, e: &InputEvent, window, cx| if let InputEvent::PressEnter { .. } = e { this.keep_flight(window, cx); } else { cx.notify() })) }
-        let service = self.engine().and_then(|e| e.flight_services().into_iter().find(|s| s.flights && s.on)).map(|s| s.name);
+        let service = self.engine().and_then(|e| e.flight_service());
         let empty = s.number.is_empty() && trip.is_none();
         let offers = if empty { self.store.flight_offers(now_ms()).unwrap_or_default().into_iter().filter(|o| o.state == OfferState::New).take(3).collect() } else { vec![] };
-        Form { trip, mail, base: s.clone(), hint, number, code, seat, places, picked, open: None, choices: self.store.usual_choices(), touched: false, now: None, offers, service, several: vec![], said: s.unsure.then(|| (t!("The mail gives these times in another time zone. Compare them with your booking.").into(), true)), work: None, _subs: subs }
+        Form { trip, mail, base: s.clone(), hint, number, code, seat, places, picked, open: None, choices: self.store.usual_choices(), touched: false, now: None, offers, service, several: vec![], next: vec![], asking: None, laid: Laid { leaves: s.leaves.is_none().then_some(NOON), ..Laid::default() }, typed: [None; 2], dated: s.day.is_some(), first: 0, was: None, said: s.unsure.then(|| (t!("The mail gives these times in another time zone. Compare them with your booking.").into(), true)), work: None, _subs: subs }
     }
-    /// More is known now than was typed. What the user chose stays.
+    /// A whole flight in one line, typed later than what stands in the fields.
     fn fill_flight(&mut self, s: Sketch, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(old) = self.form() else { return };
-        let (trip, mail, hint, choices, touched) = (old.trip, old.mail, old.hint.clone(), old.choices.clone(), old.touched);
-        let text = |f: &Entity<InputState>, cx: &App| f.read(cx).value().trim().to_string();
-        let (code, seat, base) = (old.code.clone(), old.seat.clone(), old.base.clone());
-        let or = |new: String, old: String| if new.is_empty() { old } else { new };
-        let s = Sketch { code: or(s.code.clone(), text(&code, cx)), seat: or(s.seat.clone(), text(&seat, cx)), travellers: if s.travellers.is_empty() { base.travellers } else { s.travellers.clone() }, ..s };
-        let f = self.form_for(&s, trip, mail, hint, window, cx);
-        if let Some(w) = self.cal.panel.as_mut().and_then(|p| p.flying.as_mut()) { w.what = What::Form(Box::new(Form { choices, touched, ..f })) }
-        // The day that was chosen counts where none is named.
-        let day = self.cal.panel.as_ref().map(|p| edit::from(&p.draft, &self.both_clocks(p).0).0);
-        let s = Sketch { day: s.day.or(day.map(|d| i64::from(d - EPOCH))), ..s };
-        if s.flight().is_err() { if let (Some(d), Some(m)) = (s.day, s.leaves) { self.retime(move |x, a, _| edit::start(x, a, day_here(d), m), window, cx) } }
-        self.lay_sketch(&s, window, cx);
-        self.focus.focus(window, cx)
-    }
-    /// One of those in the mail, or the first part of it.
-    fn fill_offer(&mut self, o: &Offer, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = self.form() { (f.mail, f.hint) = (Some(o.message_id), o.luggage.clone()) }
-        self.fill_flight(o.flight.clone(), window, cx)
+        let Some(old) = self.said_here(cx) else { return };
+        let or = |new: &String, old: String| if new.is_empty() { old } else { new.clone() };
+        let s = Sketch { code: or(&s.code, old.code), seat: or(&s.seat, old.seat), ..s };
+        let laid = Laid { leaves: s.leaves.is_none().then_some(NOON), ..Laid::default() };
+        let odd = s.clone();
+        self.put_flight(s, laid, window, cx);
+        self.odd_day(&odd);
     }
 
     // ------------------------------------------------------------ airports
@@ -238,29 +243,6 @@ impl Ugot {
 
     // ------------------------------------------------------------ a service
 
-    /// Only here is anybody asked, and the line below the button says who and what.
-    fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(e), Some(p)) = (self.engine(), &self.cal.panel) else { return };
-        let day = i64::from(edit::from(&p.draft, &self.both_clocks(p).0).0 - EPOCH);
-        let Some(f) = self.form() else { return };
-        let Some(number) = f.number(cx) else { f.said = Some((t!("A flight number is two letters or digits of the airline and up to four digits, such as LH 506").into(), true)); return cx.notify() };
-        (f.said, f.several) = (None, vec![]);
-        f.work = Some(cx.spawn_in(window, async move |this, cx| {
-            let r = e.look_up_flight(&number, day).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(f) = this.form() else { return };
-                f.work = None;
-                match r {
-                    Ok(all) if all.is_empty() => f.said = Some((t!("Nothing found. Far ahead that is normal. Fill it in yourself.").into(), false)),
-                    Ok(all) if all.len() == 1 => this.fill_flight(all[0].flight.sketch(), window, cx),
-                    Ok(all) => f.several = all,
-                    Err(e) => f.said = Some((e.to_string(), true)),
-                }
-                cx.notify()
-            });
-        }));
-        cx.notify()
-    }
     fn look_again(&mut self, cx: &mut Context<Self>) {
         let Some(e) = self.engine() else { return };
         let Some(c) = self.trip_card() else { return };
@@ -303,6 +285,10 @@ impl Ugot {
                 if let Some(p) = &mut self.cal.panel { match new { Some(n) => if let Some(c) = &mut p.flying { c.what = What::Card(Box::new(n)) }, None => p.flying = None } }
             }
             Some(What::Form(f)) => {
+                // One was turned on or off in the settings meanwhile.
+                let service = self.engine().and_then(|e| e.flight_service());
+                if f.service != service { if let Some(f) = self.form() { f.service = service; if f.next.iter().any(|n| matches!(n, Next::SetUp)) { (f.said, f.next) = (None, vec![]) } } }
+                let (Some(p), Some(f)) = (&self.cal.panel, self.form_seen()) else { return };
                 let flight = f.flight(&p.draft, cx);
                 if f.now.as_ref().map(|n| &n.0) == flight.as_ref() { return }
                 let choices = match &flight { Some(x) if !f.touched => self.store.flight_choices(x, &[]).unwrap_or_else(|_| f.choices.clone()), _ => f.choices.clone() };
@@ -366,7 +352,7 @@ impl Ugot {
         let Some(f) = self.form() else { return false };
         if new && f.blank(cx) { self.cal.panel = None; self.focus.focus(window, cx); cx.notify(); return true }
         let (missing, now, choices, trip, mail) = (f.missing(&draft, cx), f.now.clone(), f.choices.clone(), f.trip, f.mail);
-        if self.unread() { self.say(t!("Not a time I understand yet"), None, true, cx); return true }
+        if let Some(t) = self.unread() { self.say(t, None, true, cx); return true }
         let (flight, plan) = match now { Some((f, Ok(p))) => (f, p), Some((_, Err(e))) => { self.say(e, None, true, cx); return true } None => { self.say(t!("Still missing: {}", missing.join(", ")), None, true, cx); return true } };
         if let Some(id) = trip { self.settle_event(Change::Flight(id, Wish::Change(Box::new(flight), Box::new(choices))), window, cx); return true }
         let r = self.store.add_flight(draft.calendar_id, &flight, &choices, mail);
@@ -488,7 +474,7 @@ impl Ugot {
         let (title, name) = match &w.what { What::Form(f) if f.trip.is_none() => (t!("Add a flight").to_string(), t!("Add a flight").to_string()), What::Form(_) => (t!("Change the flight").into(), t!("Change the flight").into()), What::Card(k) => (shown(&k.trip.flight.number), t!("Flight {}", shown(&k.trip.flight.number))) };
         let card = matches!(w.what, What::Card(_));
         let airline = match &w.what { What::Card(k) => k.trip.flight.airline(), What::Form(_) => None };
-        let top = h_flex().flex_none().px_3().pt_3().pb_1().gap_2().child(Icon::new(IconName::Plane).small().text_color(self.cal.tone_of(&p.draft).bar))
+        let top = h_flex().flex_none().px_3().pt_3().pb_1().gap_2().child(match &w.what { What::Card(k) => badge::named(&k.trip.flight.number, &k.trip.flight.logo, 22., cx), What::Form(_) => None }.unwrap_or_else(|| Icon::new(IconName::Plane).small().text_color(self.cal.tone_of(&p.draft).bar).into_any_element()))
             .child(h_flex().flex_1().min_w_0().gap_2().items_baseline().child(div().flex_none().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).children(airline.map(|a| div().min_w_0().truncate().text_size(px(12.)).text_color(c.muted_foreground).child(a))))
             .when(card && may, |x| x.child(Button::new("flight-edit").ghost().xsmall().icon(IconName::Pencil).accessibility_label(t!("Change the flight")).tooltip(t!("Change the flight")).on_click(cx.listener(|this, _, window, cx| this.edit_flight(window, cx))))
                 .child(Button::new("event-delete").ghost().xsmall().icon(IconName::Trash).accessibility_label(t!("Delete")).tooltip(crate::keys::tip(t!("Delete"), &crate::keys::id(Cmd::CalDelete))).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::CalDelete, window, cx)))))
@@ -521,29 +507,21 @@ impl Ugot {
                 let (o1, id, name) = (o.clone(), o.message_id, titled(&o.flight));
                 let when = o.flight.flight().map(|f| both_times(&f)).unwrap_or_default();
                 h_flex().gap_1().child(v_flex().id(("flight-offer", i)).role(Role::Button).aria_label(format!("{name}, {when}")).test_support().flex_1().min_w_0().px_2().py_1().rounded_md().border_1().border_color(c.border).cursor_pointer().tab_index(0).focus_visible(|s| s.border_color(c.ring)).hover(|s| s.bg(c.muted))
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.clone())).child(small(when, cx)).on_click(cx.listener(move |this, _, window, cx| this.fill_offer(&o1, window, cx))))
+                    .child(h_flex().gap(px(6.)).children(badge::badge(&o.flight.number, &o.flight.logo, 16., cx)).child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name.clone()))).child(small(when, cx)).on_click(cx.listener(move |this, _, window, cx| this.fill_from(Pick::offered(&o1), window, cx))))
                     .child(Button::new(("flight-offer-off", i)).ghost().xsmall().icon(IconName::X).accessibility_label(t!("Do not offer {name} again")).on_click(cx.listener(move |this, _, _, cx| { let r = this.store.decline_flights(id); this.check(r, cx); if let Some(f) = this.form() { f.offers.retain(|o| o.message_id != id) } cx.notify() })))
             })).into_any_element())
         }
         let number = f.number(cx);
         let airline = number.as_deref().and_then(|n| n.get(..2)).and_then(airports::airline);
-        let number_row = h_flex().gap_2().child(div().w(px(110.)).child(Input::new(&f.number).small().h(px(26.)).text_size(px(13.)).aria_label(t!("Flight number")))).children(airline.map(|a| small(a, cx).truncate()));
-        // Who is asked, and what they are told, stands there before the click.
-        let day = format::write_there(date(edit::from(&p.draft, &self.both_clocks(p).0).0).and_time(Default::default()), format::DAY);
-        let ask = match f.service {
-            Some(s) => v_flex().gap_1().child(h_flex().child(Button::new("flight-look").outline().xsmall().label(if f.work.is_some() { t!("Looking…") } else { t!("Look it up") }).disabled(f.work.is_some() || number.is_none()).on_click(cx.listener(|this, _, window, cx| this.look_up(window, cx)))))
-                .child(small(match &number { Some(n) => t!("{s} is told {} and {day}, nothing else.", shown(n)), None => t!("With a flight number, {s} can fill in the rest.") }, cx)),
-            None => v_flex().child(quiet("flight-auto", t!("Fill this in automatically…"), cx, |this, window, cx| this.open_settings(Tab::Flights, window, cx))),
-        };
-        let several = f.several.iter().enumerate().map(|(i, s)| { let x = s.flight.sketch(); Button::new(("flight-leg", i)).outline().xsmall().label(format!("{}, {}", way(&x), hour(s.flight.departs, &s.flight.from))).on_click(cx.listener(move |this, _, window, cx| this.fill_flight(x.clone(), window, cx))) }).collect::<Vec<_>>();
-        out.push(line(t!("Flight"), v_flex().gap(px(5.)).child(number_row).child(ask).when(!several.is_empty(), |x| x.child(small(t!("It has several parts. Which one is yours?"), cx)).children(several)).children(f.said.clone().map(|(t, bad)| div().id("flight-said").role(Role::Status).aria_label(t.clone()).test_support().text_size(px(12.)).text_color(if bad { c.foreground } else { c.muted_foreground }).child(t))).into_any_element()).into_any_element());
+        let number_row = h_flex().gap_2().child(div().w(px(110.)).child(Input::new(&f.number).small().h(px(26.)).text_size(px(13.)).aria_label(t!("Flight number")))).children(number.as_deref().and_then(|n| badge::named(n, &f.logo(n), 20., cx))).children(airline.map(|a| small(a, cx).truncate()));
+        out.push(line(t!("Flight"), v_flex().gap(px(5.)).child(number_row).children(self.fill_rows(f, cx)).into_any_element()).into_any_element());
         for (i, name, said) in [(0, t!("From||an airport"), t!("Leaves from")), (1, t!("To||an airport"), t!("Lands at"))] { out.push(line(name, self.place_field(f, i, said, cx).into_any_element()).into_any_element()) }
         let (a, b) = self.both_clocks(p);
         let clock = |z: &Zone, a: Option<&Airport>| small(match a { Some(a) => t!("by the clock in {}", a.city), None => t!("by the clock in {}", z.name) }, cx).px(px(4.));
         let ((from, _), (to, _)) = (edit::from(&p.draft, &a), edit::to(&p.draft, &b));
         let whens = [(false, t!("Departs"), Field::Start, "start-day", t!("Day it departs"), from, clock(&a, f.picked[0])), (true, t!("Lands"), Field::End, "end-day", t!("Day it lands"), to, clock(&b, f.picked[1]))];
         for (end, name, field, id, said, day, clock) in whens {
-            let times = h_flex().flex_wrap().gap(px(5.)).child(self.day_button(p, field, id, said, day, cx)).child(self.time_field(p, end, cx));
+            let times = h_flex().flex_wrap().gap(px(5.)).child(self.day_button(p, field, id, said, day, cx)).child(self.time_field(p, end, cx)).children(self.day_odd(p, field, cx));
             out.push(line(name, v_flex().gap(px(2.)).child(times).child(clock).when(end && p.draft.end > p.draft.start, |d| { let long = edit::length(p.draft.end - p.draft.start); d.child(small(t!("{} in all", long), cx).id("flight-length").role(Role::Label).aria_label(long).test_support().px(px(4.))) }).into_any_element()).into_any_element())
         }
         out.push(line(t!("Booking"), h_flex().gap(px(5.)).child(div().flex_1().min_w_0().child(Input::new(&f.code).small().h(px(26.)).text_size(px(13.)).aria_label(t!("Reservation code")))).child(div().w(px(66.)).child(Input::new(&f.seat).small().h(px(26.)).text_size(px(13.)).aria_label(t!("Seat")))).into_any_element()).into_any_element());
@@ -685,7 +663,7 @@ impl Ugot {
             let source = l.source.clone();
             out.push(h_flex().flex_wrap().gap_x_1().child(small(t!("{}, checked at {}: {}", l.source, format::hour(Zone::here().clock(l.at)), said_after(l.seen.status.text())), cx).id("flight-live").role(Role::Label).test_support())
                 .child(quiet("flight-again", if k.asking { t!("Looking…") } else { t!("Look again") }, cx, |this, _, cx| this.look_again(cx)))
-                .child(div().id("flight-site").role(Role::Link).aria_label(t!("Page of {source}")).test_support().text_size(px(12.)).text_color(c.link).cursor_pointer().child(t!("Page of {source}")).on_click(cx.listener(move |this, _, _, cx| if let Some(s) = this.engine().and_then(|e| e.flight_services().into_iter().find(|s| s.name == source)) { cx.open_url(s.site) }))).into_any_element())
+                .child(div().id("flight-site").role(Role::Link).aria_label(t!("Page of {source}")).test_support().text_size(px(12.)).text_color(c.link).cursor_pointer().child(t!("Page of {source}")).on_click(cx.listener(move |this, _, _, cx| if let Some(s) = this.engine().and_then(|e| e.flight_services().into_iter().find(|s| source.starts_with(s.name))) { cx.open_url(s.site) }))).into_any_element())
         }
         if let Some(e) = &k.trouble { out.push(small(e.clone(), cx).text_color(c.foreground).into_any_element()) }
         for (i, (city, n)) in k.next.iter().enumerate() {
@@ -711,7 +689,12 @@ impl Ugot {
     }
     /// In a new event: it could be a flight.
     pub(super) fn flight_hint(&self, p: &Panel, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (p.new && p.o.event == p.draft).then(|| row(IconName::Plane, cx).child(quiet("event-flight", t!("Add a flight instead…"), cx, |this, window, cx| { this.cal.panel = None; this.new_flight(window, cx) })).into_any_element())
+        (p.new && p.o.event == p.draft).then(|| row(IconName::Plane, cx).child(quiet("event-flight", t!("Add a flight instead…"), cx, |this, window, cx| {
+            // On the day that was clicked.
+            let day = this.cal.panel.as_ref().filter(|p| p.placed).map(|p| edit::from(&p.draft, &this.both_clocks(p).0).0).map(|d| i64::from(d - EPOCH));
+            this.cal.panel = None;
+            this.open_flight(Sketch { day, ..Sketch::default() }, None, None, window, cx)
+        })).into_any_element())
     }
 
     // ------------------------------------------------------------ in mail
@@ -722,7 +705,7 @@ impl Ugot {
         if self.cal.flown.as_ref().is_some_and(|f| f.of == of) { return }
         let hint = self.cal.flown.as_ref().is_some_and(|f| f.of.0 == of.0 && f.hint);
         let wide = self.cal.flown.as_ref().map(|f| f.wide.clone()).unwrap_or_default();
-        let is_pass = |a: &&ugot_core::Attachment| (a.mime.eq_ignore_ascii_case("application/vnd.apple.pkpass") || a.filename.to_ascii_lowercase().ends_with(".pkpass")) && a.size <= pass::MOST as u64;
+        let is_pass = |a: &&ugot_core::Attachment| pass::is_one(a);
         let passes = t.messages.iter().rev().take(20).flat_map(|m| m.attachments.iter().filter(is_pass).map(|a| (m.id, a.clone()))).take(4).collect();
         // The newest that names any counts.
         let ids: Vec<i64> = t.messages.iter().rev().take(20).map(|m| m.id).collect();
@@ -788,11 +771,11 @@ impl Ugot {
                 (OfferState::Known | OfferState::Old, _) => trip.map(|id| Button::new(("flight-show", i)).ghost().small().label(t!("Show in calendar")).on_click(cx.listener(move |this, _, window, cx| { this.go_calendar(window, cx); this.go_part(id, |all| all.iter().find(|e| e.0 == Part::Fly).map(|e| e.1), cx) }))),
                 _ => None,
             };
-            v_flex().gap(px(1.)).child(div().font_weight(FontWeight::SEMIBOLD).when(matches!(o.state, OfferState::Gone | OfferState::Cancelled), |d| d.line_through()).child(name))
+            h_flex().items_start().gap(px(8.)).children(badge::named(&o.flight.number, &o.flight.logo, 20., cx)).child(v_flex().flex_1().min_w_0().gap(px(1.)).child(div().font_weight(FontWeight::SEMIBOLD).when(matches!(o.state, OfferState::Gone | OfferState::Cancelled), |d| d.line_through()).child(name))
                 .when(!when.is_empty(), |d| d.child(when)).when(!state.is_empty(), |d| d.child(div().text_color(if matches!(o.state, OfferState::Changed | OfferState::Cancelled) { c.foreground } else { c.muted_foreground }).child(state)))
                 .when(o.flight.unsure, |d| d.child(div().font_weight(FontWeight::MEDIUM).child(t!("The mail gives these times in another time zone. Compare them with your booking."))))
                 .when(o.other_sender, |d| d.child(div().font_weight(FontWeight::MEDIUM).child(t!("This mail does not come from where the booking came from."))))
-                .children(button.map(|b| h_flex().pt_1().child(b))).into_any_element()
+                .children(button.map(|b| h_flex().pt_1().child(b)))).into_any_element()
         }).collect();
         let hint = w.offers.iter().find_map(|(o, k)| o.luggage.as_ref().filter(|h| o.state == OfferState::New && k.as_ref().is_some_and(|k| k.1.luggage != h.luggage))).cloned();
         let offer = |id: &'static str, label: String| Button::new(id).primary().map(|b| if slim { b.xsmall() } else { b.small() }).label(label);
@@ -807,7 +790,7 @@ impl Ugot {
         })));
         Some(h_flex().id("flight-bar").role(Role::Group).aria_label(names.join(". ")).test_support().relative().flex_none().items_start().mb_3().map(|d| if slim { d.mx_2().px_2().py_2().max_h(relative(0.36)) } else { d.mx_6().px_4().py_3().gap_3().max_h(relative(0.5)) }).overflow_y_scroll().rounded_lg().border_1().border_color(c.border)
             .child(canvas(move |b, window, _| if wide.replace(b.size.width) != b.size.width { window.request_animation_frame() }, |_, _, _, _| {}).absolute().left_0().top_0().w_full().h(px(1.)))
-            .when(!slim, |d| d.child(div().pt(px(if w.offers.is_empty() { 6. } else { 3. })).child(Icon::new(IconName::Plane).size(px(16.)).text_color(c.primary)))).child(v_flex().flex_1().min_w_0().gap_2().map(|d| if slim { d.children(add).children(passes).children(lines).children(hint) } else { d.children(lines).children(hint).children(add).children(passes) })).into_any_element())
+            .when(!slim && w.offers.is_empty(), |d| d.child(div().pt(px(6.)).child(Icon::new(IconName::Plane).size(px(16.)).text_color(c.primary)))).child(v_flex().flex_1().min_w_0().gap_2().map(|d| if slim { d.children(add).children(passes).children(lines).children(hint) } else { d.children(lines).children(hint).children(add).children(passes) })).into_any_element())
     }
 }
 

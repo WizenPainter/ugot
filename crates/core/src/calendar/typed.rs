@@ -12,7 +12,8 @@ pub struct Typed { pub title: String, pub start: i64, pub end: i64, pub all_day:
     pub zone: Option<Zone>, /// Why there are several to choose from.
     pub ask: Option<String>, pub repeats: String, /// No time was named, so this is the one that was offered.
     pub offered: bool, /// A length was named.
-    pub sized: bool }
+    pub sized: bool, /// What was meant as the day, it seems, and is none or could be two. The user has to choose one before this is kept.
+    pub unread: String }
 
 /// Without a length, in minutes.
 pub const USUAL: i32 = 60;
@@ -146,7 +147,7 @@ fn time(s: &str, now: i64, theirs: Option<&Zone>) -> Option<Time> {
     if let Some(k) = (1..=long.min(w.len() - 1 - b)).rev().find(|k| place(b + 1, b + k)) { to = b + k }
     else if let Some(k) = (1..=long.min(a)).rev().find(|k| place(a - k, a - 1)) { from = a - k }
     let text = &s[w[from].0..w[to].1];
-    let look = |morning| { let f = when::find(text, now, theirs, morning); if f.is_empty() { when::find(text, today, theirs, morning) } else { f } };
+    let look = |morning| { let f = when::find_any(text, now, theirs, morning); if f.is_empty() { when::find_any(text, today, theirs, morning) } else { f } };
     let (mut found, mut span) = (look(AT_WORK), (from, to));
     // The place was only part of the title after all.
     if found.is_empty() || from == 0 && to + 1 == w.len() && from < a { (span, found) = ((a, b), vec![when::When { at: read(a, b, AT_WORK)?, zone: None, ask: None }]) }
@@ -157,6 +158,20 @@ fn time(s: &str, now: i64, theirs: Option<&Zone>) -> Option<Time> {
 
 /// All that a line can mean. `slot` is the time to take when none is named; `here` is the user's own zone.
 pub fn read(text: &str, now: i64, slot: i64, theirs: Option<&Zone>, here: &Zone) -> Vec<Typed> {
+    let mut all = read_as_it_is(text, now, slot, theirs, here);
+    let Some(odd) = all.first().and_then(|t| meant(&t.title)) else { return all };
+    // Where a day was understood as well, this one belongs to the title.
+    let said = |t: &Typed| !t.offered && (from_now(text) || read_as_it_is(text, now + 3 * 86_400_000, slot, theirs, here).first().is_some_and(|b| spot(here, b.start).0 - spot(here, t.start).0 != 3));
+    if !said(&all[0]) { for t in &mut all { t.unread = odd.clone() } }
+    all
+}
+/// Words that count from today.
+fn from_now(text: &str) -> bool { when::english(text).split(' ').any(|w| matches!(w, "today" | "tonight" | "tomorrow" | "in" | "now")) }
+fn meant(title: &str) -> Option<String> {
+    let w = words(title);
+    (0..w.len()).flat_map(|i| [(i, i + 1), (i, i)]).filter(|(_, b)| *b < w.len()).map(|(a, b)| &title[w[a].0..w[b].1]).find(|x| when::meant_as_day(x)).map(|x| x.chars().take(60).collect())
+}
+fn read_as_it_is(text: &str, now: i64, slot: i64, theirs: Option<&Zone>, here: &Zone) -> Vec<Typed> {
     let (mut s, mut long, mut rule) = (text.trim().to_string(), None, "");
     if s.is_empty() { return vec![] }
     if let Some((t, r)) = every(&s) { (s, rule) = (t, r) }
@@ -182,7 +197,7 @@ pub fn read(text: &str, now: i64, slot: i64, theirs: Option<&Zone>, here: &Zone)
         }
     }
     let minutes = i64::from(long.unwrap_or_else(usual)) * 60_000;
-    let Some(t) = t else { return vec![Typed { title: s, start: slot, end: slot + minutes, all_day: false, zone: None, ask: None, repeats: rule.into(), offered: true, sized: long.is_some() }] };
+    let Some(t) = t else { return vec![Typed { title: s, start: slot, end: slot + minutes, all_day: false, zone: None, ask: None, repeats: rule.into(), offered: true, sized: long.is_some(), unread: String::new() }] };
     let title = cut(&s, t.from, t.to);
     let title = title.trim_matches([',', ';', ' ', '，', '、']).to_string();
     t.found.into_iter().map(|f| {
@@ -192,12 +207,12 @@ pub fn read(text: &str, now: i64, slot: i64, theirs: Option<&Zone>, here: &Zone)
         // A day alone is a whole day, and with a length it begins as work does.
         let all_day = t.all_day && long.is_none();
         let start = if all_day { whole(day) } else { moment(z, day, minute) };
-        Typed { title: title.clone(), start, end: if all_day { whole(day + 1) } else { start + minutes }, all_day, zone: f.zone.filter(|_| !all_day), ask: f.ask, repeats: rule.into(), offered: false, sized: long.is_some() }
+        Typed { title: title.clone(), start, end: if all_day { whole(day + 1) } else { start + minutes }, all_day, zone: f.zone.filter(|_| !all_day), ask: f.ask, repeats: rule.into(), offered: false, sized: long.is_some(), unread: String::new() }
     }).collect()
 }
 /// The same for one who looks at a certain day: what names no day is on that one, and what names no hour either begins as work does.
 pub fn on(text: &str, now: i64, day: i32, here: &Zone) -> Vec<Typed> {
-    let from_now = when::english(text).split(' ').any(|w| matches!(w, "today" | "tonight" | "tomorrow" | "in" | "now"));
+    let from_now = from_now(text);
     let slot = moment(here, day, 540);
     let at = |d: i32| read(text, moment(here, d, 0), slot, None, here);
     let (a, b) = (at(day), at(day - 3));
@@ -206,7 +221,7 @@ pub fn on(text: &str, now: i64, day: i32, here: &Zone) -> Vec<Typed> {
 }
 /// Another time for an event that begins at `start`: an hour alone is on its day, a weekday in its week. Without a length it keeps its own.
 pub fn change(text: &str, now: i64, start: i64, end: i64, here: &Zone, week: Weekday) -> Vec<Typed> {
-    let from_now = when::english(text).split(' ').any(|w| matches!(w, "today" | "tonight" | "tomorrow" | "in" | "now"));
+    let from_now = from_now(text);
     let (day, _) = spot(here, start);
     let at = |d: i32| read(text, moment(here, d, 0), start, None, here);
     let all = if from_now { read(text, now, start, None, here) } else {
@@ -218,8 +233,8 @@ pub fn change(text: &str, now: i64, start: i64, end: i64, here: &Zone, week: Wee
 }
 /// The next half hour.
 pub fn next_slot(now: i64) -> i64 { (now / 1_800_000 + 1) * 1_800_000 }
-/// The day a place in time means when only that is asked for: "24 dec", "in 2 weeks".
-pub fn day(text: &str, here: &Zone) -> Option<i32> { let now = now_ms(); time(text, now, None).filter(|t| t.from == 0 && t.to == text.trim().len()).map(|t| spot(here, t.found[0].at).0) }
+/// The day that is meant where only a day is asked for, see [`when::day`].
+pub fn day(text: &str) -> Option<i32> { when::day(text, now_ms(), when::Where::Field).map(crate::calendar::days::number) }
 
 #[cfg(test)]
 mod tests {
@@ -247,6 +262,14 @@ mod tests {
             ("Workshop fri 13:00 to 17:30", "Workshop|12-18 13:00 +270"), ("Workshop 13:00–14:15 fri", "Workshop|12-18 13:00 +75"), ("Late 22:00-1:00 fri", "Late|12-18 22:00 +180"), ("Standup every weekday 9:15 15m", "Standup|12-17 09:15 +15 FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"), ("Plan every monday 10:00", "Plan|12-21 10:00 +60 FREQ=WEEKLY"),
             ("Paris trip planning mon 3pm", "Paris trip planning|12-21 15:00 +60"), ("Dinner in Madrid fri 8pm", "Dinner|12-18 20:00 +60 Madrid"), ("Paris mon 3pm", "Paris|12-21 15:00 +60"), ("Call half an hour tomorrow 4pm", "Call|12-17 16:00 +30"), ("Breakfast today 9am", "Breakfast|12-16 09:00 +60"),
         ] { assert_eq!(say(typed), [want], "{typed}") }
+        // With a year, also one that is over. Not understood is left where one can see it.
+        for (typed, want) in [("Lunch 25 Jan 2028 1pm", "Lunch|2028-01-25 13:00"), ("Lunch Jan 25, 2028 1pm", "Lunch|2028-01-25 13:00"), ("Lunch 2028-01-25", "Lunch|2028-01-25 all day"), ("25.1.2028 14:00 Lunch", "Lunch|2028-01-25 14:00"), ("Review 2026-12-01", "Review|2026-12-01 all day"), ("Lunch 1/2/2027", "Lunch 1/2/2027|offered"), ("Lunch 30 feb 2027", "Lunch 30 feb 2027|offered"), ("Buy 1/2 kg", "Buy 1/2 kg|offered"), ("Lunch tue 25 jan 2028 13:00", "Lunch|2028-01-25 13:00")] {
+            let z = Zone::here();
+            let t = read(typed, then(), next_slot(then()), None, &z).remove(0);
+            let got = format!("{}|{}", t.title, if t.offered { "offered".into() } else if t.all_day { crate::calendar::days::date(crate::calendar::days::whole_day(t.start)).format("%Y-%m-%d all day").to_string() } else { z.clock(t.start).format("%Y-%m-%d %H:%M").to_string() });
+            assert_eq!(got, want, "{typed}");
+        }
+        for (typed, odd) in [("Lunch 30.2.2027", "30.2.2027"), ("Lunch 30.2.2027 13:00", "30.2.2027"), ("Lunch 30 feb 1pm", "30 feb"), ("Lunch 1/2/2027 1pm", "1/2/2027"), ("Release 10.4.2 1pm", ""), ("Buy 1/2 kg", ""), ("Invoice of 30.2.2027 fri", ""), ("Invoice of 30.2.2027 tomorrow 9:00", ""), ("Lunch 25 Jan 2028", ""), ("May 5 people come fri", ""), ("Lunch tomorrow", "")] { assert_eq!(read(typed, then(), next_slot(then()), None, &Zone::here())[0].unread, odd, "{typed}") }
         assert_eq!(say("Call fri 9am CST").len(), 3);
         assert!(say("").is_empty());
     }

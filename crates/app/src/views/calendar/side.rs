@@ -22,12 +22,16 @@ pub(super) struct Panel {
     title: Entity<InputState>, pub place: Entity<InputState>, pub notes: Entity<TextareaState>,
     /// The hours to start and to end, and the buttons of the days: first, last, and the last of a repeating one.
     pub times: [Entity<InputState>; 2], pub days: [FocusHandle; 3],
+    /// What was typed there as a day and is not understood. Until that is settled nothing is saved and nobody is asked.
+    pub odd: [Option<String>; 3],
     pub open: Option<form::Open>, pub hours: Option<edit::Hours>, /// Unfolded, how it repeats.
     pub numbers: Option<form::Numbers>, /// A clock for each end, and what is rarely changed.
     pub zones: bool, more: bool,
     /// The mail that invited the user, or why it cannot be answered. None until it was looked up.
     mail: Option<Result<Invitation, String>>, answered: bool, _look: Option<Task<()>>,
     /// The clocks of the guests, looked up again when others are invited.
+    /// The user clicked on this day to make it.
+    pub placed: bool,
     /// It is a flight, or belongs to one.
     pub flying: Option<flights::Flying>,
     pub far: Vec<(Zone, Vec<String>)>, asked: Option<Vec<String>>,
@@ -93,7 +97,7 @@ impl Ugot {
             let r = cx.background_spawn(async move { store.event_invitation(id, Some(start)).map_err(|e| e.to_string()) }).await;
             let _ = this.update(cx, |this, cx| if let Some(p) = this.cal.panel.as_mut().filter(|p| (p.o.event_id, p.o.original_start) == (id, start)) { p.mail = Some(r); cx.notify() });
         }) });
-        Panel { flying: self.flying_of(&o), draft: o.event.clone(), online: None, o, new, title, place, notes, times, days: [(); 3].map(|_| cx.focus_handle()), open: None, hours: None, numbers: None, zones: false, more: false, mail: None, answered: false, _look: look, far: vec![], asked: None, _subs: subs }
+        Panel { placed: false, odd: Default::default(), flying: self.flying_of(&o), draft: o.event.clone(), online: None, o, new, title, place, notes, times, days: [(); 3].map(|_| cx.focus_handle()), open: None, hours: None, numbers: None, zones: false, more: false, mail: None, answered: false, _look: look, far: vec![], asked: None, _subs: subs }
     }
     /// A new event in the same panel, with its title first: a few words and Return are enough.
     pub(super) fn open_new(&mut self, draft: EventDraft, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,9 +119,10 @@ impl Ugot {
     }
     /// True when there was something to keep, or something is in the way of that. The question may still be open then.
     pub(super) fn save_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.settle_day(window, cx);
         if self.has_flight_form() { return self.keep_flight(window, cx) }
         let Some(p) = &self.cal.panel else { return false };
-        if self.unread() { self.say(t!("Not a time I understand yet"), None, true, cx); return true }
+        if let Some(t) = self.unread() { self.say(t, None, true, cx); return true }
         if edit::wrong(&p.draft) { self.say(t!("The end is before the start"), None, true, cx); return true }
         // A new one that nobody has said anything about is let go.
         let nothing = p.new && p.draft == p.o.event && p.online.is_none();

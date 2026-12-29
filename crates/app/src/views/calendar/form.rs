@@ -33,6 +33,11 @@ pub(super) struct Times { end: bool, /// The event before anything was typed her
 /// The numbers of a pattern: every how many, and how many times.
 pub(super) struct Numbers { every: Entity<InputState>, times: Entity<InputState>, _subs: Vec<Subscription> }
 
+/// Why what stands there is no day for this.
+fn odd(text: &str) -> String { if typed::day(text).is_some() { t!("The end is before the start").into() } else { not_a_day() } }
+/// With a way to write it that is always understood.
+fn not_a_day() -> String { t!("Which day is that? Try “{}”, or choose it.", ugot_core::format::write(&ugot_core::format::local(now_ms()), ugot_core::format::DAY_AND_YEAR)) }
+
 /// How one day of a small month looks.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Look { pub on: bool, pub at: bool, pub between: bool, pub off: bool, pub dot: bool }
@@ -137,8 +142,10 @@ impl Ugot {
             },
         };
         t.typed = Some(ok);
+        let end = t.end;
         let to = if ok { d } else { t.before.clone() };
         self.retime(move |d, _, _| (d.start, d.end, d.all_day, d.zone) = (to.start, to.end, to.all_day, to.zone), window, cx);
+        if ok { self.flight_timed(end) }
         self.near_time(cx)
     }
     fn step_time(&mut self, by: i32, window: &mut Window, cx: &mut Context<Self>) {
@@ -152,12 +159,33 @@ impl Ugot {
     fn choose_time(&mut self, end: bool, at: i64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Open::Time(t)) = self.cal.panel.as_mut().and_then(|p| p.open.as_mut()) { t.typed = None }
         self.retime(move |d, _, _| if end { d.end = at } else { (d.end, d.start) = (d.end + at - d.start, at) }, window, cx);
+        self.flight_timed(end);
         self.near_time(cx)
     }
-    /// What is typed in a time field is no time.
-    pub(super) fn unread(&self) -> bool { matches!(self.cal.panel.as_ref().and_then(|p| p.open.as_ref()), Some(Open::Time(t)) if t.typed == Some(false)) }
+    /// What is typed for a time or a day is none, in a sentence for the user.
+    pub(super) fn unread(&self) -> Option<String> {
+        let p = self.cal.panel.as_ref()?;
+        if matches!(&p.open, Some(Open::Time(t)) if t.typed == Some(false)) { return Some(t!("Not a time I understand yet").into()) }
+        // The last day of a repeating one counts only while it is there.
+        p.odd.iter().enumerate().find_map(|(i, x)| x.as_ref().filter(|_| i < 2 || self.pattern_now(p).is_some_and(|q| matches!(q.end, End::On(_))))).map(|x| odd(x))
+    }
+    /// What is typed as a day counts when the user goes on. What is not understood stays there and is marked.
+    pub(super) fn settle_day(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.month_open() else { return };
+        let (field, at, text) = (m.field, m.at, m.input.read(cx).value().trim().to_string());
+        if text.is_empty() { return }
+        if typed::day(&text).is_some() { return self.choose_day(at, window, cx) }
+        self.close_days(window, cx);
+        if let Some(p) = &mut self.cal.panel { p.odd[field as usize] = Some(text.chars().take(60).collect()) }
+        cx.notify()
+    }
+    fn close_days(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.cal.panel.as_mut() else { return };
+        if let Some(Open::Day(m)) = p.open.take_if(|o| matches!(o, Open::Day(_))) { if m.input.read(cx).focus_handle(cx).is_focused(window) { p.days[m.field as usize].focus(window, cx) } }
+    }
     /// Closes what is unfolded. `back`: as it was before.
     pub(super) fn fold(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !back && self.month_open().is_some_and(|m| !m.input.read(cx).value().trim().is_empty()) { self.settle_day(window, cx); return true }
         let Some(open) = self.cal.panel.as_mut().and_then(|p| p.open.take()) else { return false };
         match open {
             Open::Time(t) => { let b = t.before; if back { self.retime(move |d, _, _| (d.start, d.end, d.all_day, d.zone) = (b.start, b.end, b.all_day, b.zone), window, cx) } else { self.write_times(window, cx) } }
@@ -175,17 +203,19 @@ impl Ugot {
         let Some(p) = self.cal.panel.as_ref().filter(|_| was != Some(field)) else { return };
         let (a, b) = self.both_clocks(p);
         let at = match field { Field::Start => edit::from(&p.draft, &a).0, Field::End => edit::to(&p.draft, &b).0, Field::Until => match self.pattern_now(p).map(|q| q.end) { Some(End::On(d)) => d, _ => own_day(&p.draft) } };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("24 dec, next friday…")));
+        let odd = p.odd[field as usize].clone().unwrap_or_default();
+        let at = typed::day(&odd).unwrap_or(at);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("24 dec, next friday…")).default_value(odd));
         let sub = cx.subscribe_in(&input, window, move |this, f, e: &InputEvent, window, cx| {
             let text = f.read(cx).value().to_string();
-            let read = typed::day(&text, this.cal.zone());
+            let read = typed::day(&text);
             match e {
                 InputEvent::Change => { if let (Some(m), Some(day)) = (this.month_open(), read) { (m.at, m.first) = (day, month_of(day)) } cx.notify() }
                 InputEvent::PressEnter { .. } if text.trim().is_empty() || read.is_some() => if let Some(day) = this.month_open().map(|m| m.at) { this.choose_day(day, window, cx) },
                 _ => {}
             }
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
+        input.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx) });
         if let Some(p) = &mut self.cal.panel { p.open = Some(Open::Day(Month { field, first: month_of(at), at, input, _sub: sub })) }
         cx.notify()
     }
@@ -200,12 +230,17 @@ impl Ugot {
     }
     fn choose_day(&mut self, day: i32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.month_open().map(|m| m.field) else { return };
+        // A rule cannot end before it begins. The text stays, and what is wrong stands below it.
+        let before = field == Field::Until && self.cal.panel.as_ref().is_some_and(|p| day < own_day(&p.draft));
+        self.close_days(window, cx);
+        if let Some(p) = &mut self.cal.panel { p.odd[field as usize] = before.then(|| day_name(day)) }
+        if before { return cx.notify() }
         match field {
-            Field::Start => self.retime(move |d, a, _| { let m = edit::from(d, a).1; edit::start(d, a, day, m) }, window, cx),
+            Field::Start => { self.retime(move |d, a, _| { let m = edit::from(d, a).1; edit::start(d, a, day, m) }, window, cx); self.flight_dated() }
             Field::End => self.retime(move |d, _, b| edit::end_day(d, b, day), window, cx),
             Field::Until => self.repeat(|q, first| q.end = End::On(day.max(first)), cx),
         }
-        self.fold(false, window, cx);
+        cx.notify()
     }
     /// A small month to choose a day from, here and in the sidebar.
     #[allow(clippy::too_many_arguments)]
@@ -239,9 +274,15 @@ impl Ugot {
         let c = cx.theme().colors;
         div().absolute().left_0().bottom_0().size_0().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(body.occlude().mt(px(4.)).rounded_md().shadow_lg().border_1().border_color(c.border).bg(c.popover).text_color(c.popover_foreground).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).test_support())).with_priority(3))
     }
+    /// Below the day and the time, what is wrong with the day.
+    pub(super) fn day_odd(&self, p: &Panel, field: Field, cx: &App) -> Option<AnyElement> {
+        let w = p.odd[field as usize].as_deref().map(odd).filter(|_| !matches!(&p.open, Some(Open::Day(m)) if m.field == field))?;
+        Some(div().id("day-odd").role(Role::Alert).aria_label(w.clone()).test_support().w_full().text_size(px(12.)).text_color(cx.theme().colors.danger).child(w).into_any_element())
+    }
     pub(super) fn day_button(&self, p: &Panel, field: Field, id: &'static str, label: &'static str, day: i32, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
-        let (name, open) = (day_name(day), match &p.open { Some(Open::Day(m)) if m.field == field => Some(m), _ => None });
+        let wrong = p.odd[field as usize].as_deref().map(odd);
+        let (name, open) = (p.odd[field as usize].clone().unwrap_or_else(|| day_name(day)), match &p.open { Some(Open::Day(m)) if m.field == field => Some(m), _ => None });
         let (a, b) = self.both_clocks(p);
         let (from, to) = (edit::from(&p.draft, &a).0, edit::to(&p.draft, &b).0);
         let card = open.map(|m| {
@@ -252,11 +293,12 @@ impl Ugot {
                 .on_action(cx.listener(|this, _: &WeekBefore, _, cx| this.step_day(-7, 0, cx))).on_action(cx.listener(|this, _: &WeekAfter, _, cx| this.step_day(7, 0, cx)))
                 .on_action(cx.listener(|this, _: &MonthBefore, _, cx| this.step_day(0, -1, cx))).on_action(cx.listener(|this, _: &MonthAfter, _, cx| this.step_day(0, 1, cx)))
                 .child(Input::new(&m.input).xsmall().aria_label(format!("{label}: {}", day_name(m.at))))
+                .children(Some(m.input.read(cx).value().trim().to_string()).filter(|t| !t.is_empty() && typed::day(t).is_none()).map(|_| div().id("day-unread").role(Role::Status).aria_label(not_a_day()).test_support().text_size(px(12.)).text_color(c.muted_foreground).child(not_a_day())))
                 .child(self.small_month("pick", m.first, false, &look, |this, by, cx| this.step_day(0, by, cx), Rc::new(|this, day, window, cx| this.choose_day(day, window, cx)), cx));
             self.over(body, cx)
         });
-        div().relative().flex_1().min_w(px(112.)).child(div().id(id).role(Role::Button).aria_label(format!("{label}: {name}")).test_support().track_focus(&p.days[field as usize]).tab_index(0).h(px(26.)).px(px(7.)).flex().items_center().rounded(px(5.)).border_1().border_color(if open.is_some() { c.ring } else { c.input }).cursor_pointer().hover(|s| s.bg(c.muted)).focus_visible(|s| s.border_color(c.ring))
-            .child(div().min_w_0().truncate().child(name)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| this.open_day(field, window, cx)))).children(card)
+        div().relative().flex_1().min_w(px(112.)).child(div().id(id).role(Role::Button).aria_label(match &wrong { Some(w) => format!("{label}: {name}. {w}"), None => format!("{label}: {name}") }).test_support().track_focus(&p.days[field as usize]).tab_index(0).h(px(26.)).px(px(7.)).flex().items_center().rounded(px(5.)).border_1().border_color(if wrong.is_some() { c.danger } else if open.is_some() { c.ring } else { c.input }).cursor_pointer().hover(|s| s.bg(c.muted)).focus_visible(|s| s.border_color(c.ring))
+            .child(div().min_w_0().truncate().when(wrong.is_some(), |d| d.text_color(c.danger)).child(name)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| this.open_day(field, window, cx)))).children(card)
     }
     pub(super) fn time_field(&self, p: &Panel, end: bool, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
@@ -292,18 +334,20 @@ impl Ugot {
                 // Who travels has another clock at the end as well, so from now on that can be chosen too.
                 .on_click(cx.listener(move |this, _, window, cx| { if let Some(p) = &mut this.cal.panel { p.zones = true } this.panel_step(move |this, p| this.event_zone_step(p, end), window, cx) })))
         };
-        let line = |label: &'static str, day: Div, time: Option<Div>, zone: Option<Div>| h_flex().items_start().gap(px(6.)).child(div().flex_none().w(px(54.)).h(px(26.)).flex().items_center().text_color(c.muted_foreground).child(div().truncate().child(label)))
-            .child(v_flex().flex_1().min_w_0().child(h_flex().flex_wrap().gap(px(5.)).child(day).children(time)).children(zone));
+        let [odd_start, odd_end] = [Field::Start, Field::End].map(|f| self.day_odd(p, f, cx));
+        let line = |label: &'static str, odd: Option<AnyElement>, day: Div, time: Option<Div>, zone: Option<Div>| h_flex().items_start().gap(px(6.)).child(div().flex_none().w(px(54.)).h(px(26.)).flex().items_center().text_color(c.muted_foreground).child(div().truncate().child(label)))
+            .child(v_flex().flex_1().min_w_0().child(h_flex().flex_wrap().gap(px(5.)).child(day).children(time).children(odd)).children(zone));
         let hours = !d.all_day;
         v_flex().flex_1().min_w_0().gap(px(4.))
-            .child(line(t!("Starts||an event"), self.day_button(p, Field::Start, "start-day", t!("Day it starts"), from, cx), hours.then(|| self.time_field(p, false, cx)), hours.then(|| zone("event-zone", a.name.clone(), false, cx))))
-            .child(line(t!("Ends||an event"), self.day_button(p, Field::End, "end-day", t!("Day it ends"), to, cx), hours.then(|| self.time_field(p, true, cx)), (hours && k.end_zone && (two || p.zones)).then(|| zone("event-end-zone", if two { b.name.clone() } else { t!("Another time zone for the end…").into() }, true, cx))))
+            .child(line(t!("Starts||an event"), odd_start, self.day_button(p, Field::Start, "start-day", t!("Day it starts"), from, cx), hours.then(|| self.time_field(p, false, cx)), hours.then(|| zone("event-zone", a.name.clone(), false, cx))))
+            .child(line(t!("Ends||an event"), odd_end, self.day_button(p, Field::End, "end-day", t!("Day it ends"), to, cx), hours.then(|| self.time_field(p, true, cx)), (hours && k.end_zone && (two || p.zones)).then(|| zone("event-end-zone", if two { b.name.clone() } else { t!("Another time zone for the end…").into() }, true, cx))))
             .when(wrong, |x| x.child(div().id("event-wrong").role(Role::Alert).aria_label(t!("The end is before the start")).test_support().text_size(px(12.)).text_color(c.danger).child(t!("The end is before the start"))))
             .child(h_flex().flex_wrap().gap_2().justify_between().child(Switch::new("event-all-day").small().checked(d.all_day).label(t!("All day")).on_click(cx.listener(|this, on: &bool, window, cx| this.switch_days(*on, window, cx))))
                 .when(!wrong, |x| { let long = edit::length(d.end - d.start); x.child(div().id("event-length").role(Role::Label).aria_label(long.clone()).test_support().text_size(px(12.)).text_color(c.muted_foreground).child(long)) }))
     }
     /// Where the mouse has put it.
     pub(super) fn place_panel(&mut self, start: i64, end: i64, all_day: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.cal.panel { (p.odd[0], p.odd[1]) = (None, None) }
         if self.cal.panel.as_ref().is_some_and(|p| p.draft.all_day != all_day) { self.switch_days(all_day, window, cx); return self.retime(move |d, _, _| (d.end, d.start) = (start + d.end - d.start, start), window, cx) }
         self.retime(move |d, _, _| (d.start, d.end) = (start, end), window, cx)
     }
@@ -408,7 +452,7 @@ impl Ugot {
             v = v.child(h_flex().flex_wrap().gap_1().child(small(t!("Ends||repeating").into())).child(chip("end-never".into(), t!("Never||ends").into(), q.end == End::Never).on_click(cx.listener(|this, _, _, cx| this.repeat(|q, _| q.end = End::Never, cx))))
                 .child(chip("end-on".into(), t!("On a date").into(), matches!(q.end, End::On(_))).on_click(cx.listener(|this, _, _, cx| this.repeat(|q, day| if !matches!(q.end, End::On(_)) { q.end = End::On(pattern::later(q.unit, day)) }, cx))))
                 .child(chip("end-times".into(), t!("After a number of times").into(), times).on_click(cx.listener(|this, _, _, cx| { let n = this.cal.panel.as_ref().and_then(|p| p.numbers.as_ref()).and_then(|n| n.times.read(cx).value().trim().parse().ok()).unwrap_or(10); this.repeat(|q, _| q.end = End::Times(n), cx) }))));
-            if let End::On(last) = q.end { v = v.child(h_flex().child(self.day_button(p, Field::Until, "until-day", t!("Last day it may be on"), last, cx))) }
+            if let End::On(last) = q.end { v = v.child(h_flex().child(self.day_button(p, Field::Until, "until-day", t!("Last day it may be on"), last, cx))).children(self.day_odd(p, Field::Until, cx)) }
             if times { v = v.child(h_flex().gap(px(5.)).child(small(t!("After||so many times").into())).child(number("repeat-times", 1, &n.times, t!("How many times?"), cx)).child(small(t!("times||repeats").into()))) }
             v = v.children(q.note(day).map(small));
         }

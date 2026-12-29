@@ -154,6 +154,48 @@ fn a_mail_is_only_an_offer() {
 }
 
 #[test]
+fn a_number_is_filled_in_from_what_is_here() {
+    let w = world();
+    let day = DAY / D;
+    let said = |day: Option<i64>| Sketch { number: "LH506".into(), day, ..Sketch::default() };
+    let find = |s: &Sketch| w.s.find_flight(s, None, DAY - D).unwrap();
+    assert_eq!(find(&said(Some(day))), Finding::Nothing);
+    // Named, but not so that it can be read. Another number is not it, and neither is a time.
+    w.gets("friend@x.example", "", "I land with LH 5061 at 5:06");
+    assert_eq!(find(&said(Some(day))), Finding::Nothing);
+    w.gets("friend@x.example", "", "I am on LH 506, see you there");
+    assert!(matches!(find(&said(Some(day))), Finding::Named { from, .. } if from == "friend@x.example"));
+
+    let out = |s: &str, d: &str, e: &str| (s.to_string(), leg("506", "FRA", "GRU", &format!("2027-01-{d}T22:05:00+01:00"), &format!("2027-01-{e}T05:50:00-03:00")));
+    let send = |(s, l): (String, String)| w.gets("booking@air.example", &html(&[(&s, l)]), "Economy Light: hand baggage only");
+    let m = send(out("Confirmed", "14", "15"));
+    let Finding::Sure(all) = find(&said(Some(day))) else { panic!() };
+    assert_eq!((all.len(), all[0].flight.leaves, all[0].flight.code.as_str()), (1, Some(1325), "EXMPL1"));
+    assert!(matches!(&all[0].whence, Whence::Mail { message, from, hint: Some(h), .. } if *message == m && from == "booking@air.example" && h.luggage == Luggage::HandOnly));
+    assert!(matches!(find(&said(None)), Finding::Sure(a) if a[0].flight.day == Some(day)), "without a day it is the one to come");
+    assert_eq!(w.s.find_flight(&said(None), None, DAY + 5 * D).unwrap(), Finding::NoDay, "and not one that is over");
+    assert!(matches!(find(&Sketch { from: Stop::new("MUC"), ..said(Some(day)) }), Finding::Elsewhere(_)), "what was typed is not doubted");
+    // On another day it is no more than a proposal.
+    let Finding::Like(k) = find(&said(Some(day + 7))) else { panic!() };
+    assert_eq!(k.flight.day, Some(day));
+    let p = k.flight.on(day + 7).under(&said(Some(day + 7))).flight().unwrap();
+    assert_eq!((p.departs - DAY, p.minutes(), p.code.as_str()), (7 * D + 21 * H + 5 * MIN, 11 * 60 + 45, ""));
+
+    // Moved by an hour: the later mail counts. Called off: then there is nothing to fill in.
+    send(("Confirmed".into(), leg("506", "FRA", "GRU", "2027-01-14T23:05:00+01:00", "2027-01-15T06:50:00-03:00")));
+    assert!(matches!(find(&said(Some(day))), Finding::Sure(a) if a.len() == 1 && a[0].flight.leaves == Some(1385)));
+    send(out("ReservationCancelled", "14", "15"));
+    assert!(matches!(find(&said(Some(day))), Finding::Off(_)) && !matches!(find(&said(None)), Finding::Sure(_)));
+
+    // In the calendar, on that day and on others. The one that is being changed does not count.
+    let (id, _) = w.s.add_flight(w.k, &flight("LH 506 14 jan FRA-GRU 21:55 5:40"), &choices(), None).unwrap();
+    assert_eq!(find(&said(Some(day))), Finding::Here);
+    assert!(matches!(w.s.find_flight(&said(Some(day)), Some(id), DAY).unwrap(), Finding::Off(_)));
+    assert!(matches!(find(&said(Some(day + 1))), Finding::Like(k) if k.whence == Whence::Calendar && k.flight.leaves == Some(1315)));
+    assert_eq!(w.trip().id, id, "looking changes nothing");
+}
+
+#[test]
 fn a_changed_connection_in_one_mail() {
     let w = world();
     let (a, b) = (leg("100", "MUC", "FRA", "2027-01-14T18:00:00+01:00", "2027-01-14T19:00:00+01:00"), leg("506", "FRA", "GRU", "2027-01-14T19:40:00+01:00", "2027-01-15T04:25:00-03:00"));
@@ -279,4 +321,18 @@ fn a_private_part_is_not_opened_with_its_flight() {
     w.put(&fly, EventDraft { private: true, ..fly.event.clone() });
     w.s.change_flight(id, &w.trip().flight, &choices()).unwrap();
     assert!(w.event(&w.trip(), Part::Go).event.private && !w.event(&w.trip(), Part::Out).event.private);
+}
+
+#[test]
+fn the_picture_of_a_pass_stays_with_the_airline() {
+    let w = world();
+    let logo: Logo = serde_json::from_str("\"eA==\"").unwrap();
+    let (id, _) = w.s.add_flight(w.k, &Flight { logo: logo.clone(), ..flight(HOP) }, &choices(), None).unwrap();
+    let fly = w.trip().events.iter().find(|e| e.0 == Part::Fly).unwrap().1;
+    assert_eq!(w.s.flying(0, i64::MAX).unwrap(), [(fly, "LH100".to_string(), logo.clone())]);
+    let f = Flight { logo: Logo::default(), ..w.trip().flight };
+    w.s.change_flight(id, &Flight { number: "LH102".into(), ..f.clone() }, &choices()).unwrap();
+    assert_eq!(w.trip().flight.logo, logo);
+    w.s.change_flight(id, &Flight { number: "BA102".into(), ..f }, &choices()).unwrap();
+    assert!(w.trip().flight.logo.is_empty());
 }

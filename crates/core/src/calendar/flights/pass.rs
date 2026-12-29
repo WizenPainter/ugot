@@ -1,20 +1,22 @@
 //! A boarding pass as airlines mail it for a phone: a zip with a `pass.json`. It comes from outside, so whatever is in it, the work
 //! is bounded and nothing here may panic. Its signature is not checked: what it says is only offered to the user.
 
-use super::{airports, mail::{text, time}, Flight, Sketch, Stop};
+use super::{airports, badge::{self, Logo}, mail::{text, time}, Flight, Sketch, Stop};
 use crate::calendar::zones::{self, DAY};
 use serde_json::Value;
 use std::io::Read;
 
-/// Of the whole file, and of the one part that is read, unpacked.
+/// Of the whole file, and of what is read of it, unpacked.
 pub const MOST: usize = 20 << 20;
 const MOST_JSON: usize = 1 << 20;
 const MOST_FILES: usize = 300;
 
+/// By its name and kind, before it is fetched.
+pub fn is_one(a: &crate::Attachment) -> bool { (a.mime.eq_ignore_ascii_case("application/vnd.apple.pkpass") || a.filename.to_ascii_lowercase().ends_with(".pkpass")) && a.size <= MOST as u64 }
 /// `now` tells the year, which the code on a pass leaves out. `None`: not a pass for a flight, or not readable.
 pub fn read(file: &[u8], now: i64) -> Option<Sketch> {
     if file.len() > MOST { return None }
-    let raw = unpack(file, b"pass.json")?;
+    let raw = unpack(file, b"pass.json", MOST_JSON)?;
     let v: Value = serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw)).ok()?;
     let pass = v.get("boardingPass")?;
     if pass.get("transitType").and_then(Value::as_str).is_some_and(|t| t != "PKTransitTypeAir") { return None }
@@ -32,8 +34,10 @@ pub fn read(file: &[u8], now: i64) -> Option<Sketch> {
             Some(a)
         }
         (a, b) => a.or(b),
-    }.filter(|s| !s.number.is_empty())
+    }.filter(|s| !s.number.is_empty()).map(|s| Sketch { logo: logo(file), ..s })
 }
+/// The sharpest one first. The one called a logo is mostly the name, and too wide.
+fn logo(file: &[u8]) -> Logo { ["icon@3x.png", "icon@2x.png", "logo@3x.png", "logo@2x.png", "icon.png", "logo.png"].iter().find_map(|n| Logo::read(&unpack(file, n.as_bytes(), badge::MOST)?)).unwrap_or_default() }
 
 /// The same flight with what the pass knows more of. Its times stay: those on a pass can be old or new.
 pub fn onto(pass: &Sketch, known: &Flight) -> Sketch {
@@ -45,6 +49,7 @@ pub fn onto(pass: &Sketch, known: &Flight) -> Sketch {
     put(&mut s.to.terminal, &pass.to.terminal);
     if s.code.is_empty() { s.code = pass.code.clone() }
     s.boards = pass.boards.or(s.boards);
+    if !pass.logo.is_empty() { s.logo = pass.logo.clone() }
     s
 }
 
@@ -53,7 +58,7 @@ pub fn onto(pass: &Sketch, known: &Flight) -> Sketch {
 fn n16(b: &[u8], at: usize) -> Option<usize> { Some(usize::from(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))) }
 fn n32(b: &[u8], at: usize) -> Option<usize> { usize::try_from(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?)).ok() }
 /// One file out of a zip, found by the list at its end.
-fn unpack(b: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+fn unpack(b: &[u8], name: &[u8], most: usize) -> Option<Vec<u8>> {
     let from = b.len().saturating_sub(22 + 65_535);
     let end = b[from..].windows(4).rposition(|w| w == b"PK\x05\x06")? + from;
     let (count, mut at) = (n16(b, end + 10)?.min(MOST_FILES), n32(b, end + 16)?);
@@ -66,9 +71,9 @@ fn unpack(b: &[u8], name: &[u8]) -> Option<Vec<u8>> {
             let data = start + 30 + n16(b, start + 26)? + n16(b, start + 28)?;
             let packed = b.get(data..data.checked_add(size)?)?;
             let mut out = vec![];
-            let most = MOST_JSON as u64 + 1;
-            match how { 0 => packed.take(most).read_to_end(&mut out), 8 => flate2::read::DeflateDecoder::new(packed).take(most).read_to_end(&mut out), _ => return None }.ok()?;
-            return (out.len() <= MOST_JSON).then_some(out);
+            let more = most as u64 + 1;
+            match how { 0 => packed.take(more).read_to_end(&mut out), 8 => flate2::read::DeflateDecoder::new(packed).take(more).read_to_end(&mut out), _ => return None }.ok()?;
+            return (out.len() <= most).then_some(out);
         }
         at += 46 + names + more;
     }
@@ -97,7 +102,7 @@ fn tagged(v: &Value, pass: &Value) -> Option<Sketch> {
     let boards = time(get("originalBoardingDate").or_else(|| get("currentBoardingDate"))).and_then(|t| t.1.or_else(|| zones::moment(t.0, &from.zone())));
     let seat = get("seats").and_then(Value::as_array).and_then(|s| s.first()).map(|s| { let n = text(s.get("seatNumber")); if n.is_empty() || n.bytes().any(|b| b.is_ascii_digit()) { n } else { text(s.get("seatRow")) + &n } }).unwrap_or_default().chars().take(20).collect();
     let minute = |t: i64| (t.rem_euclid(DAY) / 60) as i32;
-    Some(Sketch { number, from, to, day: a.map(|t| t.div_euclid(DAY)), leaves: a.map(minute), lands: b.map(minute), lands_on: b.map(|t| t.div_euclid(DAY)), boards, code: tidy(&short("confirmationNumber")), travellers: vec![], seat, unsure: false })
+    Some(Sketch { number, from, to, day: a.map(|t| t.div_euclid(DAY)), leaves: a.map(minute), lands: b.map(minute), lands_on: b.map(|t| t.div_euclid(DAY)), boards, code: tidy(&short("confirmationNumber")), travellers: vec![], seat, ..Sketch::default() })
 }
 fn tidy(code: &str) -> String { code.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase() }
 
@@ -158,6 +163,18 @@ mod tests {
         let json = format!(r#"{{"boardingPass":{{}},"barcodes":[{{"message":"{}"}}]}}"#, code());
         let s = read(&zip(&[("pass.json", json.as_bytes())], true), NOW).unwrap();
         assert_eq!((s.number.as_str(), s.from.code.as_str(), s.to.code.as_str(), s.seat.as_str(), s.code.as_str(), s.day, s.leaves), ("ZZ214", "FRA", "LIS", "14C", "EXMPL1", Some(zones::days(2027, 1, 13)), None));
+    }
+    #[test]
+    fn its_picture_comes_along() {
+        use badge::tests::{mark, picture};
+        let json = format!(r#"{{"boardingPass":{{}},{TAGS}}}"#);
+        let of = |files: &[(&str, &[u8])]| { let mut f = vec![("pass.json", json.as_bytes())]; f.extend(files); read(&zip(&f, true), NOW).unwrap() };
+        let (good, wide) = (picture(58, 58, mark), picture(320, 100, mark));
+        let s = of(&[("logo.png", &wide), ("icon.png", b"broken"), ("icon@2x.png", &good)]);
+        assert!(!s.logo.is_empty() && s.flight().unwrap().sketch().logo == s.logo);
+        assert!(of(&[("logo.png", &wide), ("icon@2x.png", b"broken")]).logo.is_empty() && of(&[]).logo.is_empty());
+        let known = Flight { logo: Logo::default(), ..s.flight().unwrap() };
+        assert_eq!(onto(&s, &known).logo, s.logo);
     }
     #[test]
     fn what_is_no_pass_for_a_flight() {

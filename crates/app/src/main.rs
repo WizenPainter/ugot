@@ -157,6 +157,7 @@ fn main() {
     if arg == "mcp" { return ugot_mcp::run_stdio(store).unwrap_or_else(|e| fail("ugot mcp", e)) }
     // Before anything is said. Tests and the demo stay English unless they ask.
     speak(&store, spoken);
+    ugot_core::when::set_region(&views::calendar::region());
     let (services, problem) = services::Services::start(store.clone(), secrets, demo);
     #[cfg(feature = "driver")]
     if test && std::env::args().len() > 2 { add_test_account(&services) }

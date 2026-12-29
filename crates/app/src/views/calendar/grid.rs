@@ -31,6 +31,15 @@ pub(super) fn wide(text: &str, size: f32, weight: FontWeight, window: &Window, c
     let font = Font { weight, ..font(cx.theme().font_family.clone()) };
     f32::from(window.text_system().shape_line(text.to_string().into(), px(size), &[TextRun { len: text.len(), font, color: black(), background_color: None, underline: None, strikethrough: None }], None).width)
 }
+/// On how many lines a text is written, broken between words.
+fn lines_of(text: &str, size: f32, weight: FontWeight, room: f32, window: &Window, cx: &App) -> usize {
+    let (mut lines, mut line) = (1, String::new());
+    for w in text.split_whitespace() {
+        let more = if line.is_empty() { w.to_string() } else { format!("{line} {w}") };
+        if line.is_empty() || wide(&more, size, weight, window, cx) <= room { line = more } else { (lines, line) = (lines + 1, w.into()) }
+    }
+    lines
+}
 /// A city above its clock: the whole name on one or two lines, else what its clock shows compared to UTC.
 fn short_name(z: &Zone, fits: impl Fn(&str) -> bool) -> String {
     let name = z.name.split(['(', ',']).next().unwrap_or("").trim().to_string();
@@ -201,6 +210,7 @@ impl Ugot {
                 let title = self.cal.writing.take().and_then(|w| w.title).unwrap_or_default();
                 let draft = EventDraft { title, ..self.fresh(calendar, start, end, up, self.cal.zone()) };
                 self.open_new(draft, window, cx);
+                if let Some(p) = &mut self.cal.panel { p.placed = true }
             }
         }
     }
@@ -354,7 +364,7 @@ impl Ugot {
         let time = if e.all_day { t!("{}, all day", span_of_days(e.start, e.end)) } else { span(self.cal.zone(), e.start, e.end) };
         let there = self.cal.zones.get(1).filter(|z| !e.all_day && z.offset(e.start) != self.cal.zone().offset(e.start)).map(|z| t!("{} {}||time, place", span(z, e.start, e.end), z.place()));
         let calendar = self.cal.calendars.iter().find(|c| c.id == e.calendar_id).map(|c| c.name.clone());
-        [Some(named(&e.title).to_string()), Some(time), there, Some(e.place.clone()), calendar, (!e.repeats.is_empty()).then(|| t!("repeats").into()), (o.answer == Some(ugot_core::calendar::Answer::Waiting)).then(|| t!("not answered yet").into())].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+        [Some(named(&e.title).to_string()), Some(time), there, Some(e.place.clone()), calendar, self.cal.flying.iter().find(|f| f.0 == o.event_id).and_then(|f| ugot_core::calendar::flights::airports::airline(f.1.get(..2)?)).map(str::to_string), (!e.repeats.is_empty()).then(|| t!("repeats").into()), (o.answer == Some(ugot_core::calendar::Answer::Waiting)).then(|| t!("not answered yet").into())].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
     }
     fn hours(&self, ghost: Option<&Ghost>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
@@ -525,8 +535,16 @@ impl Ugot {
                         // A word is never broken over two lines. What has no room ends in dots, as everywhere.
                         let whole_words = lines > 1 && title.split_whitespace().all(|w| wide(w, 11.5, FontWeight::MEDIUM, window, cx) <= room);
                         let time = if digits[0] <= room { Some(format!("{start}–{}", z.clock(e.end).format("%H:%M"))) } else if digits[1] <= room { Some(start) } else { None };
-                        d.child(div().flex_none().w_full().font_weight(FontWeight::MEDIUM).map(|d| if whole_words { d.line_clamp(lines).text_ellipsis() } else { d.truncate() }).child(title)).children(time.filter(|_| rows > 1).map(|t| div().flex_none().text_color(small).child(t)))
+                        // The airline is shown only where that takes nothing from the words.
+                        let (mut before, mut below) = (None, None);
+                        if let Some(f) = self.cal.flying.iter().find(|f| f.0 == k.o.event_id).filter(|_| !title.is_empty()) {
+                            let used = if whole_words { lines_of(&title, 11.5, FontWeight::MEDIUM, room, window, cx).min(lines) } else { 1 } + usize::from(time.is_some() && rows > 1) + usize::from(place);
+                            let tile = || flights::badge::badge(&f.1, &f.2, 14., cx);
+                            if wide(&title, 11.5, FontWeight::MEDIUM, window, cx) + f32::from(px(25.)) <= room { before = tile() } else if used < rows { below = tile() }
+                        }
+                        d.child(h_flex().flex_none().w_full().gap(px(5.)).children(before).child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).map(|d| if whole_words { d.line_clamp(lines).text_ellipsis() } else { d.truncate() }).child(title))).children(time.filter(|_| rows > 1).map(|t| div().flex_none().text_color(small).child(t)))
                             .when(place, |d| d.child(div().flex_none().w_full().truncate().text_color(small).child(e.place.clone())))
+                            .children(below.map(|b| h_flex().flex_none().pt(px(1.)).child(b)))
                     }))
                 .child(div().absolute().left_0().top_0().h_full().w(px(3.)).rounded_l(px(5.)).bg(tone.bar))
                 .when(open && !on, |d| d.border_1().border_dashed().border_color(tone.bar.opacity(0.7)))
@@ -544,19 +562,20 @@ impl Ugot {
         let here = Zone::here();
         let empty = w.input.read(cx).value().trim().is_empty();
         let lines: Vec<AnyElement> = w.lines.iter().enumerate().map(|(i, t)| {
-            let time = if t.all_day { span_of_days(t.start, t.end) } else { span(&here, t.start, t.end) };
+            let odd = !t.unread.is_empty();
+            let time = if odd { String::new() } else if t.all_day { span_of_days(t.start, t.end) } else { span(&here, t.start, t.end) };
             // The place named first, then the other clocks beside the hours.
-            let mut there: Vec<&Zone> = t.zone.iter().chain(&self.cal.zones).filter(|z| !t.all_day && z.offset(t.start) != here.offset(t.start)).collect();
+            let mut there: Vec<&Zone> = t.zone.iter().chain(&self.cal.zones).filter(|z| !odd && !t.all_day && z.offset(t.start) != here.offset(t.start)).collect();
             let mut seen = vec![];
             there.retain(|z| { let o = z.offset(t.start); let new = !seen.contains(&o); seen.push(o); new });
-            let more = there.into_iter().map(|z| span_there(z, t.start, t.end)).chain(t.offered.then(|| t!("The next free half hour. Add a time to choose another").to_string())).collect::<Vec<_>>();
-            let said = format!("{} · {time}{}", if t.title.is_empty() { t!("New event").into() } else { named(&t.title) }, more.iter().map(|m| format!(" · {m}")).collect::<String>());
+            let more = there.into_iter().map(|z| span_there(z, t.start, t.end)).chain((t.offered && !odd).then(|| t!("The next free half hour. Add a time to choose another").to_string())).collect::<Vec<_>>();
+            let said = format!("{}{}{time}{}", if t.title.is_empty() { t!("New event").into() } else { named(&t.title) }, if odd { "" } else { " · " }, more.iter().map(|m| format!(" · {m}")).collect::<String>());
             v_flex().id(("written", i)).role(Role::ListBoxOption).aria_label(said).aria_selected(i == w.at).test_support().px_2().py_1().rounded_md().cursor_pointer().when(i == w.at && w.lines.len() > 1, |d| d.bg(c.accent))
                 .child(h_flex().gap_2().child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(if t.title.is_empty() { t!("New event").into() } else { named(&t.title) })).child(div().flex_none().child(time)))
                 .children(more.into_iter().map(|m| div().text_size(px(12.)).text_color(c.muted_foreground).child(m)))
                 .on_click(cx.listener(move |this, _, window, cx| { if let Some(w) = &mut this.cal.writing { w.at = i } this.keep_written(window, cx) })).into_any_element()
         }).collect();
-        let ask = w.lines.first().and_then(|t| t.ask.clone());
+        let ask = w.lines.first().and_then(|t| if t.unread.is_empty() || t.ask.is_some() { t.ask.clone() } else { Some(which_day(&t.unread)) });
         deferred(div().absolute().bottom(px(14.)).left(self.clocks()).right_0().px_3().flex().justify_center().child(v_flex().id("writing-card").test_support().key_context("NamingEvent TypedEvent").occlude().w_full().max_w(px(520.)).p_2().gap_1().rounded_lg().shadow_lg().border_1().border_color(c.border).bg(c.background)
             .on_action(cx.listener(|this, _: &Forget, window, cx| this.forget_naming(window, cx))).on_action(cx.listener(|this, _: &After, _, cx| this.choose_written(1, cx))).on_action(cx.listener(|this, _: &Before, _, cx| this.choose_written(-1, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

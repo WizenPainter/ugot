@@ -42,7 +42,7 @@ pub struct Settings {
     /// The devices of the server of one account.
     devices: Option<Entity<Devices>>,
     /// Holds the keyboard whenever a field that had it goes away, or no shortcut would work.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     connecting: Option<AiApp>,
     preset: String,
     models: Vec<String>,

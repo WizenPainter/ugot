@@ -87,6 +87,8 @@ pub struct Cal {
     pub changes: u64,
     pub(super) invited: Option<invite::Invited>,
     flown: Option<flights::Flown>,
+    /// The events that are flights: the number and the picture of the airline.
+    flying: Vec<(i64, String, ugot_core::calendar::flights::Logo)>,
     /// How wide the card above a mail was drawn last.
     card: Rc<Cell<Pixels>>,
     /// The event chosen, and when it starts.
@@ -127,7 +129,7 @@ impl Cal {
         let mut zones: Vec<Zone> = ids.iter().filter_map(|id| if id.is_empty() { Some(Zone::here()) } else { Zone::by_id(id) }).take(MOST).collect();
         if zones.is_empty() { zones.push(Zone::here()) }
         let days: i32 = store.setting(DAYS).ok().flatten().filter(|d| (1..=9).contains(d) || *d == month::MONTH).unwrap_or(7);
-        let mut this = Self { zones, days, left: 0., top: habits.work.map_or(7.5, |w| (w.0 as f32 / 60. - 0.5).max(0.)), glide: None, settling: None, area: Default::default(), calendars: vec![], events: vec![], loaded: None, stale: true, changes: 0, invited: None, flown: None, card: Default::default(), chosen: None, drag: None, writing: None, panel: None, pending: None, under: None, copied: None, small: None, asked: None, shades: vec![], follow: None, planned: vec![], tones: (0, vec![]), clock: 56., minute: 0, offer: None, next: ((0, u64::MAX), None), ahead: None };
+        let mut this = Self { zones, days, left: 0., top: habits.work.map_or(7.5, |w| (w.0 as f32 / 60. - 0.5).max(0.)), glide: None, settling: None, area: Default::default(), flying: vec![], calendars: vec![], events: vec![], loaded: None, stale: true, changes: 0, invited: None, flown: None, card: Default::default(), chosen: None, drag: None, writing: None, panel: None, pending: None, under: None, copied: None, small: None, asked: None, shades: vec![], follow: None, planned: vec![], tones: (0, vec![]), clock: 56., minute: 0, offer: None, next: ((0, u64::MAX), None), ahead: None };
         this.left = f64::from(this.first_for(this.today()));
         this
     }
@@ -164,6 +166,7 @@ impl Cal {
         self.events = store.occurrences(a - MS, b + MS)?;
         if !habits::now().declined { self.events.retain(|o| o.answer != Some(ugot_core::calendar::Answer::No)) }
         self.planned = store.planned(a, b)?;
+        self.flying = store.flying(a - 2 * MS, b + 2 * MS)?;
         self.tones.1.clear();
         if let Some((id, start, title)) = self.follow.take() { self.chosen = self.events.iter().find(|o| (o.event_id, o.event.start) == (id, start)).or(self.events.iter().find(|o| o.event.start == start && o.event.title == title)).map(|o| (o.event_id, o.event.start)) }
         Ok(())
@@ -190,7 +193,7 @@ impl Cal {
             let (tone, title) = match &d.what { Hold::Move(o, _) | Hold::Top(o) | Hold::Bottom(o) => (self.tone_of(&o.event), if o.event_id == 0 { titled(&o.event.title) } else { named(&o.event.title) }), Hold::Mail(Planned::Mail { subject, .. }, _) => (self.tone(0), subject.clone().into()), _ => (self.tone(self.home()), t!("New event").into()) };
             return Some(Ghost { start: d.start, end: d.end, all_day: d.all_day, tone, title, o: None })
         }
-        if let Some(w) = &self.writing { return w.lines.get(w.at).map(|t| Ghost { start: t.start, end: t.end, all_day: t.all_day, tone: self.tone(self.home()), title: titled(&t.title), o: None }) }
+        if let Some(w) = &self.writing { return w.lines.get(w.at).filter(|t| t.unread.is_empty()).map(|t| Ghost { start: t.start, end: t.end, all_day: t.all_day, tone: self.tone(self.home()), title: titled(&t.title), o: None }) }
         if let Some(d) = &self.pending { return Some(of(d)) }
         self.panel.as_ref().filter(|p| p.moved()).map(|p| Ghost { title: if p.new { titled(&p.draft.title) } else { named(&p.draft.title) }, o: p.held(), ..of(&p.draft) })
     }
@@ -215,8 +218,12 @@ impl Cal {
 fn first_weekday() -> Weekday {
     if let Some(d) = habits::now().first.and_then(|d| Weekday::try_from(d).ok()) { return d }
     static FIRST: std::sync::OnceLock<Weekday> = std::sync::OnceLock::new();
-    *FIRST.get_or_init(|| week_start(&std::env::var("UGOT_TEST_REGION").ok().filter(|_| cfg!(feature = "driver")).or_else(sys_locale::get_locale).unwrap_or_default()))
+    *FIRST.get_or_init(|| week_start(&region()))
 }
+/// Below a line whose day is not understood.
+fn which_day(odd: &str) -> String { t!("Which day is “{}”? Return opens the details, and there you choose it.", odd) }
+/// Where the user is, as the system says: "de-DE".
+pub fn region() -> String { std::env::var("UGOT_TEST_REGION").ok().filter(|_| cfg!(feature = "driver")).or_else(sys_locale::get_locale).unwrap_or_default() }
 /// The name of a day, from Monday, 0.
 pub(super) fn day_of_week(d: i32) -> String { format::write_there(date(week_of(0, Weekday::Mon) + d).and_time(Default::default()), "%A") }
 pub(super) fn named(title: &str) -> SharedString { words::named(title).into() }
@@ -391,7 +398,7 @@ impl Ugot {
     /// With all there is to say about it.
     fn new_in_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.flight_written(window, cx) { return }
-        let written = self.written();
+        let (written, odd) = (self.written(), self.odd_written());
         if written.is_none() && self.save_panel(window, cx) { return }
         let calendar = self.home_calendar();
         let title = self.cal.writing.take().and_then(|w| w.title.or(Some(w.input.read(cx).value().trim().to_string()))).unwrap_or_default();
@@ -402,7 +409,7 @@ impl Ugot {
             let start = if self.cal.chosen().is_some() || (first..first + self.cal.days).contains(&today) { slot } else { moment(self.cal.zone(), day, 9 * 60) };
             EventDraft { title, ..self.fresh(calendar, start, start + i64::from(typed::usual()) * 60_000, false, self.cal.zone()) }
         });
-        self.open_new(d, window, cx)
+        match odd { Some(odd) => self.open_odd(d, odd, window, cx), None => self.open_new(d, window, cx) }
     }
 
     // ------------------------------------------------------------ typing
@@ -422,7 +429,7 @@ impl Ugot {
                 let Some(w) = &mut this.cal.writing else { return };
                 (w.lines, w.at) = (typed::read(&text, now_ms(), w.slot, None, &Zone::here()), 0);
                 if let Some(f) = flight.filter(|_| w.title.is_none()) { w.lines.insert(0, f) }
-                if let Some(t) = &w.title { for l in w.lines.iter_mut().filter(|l| l.title.is_empty()) { l.title = t.clone() } }
+                if let Some(t) = &w.title { for l in w.lines.iter_mut().filter(|l| l.title.is_empty() || !l.unread.is_empty()) { l.title = t.clone() } }
                 this.show_written(cx)
             }
             InputEvent::PressEnter { .. } => this.keep_written(window, cx),
@@ -432,8 +439,15 @@ impl Ugot {
         cx.notify();
     }
     fn show_written(&mut self, cx: &mut Context<Self>) {
-        if let Some(d) = self.written() { self.cal.show_event(&d, cx) }
+        if let Some(d) = self.written().filter(|_| self.odd_written().is_none()) { self.cal.show_event(&d, cx) }
         cx.notify()
+    }
+    /// The day that was typed and not understood.
+    fn odd_written(&self) -> Option<String> { let w = self.cal.writing.as_ref()?; w.lines.get(w.at).map(|t| t.unread.clone()).filter(|t| !t.is_empty()) }
+    /// With the day marked that has to be chosen.
+    fn open_odd(&mut self, d: EventDraft, odd: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new(d, window, cx);
+        if let Some(p) = &mut self.cal.panel { p.odd[0] = Some(odd) }
     }
     fn written(&self) -> Option<EventDraft> { let w = self.cal.writing.as_ref()?; w.lines.get(w.at).map(|t| self.draft_of(t, self.cal.home())) }
     fn draft_of(&self, t: &typed::Typed, calendar: i64) -> EventDraft { EventDraft { title: t.title.clone(), repeats: t.repeats.clone(), ..self.fresh(calendar, t.start, t.end, t.all_day, &t.zone.clone().unwrap_or_else(Zone::here)) } }
@@ -441,6 +455,7 @@ impl Ugot {
     fn keep_written(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.flight_written(window, cx) { return }
         let Some(d) = self.written() else { return };
+        if self.odd_written().is_some() { return self.new_in_full(window, cx) }
         self.cal.writing = None;
         self.focus.focus(window, cx);
         self.settle_event(Change::Add(d), window, cx)
@@ -452,6 +467,14 @@ impl Ugot {
         let (slot, store) = (self.slot(), self.store.clone());
         let here = Zone::here();
         let line = move |t: typed::Typed| {
+            if !t.unread.is_empty() {
+                let (mut d, odd) = (blank(calendar, t.start, t.end, t.all_day, t.zone.as_ref().unwrap_or(&here)), t.unread);
+                (d.title, d.repeats, d.alerts) = (t.title.clone(), t.repeats, usual::alerts(&store, calendar, t.all_day));
+                return Entry::new("", named(&t.title), { let odd = odd.clone(); move |this, window, cx| {
+                    if this.place != Place::Calendar { this.go_calendar(window, cx) }
+                    if !this.save_panel(window, cx) { this.open_odd(d.clone(), odd.clone(), window, cx) }
+                } }).hint(which_day(&odd))
+            }
             let time = if t.all_day { span_of_days(t.start, t.end) } else { span(&here, t.start, t.end) };
             // The place named, or the other clock beside the hours.
             let there = t.zone.as_ref().or(zones.iter().find(|z| z.offset(t.start) != here.offset(t.start))).filter(|z| !t.all_day && z.offset(t.start) != here.offset(t.start));
@@ -467,7 +490,6 @@ impl Ugot {
             typed: Some(Rc::new(move |text| flights::typed_entry(text).into_iter().chain(typed::read(text, now_ms(), slot, None, &here).into_iter().map(&line)).collect())), ..Default::default() }
     }
     fn date_step(&self) -> Step {
-        let here = self.cal.zone().clone();
         let go = |day: i32| move |this: &mut Ugot, window: &mut Window, cx: &mut Context<Ugot>| {
             if this.place != Place::Calendar { this.run(Cmd::GoCalendar, window, cx) }
             let first = this.cal.first_for(day);
@@ -478,7 +500,7 @@ impl Ugot {
         let today = self.cal.today();
         let entries = [(t!("Today"), today), (t!("Tomorrow"), today + 1), (t!("Next week"), week_of(today, first_weekday()) + 7), (t!("In a month"), today + 30)].into_iter().map(|(l, d)| Entry::new("", l, go(d)).hint(label(d))).collect();
         Step { title: t!("Go to a date").into(), placeholder: t!("24 dec, next friday, in 3 weeks…").into(), entries, only_typed: true,
-            typed: Some(Rc::new(move |text| match typed::day(text, &here) { Some(d) => vec![Entry::new("", label(d), go(d))], None => vec![Entry::text(t!("Not a date I understand yet"))] })), ..Default::default() }
+            typed: Some(Rc::new(move |text| match typed::day(text) { Some(d) => vec![Entry::new("", label(d), go(d))], None => vec![Entry::text(t!("Not a date I understand yet"))] })), ..Default::default() }
     }
 
     // ------------------------------------------------------------- zones

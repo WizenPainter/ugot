@@ -88,7 +88,8 @@ pub(super) fn menu(me: Me) -> impl Fn(PopupMenu, &mut Window, &mut Context<Popup
                     let z = this.cal.zone().clone();
                     let (start, end) = if up { (whole(day), whole(day + 1)) } else { let s = moment(&z, day, minute.div_euclid(30) * 30); (s, s + i64::from(typed::usual()) * 60_000) };
                     let d = this.fresh(calendar, start, end, up, &z);
-                    this.open_new(d, window, cx)
+                    this.open_new(d, window, cx);
+                    if let Some(p) = &mut this.cal.panel { p.placed = true }
                 }));
                 let menu = match paste { Some(label) => menu.item(item(&me, label, Some(Cmd::CalPaste), move |this, window, cx| this.paste_event(Some(Under::Time(day, minute, up)), window, cx))), None => menu };
                 return menu.separator().item(item(&me, t!("Go to today"), Some(Cmd::CalToday), |this, window, cx| this.run(Cmd::CalToday, window, cx)))

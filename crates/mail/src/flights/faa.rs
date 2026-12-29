@@ -5,7 +5,7 @@ use super::{AirportData, Ask, Info};
 use ugot_core::{calendar::flights::{airports::Airport, Busy}, lang};
 
 pub(super) struct Faa;
-static INFO: Info = Info { id: "faa", name: "FAA", base: "https://nasstatus.faa.gov/api/airport-status-information", key: "", site: "https://nasstatus.faa.gov", about: lang::mark("Delays and closures at airports of the USA, but no waiting times at security. It is told nothing about you or your flight.") };
+static INFO: Info = Info { id: "faa", name: "FAA", seller: "", base: "https://nasstatus.faa.gov/api/airport-status-information", key: "", site: "https://nasstatus.faa.gov", about: lang::mark("Delays and closures at airports of the USA, but no waiting times at security. It is told nothing about you or your flight.") };
 
 impl AirportData for Faa {
     fn info(&self) -> &'static Info { &INFO }

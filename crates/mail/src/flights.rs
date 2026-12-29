@@ -11,10 +11,11 @@ mod swedavia;
 use crate::{calendar::{Auth, Web}, Engine, Error, Result, Shared};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use ugot_core::{calendar::flights::{airports, Busy, Flight, Seen, Trip}, lang, now_ms, Event};
+use ugot_core::{calendar::flights::{airports, pass, Busy, Finding, Flight, Known, Seen, Sketch, Trip, Whence}, lang, now_ms, Event};
 use url::Url;
 
-pub(crate) struct Info { pub id: &'static str, pub name: &'static str, /// Where it is asked, before the part that names the flight or airport.
+pub(crate) struct Info { pub id: &'static str, pub name: &'static str, /// Who sells the key, where there are several.
+    pub seller: &'static str, /// Where it is asked, before the part that names the flight or airport.
     pub base: &'static str, /// Where the user gets a key. Empty where none is needed.
     pub key: &'static str, /// Its own page, which has to be linked beside its data.
     pub site: &'static str, /// What it knows and what it is told, for the settings.
@@ -44,6 +45,8 @@ const AIRPORTS: [&dyn AirportData; 2] = [&faa::Faa, &swedavia::Swedavia];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlightService {
     pub id: &'static str, pub name: &'static str,
+    /// One service can be sold by several, each with keys, an address and an id of its own. Empty where there is only one.
+    pub seller: &'static str,
     /// What it knows, and what it is told. Show this before it is turned on.
     pub about: String,
     /// The server that is asked.
@@ -186,7 +189,7 @@ impl Engine {
     pub fn flight_services(&self) -> Vec<FlightService> {
         let s = &self.inner.shared;
         let c = s.chosen();
-        let one = |i: &'static Info, flights: bool, on: bool| FlightService { id: i.id, name: i.name, about: lang::tr(i.about).into(), host: Url::parse(i.base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default(), site: i.site, key_page: (!i.key.is_empty()).then_some(i.key), has_key: !i.key.is_empty() && s.secrets.get(&secret(i.id)).ok().flatten().is_some(), on, flights, trouble: c.trouble.get(i.id).cloned() };
+        let one = |i: &'static Info, flights: bool, on: bool| FlightService { id: i.id, name: i.name, seller: i.seller, about: lang::tr(i.about).into(), host: Url::parse(i.base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default(), site: i.site, key_page: (!i.key.is_empty()).then_some(i.key), has_key: !i.key.is_empty() && s.secrets.get(&secret(i.id)).ok().flatten().is_some(), on, flights, trouble: c.trouble.get(i.id).cloned() };
         FLIGHTS.iter().map(|f| one(f.info(), true, c.flights.as_deref() == Some(f.info().id))).chain(AIRPORTS.iter().map(|a| one(a.info(), false, c.airports.iter().any(|x| x == a.info().id)))).collect()
     }
     /// Only after the user agreed to what [`FlightService::about`] says. `key`: `None` keeps the one that is there, an empty one deletes it.
@@ -207,6 +210,28 @@ impl Engine {
         s.store.set_setting(SETTING, &c)?;
         s.store.emit(Event::Changed);
         Ok(())
+    }
+    /// The service for flights that is on, without a look into the keychain.
+    pub fn flight_service(&self) -> Option<&'static str> { self.inner.shared.flight_service().map(|s| s.info().name) }
+    /// What is known here about the flight of which the user said this much: see [`ugot_core::Store::find_flight`]. Where no mail names that
+    /// day it also reads the boarding passes in the newest mails. Those come from the user's own mail server; nobody else is asked.
+    pub async fn find_flight(&self, said: Sketch, but: Option<i64>) -> Result<Finding> {
+        let (shared, engine, now) = (self.inner.shared.clone(), self.clone(), now_ms());
+        let (store, what) = (shared.store.clone(), said.clone());
+        let found = self.spawn(async move { tokio::task::block_in_place(|| store.find_flight(&what, but, now)).map_err(Error::from) }).await?;
+        if matches!(found, Finding::Sure(_) | Finding::Here | Finding::Off(_)) { return Ok(found) }
+        let passes = shared.store.passes_in_mail(now - 120 * 24 * 60 * MIN, 8)?;
+        // One that cannot be fetched is not worth waiting for.
+        let read = self.spawn(async move {
+            let end = tokio::time::Instant::now() + Duration::from_secs(12);
+            for (message, part) in passes {
+                let Ok(Ok(file)) = tokio::time::timeout_at(end, engine.attachment(message, part)).await else { continue };
+                let Some(flight) = pass::read(&file, now) else { continue };
+                if flight.fits(&said) && flight.day.is_some_and(|d| said.day.is_some() || d * 24 * 60 * MIN >= now - 24 * 60 * MIN) { return Ok(Some(Known { flight, whence: Whence::Pass { message } })) }
+            }
+            Ok(None)
+        }).await?;
+        Ok(match read { Some(k) => Finding::Sure(vec![k]), None => found })
     }
     /// The flights with this number on that day, counted from 1970, where they depart. Several when it has more than one leg.
     /// None is no error: far ahead or after a mistyped number there are none, and the user fills in the rest.

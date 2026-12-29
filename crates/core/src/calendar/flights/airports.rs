@@ -62,7 +62,11 @@ pub fn border(a: &Airport, b: &Airport) -> bool {
     a.country != b.country && !(SCHENGEN.contains(&a.country) && SCHENGEN.contains(&b.country))
 }
 
-pub fn airline(code: &str) -> Option<&'static str> { include_str!("airlines.tsv").lines().filter_map(|l| l.split_once('\t')).find(|l| l.0 == code).map(|l| l.1) }
+/// Code, name, and the colour where there is one.
+fn airlines() -> impl Iterator<Item = (&'static str, &'static str, Option<&'static str>)> { include_str!("airlines.tsv").lines().filter_map(|l| { let mut l = l.split('\t'); Some((l.next()?, l.next()?, l.next())) }) }
+pub fn airline(code: &str) -> Option<&'static str> { airlines().find(|l| l.0 == code).map(|l| l.1) }
+/// As 0xRRGGBB.
+pub(super) fn colour(code: &str) -> Option<u32> { airlines().find(|l| l.0 == code).and_then(|l| u32::from_str_radix(l.2?, 16).ok()) }
 /// "LH 0506", or "506" with "LH" beside it, as "LH506".
 pub fn number(raw: &str, airline: &str) -> Option<String> {
     let clean = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.' | '/')).collect::<String>().to_ascii_uppercase();
@@ -89,7 +93,8 @@ mod tests {
         assert_eq!(all().len(), include_str!("airports.tsv").lines().count());
         for w in all().windows(2) { assert!(w[0].code < w[1].code) }
         for a in all() { assert!(a.code.len() == 3 && a.country.len() == 2 && zone(a.zone).is_some() && a.at.0.abs() <= 90. && a.at.1.abs() <= 180., "{a:?}") }
-        for l in include_str!("airlines.tsv").lines() { let (c, n) = l.split_once('\t').unwrap(); assert!(c.len() == 2 && !n.is_empty(), "{l}") }
+        for (c, n, x) in airlines() { assert!(c.len() == 2 && !n.is_empty() && x.is_none_or(|x| x.len() == 6 && colour(c).is_some()), "{c}") }
+        assert_eq!(airlines().count(), include_str!("airlines.tsv").lines().count());
         for (c, z) in [("FRA", "Europe/Berlin"), ("JFK", "America/New_York"), ("PVR", "America/Mexico_City"), ("CUN", "America/Cancun"), ("URC", "Asia/Shanghai"), ("PHX", "America/Phoenix"), ("KEF", "Atlantic/Reykjavik"), ("LPA", "Atlantic/Canary"), ("BNE", "Australia/Brisbane")] { assert_eq!(airport(c).unwrap().zone, z, "{c}") }
         assert!(airport("XXQ").is_none() && airport("").is_none());
     }

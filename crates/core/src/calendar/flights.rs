@@ -4,6 +4,8 @@
 //! Every time that is worked out here is a recommendation with its reasons, never a promise.
 
 pub mod airports;
+pub mod badge;
+pub mod find;
 pub mod live;
 pub mod mail;
 pub mod pass;
@@ -16,6 +18,8 @@ use crate::{Error, Result};
 use airports::{airport, distance, Airport};
 use serde::{Deserialize, Serialize};
 
+pub use badge::Logo;
+pub use find::{Finding, Known, Whence};
 pub use live::{Busy, Live, Queue, Seen, Status};
 pub use mail::{Hint, Said};
 pub use plan::{connection, plan, Ask, Choices, Connection, Luggage, Plan, Reason};
@@ -32,6 +36,9 @@ pub use store::{Offer, OfferState, Part, Trip, Wish};
     flight_choices(&Flight, &others) -> Result<Choices>         what to begin with: a connecting flight has no way to the airport
     flight_plan(&Flight, &Choices) -> Result<Plan>              for the question about the airport, again after each click; changes nothing
     add_flight(calendar_id, &Flight, &Choices, mail) -> Result<(i64, EventUndo)>
+
+    find_flight(&said, but, now) -> Result<Finding>               "Fill this in": from mail and the calendar, reads much, asks nobody
+    Sketch::under(&said), Sketch::on(day)                       what was typed counts more; a proposal for another day
 
    In mail
     flights_in(message_id) -> Result<Vec<Offer>>                above an open mail, like an invitation; changes nothing
@@ -83,6 +90,8 @@ pub struct Flight {
     #[serde(default)] pub seat: String,
     /// Where to check in, and where the luggage comes.
     #[serde(default)] pub desk: String, #[serde(default)] pub belt: String,
+    /// The picture on the boarding pass, for [`badge`].
+    #[serde(default, skip_serializing_if = "Logo::is_empty")] pub logo: Logo,
 }
 impl Flight {
     pub fn airline(&self) -> Option<&'static str> { self.number.get(..2).and_then(airports::airline) }
@@ -96,7 +105,7 @@ impl Flight {
     /// To change it in the same fields in which one is made.
     pub fn sketch(&self) -> Sketch {
         let ((day, leaves), (lands_on, lands)) = (self.leaves_at(), self.lands_at());
-        Sketch { number: self.number.clone(), from: self.from.clone(), to: self.to.clone(), day: Some(day), leaves: Some(leaves), lands: Some(lands), lands_on: Some(lands_on), boards: self.boards, code: self.code.clone(), travellers: self.travellers.clone(), seat: self.seat.clone(), unsure: false }
+        Sketch { number: self.number.clone(), from: self.from.clone(), to: self.to.clone(), day: Some(day), leaves: Some(leaves), lands: Some(lands), lands_on: Some(lands_on), boards: self.boards, code: self.code.clone(), travellers: self.travellers.clone(), seat: self.seat.clone(), unsure: false, logo: self.logo.clone(), unread: String::new() }
     }
     fn checked(&self) -> Result<Self> {
         let mut f = self.clone();
@@ -119,7 +128,10 @@ pub struct Sketch { pub number: String, pub from: Stop, pub to: Stop, pub day: O
     /// Without it, it is the first day on which that can be.
     pub lands_on: Option<i64>, pub boards: Option<i64>, pub code: String, pub travellers: Vec<String>, pub seat: String,
     /// The mail gives a time in another time zone than that of the airport. The user should compare it with the booking.
-    pub unsure: bool }
+    pub unsure: bool,
+    #[serde(skip_serializing_if = "Logo::is_empty")] pub logo: Logo,
+    /// Typed as the day, it seems, and not understood. Then the user has to say the day before anything is done with it.
+    #[serde(skip)] pub unread: String }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missing { Number, From, To, Day, Leaves, Lands }
 impl Sketch {
@@ -135,7 +147,7 @@ impl Sketch {
         // No airliner is faster than that, so an arrival that would need it is on the next day.
         let least = (distance(a, b) / 1150. * 60.) as i64;
         let arrives = match self.lands_on { Some(d) => moment(d, lands, &self.to), None => (day - 1..=day + 2).filter_map(|d| moment(d, lands, &self.to)).find(|t| (t - departs) / 60_000 >= least.max(1)) }.ok_or_else(bad)?;
-        Flight { number: self.number.clone(), from: self.from.clone(), to: self.to.clone(), departs, arrives, boards: self.boards.filter(|b| (0..=6 * 3_600_000).contains(&(departs - b))), code: self.code.clone(), travellers: self.travellers.clone(), seat: self.seat.clone(), desk: String::new(), belt: String::new() }.checked()
+        Flight { number: self.number.clone(), from: self.from.clone(), to: self.to.clone(), departs, arrives, boards: self.boards.filter(|b| (0..=6 * 3_600_000).contains(&(departs - b))), code: self.code.clone(), travellers: self.travellers.clone(), seat: self.seat.clone(), desk: String::new(), belt: String::new(), logo: self.logo.clone() }.checked()
     }
 }
 

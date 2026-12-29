@@ -1,9 +1,12 @@
 //! Times as people type them: "tomorrow 9", "in 3 hours", "fri", "24 dec 14:30",
 //! and with a place: "tomorrow morning singapore time", "fri 9am PST".
 
+mod dates;
 mod words;
+pub use dates::{set_region, Where};
 use crate::format::local;
 use crate::zones::{self, Zone};
+use dates::Order;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 
 /// When a morning begins: for the user's own list, and for mail to someone at work.
@@ -17,7 +20,9 @@ pub struct When { pub at: i64, /// Where the clock hangs, if a place was named.
     pub ask: Option<String> }
 
 /// All that was typed can mean; nothing when it is not understood. `theirs`: whose time "their time" is.
-pub fn find(typed: &str, now: i64, theirs: Option<&Zone>, morning: u32) -> Vec<When> {
+pub fn find(typed: &str, now: i64, theirs: Option<&Zone>, morning: u32) -> Vec<When> { let mut all = find_any(typed, now, theirs, morning); all.retain(|w| w.at > now); all }
+/// Also a day that is over, if its year was said.
+pub fn find_any(typed: &str, now: i64, theirs: Option<&Zone>, morning: u32) -> Vec<When> {
     let text = english(typed);
     let w: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
     if let Some(at) = at_home(&w, now, morning) { return vec![When { at, zone: None, ask: None }] }
@@ -46,10 +51,25 @@ pub fn find(typed: &str, now: i64, theirs: Option<&Zone>, morning: u32) -> Vec<W
 /// In the user's own time. Always ahead of `now`; `None` when it is not a time, or one that is over.
 pub fn parse(typed: &str, now: i64) -> Option<i64> {
     let text = english(typed);
-    at_home(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>(), now, EARLY)
+    at_home(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>(), now, EARLY).filter(|t| *t > now)
 }
-/// The same with a morning of one's choice.
+/// The same with a morning of one's choice, and also a day that is over if its year was said.
 pub fn parse_from(typed: &str, now: i64, morning: u32) -> Option<i64> { let text = english(typed); at_home(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>(), now, morning) }
+/// The day that is meant where only a day is asked for: "24 dec", "25.1.2027", "in 2 weeks". Nothing that names an hour, and nothing that
+/// could be another day as well.
+pub fn day(typed: &str, now: i64, at: Where) -> Option<NaiveDate> { let text = english(typed); day_from(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>(), local(now).date_naive(), at, dates::order()) }
+fn day_from(w: &[&str], today: NaiveDate, at: Where, order: Order) -> Option<NaiveDate> {
+    let w = bare(w);
+    if let Some((n, unit)) = counted(&w) {
+        let days = match unit { "d" | "day" | "days" => 1, "w" | "week" | "weeks" => 7, "month" | "months" => 30, _ => 0 };
+        if days > 0 { return today.checked_add_signed(Duration::days(n * days)) }
+    }
+    let s = sense(&w, today, false, EARLY, at, order)?;
+    // "Fri" on a Friday is the next one.
+    s.day.filter(|_| s.clock.is_none() || s.weekend).map(|d| if !s.fixed && d == today { d + Duration::days(7) } else { d })
+}
+/// These one or two words were meant as a day, even if there is none like that.
+pub fn meant_as_day(words: &str) -> bool { let t = english(words); dates::meant(&t.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>()) }
 /// When today began.
 pub fn midnight(now: i64) -> i64 { let d = local(now).date_naive().and_time(NaiveTime::MIN); Local.from_local_datetime(&d).earliest().map_or(now, |t| t.timestamp_millis()) }
 fn at_home(w: &[&str], now: i64, morning: u32) -> Option<i64> {
@@ -100,15 +120,12 @@ fn month(w: &str) -> Option<u32> {
     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"].iter().position(|d| starts(w, d)).map(|m| m as u32 + 1)
 }
 
-/// `n`: what the clock shows there now. `ms`: the moment at which it shows a time.
-fn parse_at(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -> Option<i64>, morning: u32) -> Option<i64> {
-    let at = w.contains(&"at");
-    let w: Vec<&str> = w.iter().copied().filter(|w| !matches!(*w, "at" | "on" | "this" | "oclock" | "o'clock" | "the")).collect();
-    if w.is_empty() { return None }
-    if let Some(t) = span(&w, now, n, ms, morning) { return (t > now).then_some(t) }
-
-    let (mut day, mut clock, mut fixed, mut i) = (None::<NaiveDate>, None, false, 0);
-    let today = n.date();
+fn bare<'a>(w: &[&'a str]) -> Vec<&'a str> { w.iter().copied().filter(|w| !matches!(*w, "at" | "on" | "this" | "oclock" | "o'clock" | "the")).collect() }
+struct Sense { day: Option<NaiveDate>, clock: Option<NaiveTime>, /// Not only the name of a weekday.
+    fixed: bool, year: bool, weekend: bool }
+/// What the words say, or nothing if one of them says nothing.
+fn sense(w: &[&str], today: NaiveDate, at: bool, morning: u32, place: Where, order: Order) -> Option<Sense> {
+    let (mut day, mut clock, mut fixed, mut year, mut dated, mut weekend, mut named, mut i) = (None::<NaiveDate>, None, false, false, false, false, None, 0);
     let ahead = |d: i64| (d - today.weekday().num_days_from_monday() as i64).rem_euclid(7);
     while i < w.len() {
         let next = w.get(i + 1).copied().unwrap_or("");
@@ -118,16 +135,33 @@ fn parse_at(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -
         else if day.is_none() && w[i] == "overmorrow" { (day, fixed) = (Some(today + Duration::days(2)), true) }
         else if day.is_none() && w[i] == "next" && next == "week" { (day, fixed, used) = (Some(today + Duration::days(match ahead(0) { 0 => 7, d => d })), true, 2) }
         else if day.is_none() && w[i] == "next" && weekday(next).is_some() { let d = ahead(weekday(next)?); (day, fixed, used) = (Some(today + Duration::days(if d == 0 { 7 } else { d })), true, 2) }
-        else if day.is_none() && w[i] == "weekend" { (day, fixed) = (Some(today + Duration::days(match ahead(5) { 0 => 7, d => d })), true); clock = clock.or(NaiveTime::from_hms_opt(9, 0, 0)) }
+        else if day.is_none() && w[i] == "weekend" { (day, fixed, weekend) = (Some(today + Duration::days(match ahead(5) { 0 => 7, d => d })), true, clock.is_none()); clock = clock.or(NaiveTime::from_hms_opt(9, 0, 0)) }
         // "Next mon in the morning".
         else if w[i] == "in" && next == "morning" { clock = Some(time("morning", true, morning)?); used = 2 }
-        else if let (None, Some(d)) = (day, weekday(w[i])) { day = Some(today + Duration::days(ahead(d))) }
-        else if let (None, Some((d, two))) = (day, date(w[i], next, today)) { (day, fixed) = (Some(d), true); used = 1 + two as usize }
+        // "El 25 de enero"
+        else if w[i] == "el" && next.starts_with(|c: char| c.is_ascii_digit()) && !fixed {}
+        // Beside a date its weekday is only checked below.
+        else if let (None, Some(d), true) = (named, weekday(w[i]), day.is_none() || year || fixed) { named = Some(d); if day.is_none() { day = Some(today + Duration::days(ahead(d))) } }
+        else if let (false, Some(f)) = (fixed, dates::at_the_start(&w[i..], today, place, order)) { (day, fixed, used, year, dated) = (Some(f.day), true, f.used, f.year, true) }
+        // "Tue 25 Jan 2028" where the weekday comes in between, as in Japan.
+        else if let (Some(d), false, true, Some(y)) = (day, year, dated, dates::year(w[i])) { (day, year) = (Some(NaiveDate::from_ymd_opt(y, d.month(), d.day())?), true) }
         else if let (None, Some(t)) = (clock, time(w[i], day.is_some() || at, morning)) { clock = Some(t) }
         else if clock.is_none() && day.is_none() && w[i].chars().all(|c| c.is_ascii_digit()) && w.len() > i + 1 { clock = Some(time(w[i], true, morning)?) }
         else { return None }
         i += used;
     }
+    if named.is_some_and(|n| day.is_some_and(|d| i64::from(d.weekday().num_days_from_monday()) != n)) { return None }
+    Some(Sense { day, clock, fixed, year, weekend })
+}
+
+/// `n`: what the clock shows there now. `ms`: the moment at which it shows a time.
+fn parse_at(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -> Option<i64>, morning: u32) -> Option<i64> {
+    let at = w.contains(&"at");
+    let w = bare(w);
+    if w.is_empty() { return None }
+    if let Some(t) = span(&w, now, n, ms, morning) { return (t > now).then_some(t) }
+    let today = n.date();
+    let Sense { day, clock, fixed, year, .. } = sense(&w, today, at, morning, Where::Event, dates::order())?;
     let ms = |d: NaiveDate| ms(d.and_time(clock.or(NaiveTime::from_hms_opt(morning, 0, 0))?));
     let t = match day {
         // Only a time: today, or tomorrow if that has passed.
@@ -136,22 +170,24 @@ fn parse_at(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -
         // "Fri" on a Friday means the next one, unless a time later today was given.
         Some(d) => ms(d).filter(|t| *t > now && (d != today || clock.is_some())).or_else(|| ms(d + Duration::days(7))),
     }?;
-    (t > now && t < now + 5 * 366 * 86_400_000).then_some(t)
+    (year || t > now && t < now + 5 * 366 * 86_400_000).then_some(t)
 }
 
-/// "in 3 hours", "2d", "in a week".
-fn span(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -> Option<i64>, early: u32) -> Option<i64> {
-    let w = if w[0] == "in" { &w[1..] } else { w };
+/// "in 3 hours", "2d", "in a week": how many of what.
+fn counted<'a>(w: &[&'a str]) -> Option<(i64, &'a str)> {
+    let w = if *w.first()? == "in" { &w[1..] } else { w };
     let first = *w.first()?;
     let cut = first.find(|c: char| !c.is_ascii_digit()).unwrap_or(first.len());
-    let (count, unit) = match (first, w.len()) {
-        ("a" | "an" | "one", 2) => (1, w[1]),
-        (_, 1) if cut > 0 && cut < first.len() => (first[..cut].parse().ok()?, &first[cut..]),
-        (_, 2) if cut == first.len() => (first.parse().ok()?, w[1]),
-        _ => return None,
-    };
+    match (first, w.len()) {
+        ("a" | "an" | "one", 2) => Some((1, w[1])),
+        (_, 1) if cut > 0 && cut < first.len() => Some((first[..cut].parse().ok()?, &first[cut..])),
+        (_, 2) if cut == first.len() => Some((first.parse().ok()?, w[1])),
+        _ => None,
+    }.filter(|c| (1..=2000).contains(&c.0))
+}
+fn span(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -> Option<i64>, early: u32) -> Option<i64> {
+    let (count, unit) = counted(w)?;
     let morning = |days: i64| ms((n.date() + Duration::days(days)).and_hms_opt(early, 0, 0)?);
-    if !(1..=2000).contains(&count) { return None }
     match unit {
         "m" | "min" | "mins" | "minute" | "minutes" => Some(now + count * 60_000),
         "h" | "hr" | "hrs" | "hour" | "hours" => Some(now + count * 3_600_000),
@@ -160,15 +196,6 @@ fn span(w: &[&str], now: i64, n: NaiveDateTime, ms: &dyn Fn(NaiveDateTime) -> Op
         "month" | "months" => morning(count * 30),
         _ => None,
     }
-}
-
-/// "24 dec", "dec 24" or "2027-01-05". Says whether it took both words.
-fn date(a: &str, b: &str, today: NaiveDate) -> Option<(NaiveDate, bool)> {
-    if let Ok(d) = NaiveDate::parse_from_str(a, "%Y-%m-%d") { return Some((d, false)) }
-    let number = |s: &str| s.trim_end_matches(['.', 's', 't', 'n', 'd', 'r', 'h']).parse::<u32>().ok();
-    let (d, m) = match (number(a), month(b)) { (Some(d), Some(m)) => (d, m), _ => (number(b)?, month(a)?) };
-    let this = NaiveDate::from_ymd_opt(today.year(), m, d);
-    Some((this.filter(|d| *d >= today).or_else(|| NaiveDate::from_ymd_opt(today.year() + 1, m, d))?, true))
 }
 
 #[cfg(test)]

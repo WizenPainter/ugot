@@ -95,7 +95,9 @@ pub fn eastern(typed: &str) -> String {
     // "下午" stands before the time that it belongs to, or alone.
     let settle = |half: &mut Option<&str>, out: &mut Vec<String>| if let Some(h) = half.take() { out.push(match h { "AM" => "morning", "PM" => "afternoon", h => h.trim_start_matches("PM ") }.into()) };
     while !s.is_empty() {
-        if let Some(r) = first(s, &[" ", ",", "，", "、", "的", "の", "に", "へ", "에 ", "在", "于"]) { s = r; continue }
+        // "(火)"
+        if let Some((d, r)) = first(s, &["(", "（"]).and_then(|r| { let c = r.chars().next()?; let d = "月火水木金土日".chars().position(|x| x == c).or_else(|| "월화수목금토일".chars().position(|x| x == c))?; Some((d, first(&r[c.len_utf8()..], &[")", "）"])?)) }) { settle(&mut half, &mut out); out.push(DAYS[d].into()); s = r; continue }
+        if let Some(r) = first(s, &[" ", ",", "，", "、", "(", ")", "（", "）", "的", "の", "に", "へ", "에 ", "在", "于"]) { s = r; continue }
         if let Some(len) = crate::zones::at_the_start(s) { settle(&mut half, &mut out); out.push(s[..len].into()); s = first(&s[len..], &["时间", "時間", " 시간", "시간"]).unwrap_or(&s[len..]); continue }
         if let Some((d, r)) = first(s, NEXT).and_then(|r| weekday(r).or_else(|| first(r, &["週の", "週", "주 ", "주"]).and_then(weekday))) { settle(&mut half, &mut out); out.push(format!("next {}", DAYS[d])); s = r; continue }
         if let Some(r) = first(s, &["下周末", "下週末"]) { out.push("next saturday".into()); s = r; continue }
@@ -109,6 +111,10 @@ pub fn eastern(typed: &str) -> String {
         if let Some((d, r)) = weekday(s) { settle(&mut half, &mut out); out.push(DAYS[d].into()); s = r; continue }
         if let Some((n, len)) = number(s) {
             let r = &s[len..];
+            // "2027年1月25日"
+            if let Some((y, r)) = first(r, &["年", "년"]).filter(|_| (1900..2200).contains(&n)).map(|r| (n, r.trim_start())) {
+                if let Some((m, d, r)) = number(r).and_then(|(m, len)| { let r = first(&r[len..], &["月", "월"])?.trim_start(); let (d, len) = number(r)?; Some((m, d, first(&r[len..], &["日", "号", "號", "일"])?)) }).filter(|x| (1..=12).contains(&x.0)) { settle(&mut half, &mut out); out.push(format!("{d} {} {y}", MONTHS[m as usize - 1])); s = r; continue }
+            }
             // "12月24日"
             if let Some((m, r)) = first(r, &["月", "월"]).and_then(|r| { let r = r.trim_start(); let (d, len) = number(r)?; Some((d, first(&r[len..], &["日", "号", "號", "일"])?)) }).filter(|_| (1..=12).contains(&n)) { out.push(format!("{m} {}", MONTHS[n as usize - 1])); s = r; continue }
             if let Some((unit, r)) = SPANS.iter().find_map(|(u, e)| Some((*e, first(r.trim_start().strip_prefix(u)?, LATER)?))) { out.push(format!("in {n} {unit}")); s = r; continue }
