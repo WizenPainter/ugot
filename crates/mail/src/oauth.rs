@@ -52,6 +52,8 @@ pub struct Services { pub google: Service, pub microsoft: Service,
     /// Sends for Microsoft mailboxes that may not use SMTP.
     pub graph_send: String,
     pub google_calendar: String, pub graph_calendar: String,
+    /// Other addresses for services about flights, by their id. Only for tests.
+    pub flight_data: std::collections::HashMap<&'static str, String>,
     /// Shared calendars may come from this computer. Only for tests.
     pub any_address: bool,
     pub system: crate::calendar::system::System,
@@ -70,7 +72,7 @@ impl Default for Services {
             },
             outlook_smtp: ep("smtp-mail.outlook.com", 587, Security::StartTls),
             graph_send: "https://graph.microsoft.com/v1.0/me/sendMail".into(),
-            google_calendar: "https://www.googleapis.com/calendar/v3/".into(), graph_calendar: "https://graph.microsoft.com/v1.0/me/".into(), any_address: false, system: Default::default(),
+            google_calendar: "https://www.googleapis.com/calendar/v3/".into(), graph_calendar: "https://graph.microsoft.com/v1.0/me/".into(), flight_data: Default::default(), any_address: false, system: Default::default(),
             pace: Default::default(),
         }
     }

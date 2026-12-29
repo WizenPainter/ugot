@@ -1,12 +1,13 @@
 //! Changes of events, and their guests: nobody hears about one unless the user pressed the button that says so. Every way of adding,
 //! changing, deleting and undoing goes through here, on every device: [`question`], then [`keep`] with the answer, and [`undo`].
 
-use super::{words::{guest_name, listed, named, span, span_of_days, time_of}, EventDraft, EventUndo, Guest, GuestMail, Occurrence, Origin, Scope, store::Leaves};
-use crate::{who, zones::{self, Zone}, Draft, Result, Store};
+use super::{flights::{airports::shown, Part, Trip, Wish}, words::{guest_name, listed, named, span, span_of_days, time_of}, EventDraft, EventUndo, Guest, GuestMail, Occurrence, Origin, Scope, store::Leaves};
+use crate::{who, zones::{self, Zone}, Draft, Error, Result, Store};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
-pub enum Change { Add(EventDraft), Set(Box<Occurrence>, Scope, EventDraft), Remove(Box<Occurrence>, Scope) }
+pub enum Change { Add(EventDraft), Set(Box<Occurrence>, Scope, EventDraft), Remove(Box<Occurrence>, Scope), /// Of a trip, with all events that belong to it.
+    Flight(i64, Wish) }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Told { Nobody, /// The service of the calendar mails them.
     Service, /// The user gets a mail to send.
@@ -30,12 +31,29 @@ fn matters(a: &EventDraft, b: &EventDraft) -> bool {
     let who = |d: &EventDraft| d.guests.iter().map(|g| g.email.to_lowercase()).collect::<HashSet<_>>();
     (&a.title, a.start, a.end, a.all_day, (&a.zone, &a.end_zone), &a.place, &a.notes, &a.repeats, a.calendar_id) != (&b.title, b.start, b.end, b.all_day, (&b.zone, &b.end_zone), &b.place, &b.notes, &b.repeats, b.calendar_id) || who(a) != who(b)
 }
-/// Who can mail them, the calendar whose service that is, and whom, if anybody would want to know.
-fn hearing(store: &Store, c: &Change, online: Option<bool>) -> Result<(GuestMail, i64, Vec<Guest>)> {
+fn trip(s: &Store, id: i64) -> Result<Trip> { s.trip(id)?.ok_or_else(|| Error::Invalid(t!("That flight is gone").into())) }
+fn event_of(t: &Trip) -> i64 { t.events.iter().find(|e| e.0 == Part::Fly).map_or(0, |e| e.1) }
+/// Whose event it is that a question is about.
+fn name(s: &Store, c: &Change) -> Result<String> {
+    Ok(match c { Change::Add(d) => named(&d.title).to_string(), Change::Set(o, ..) | Change::Remove(o, _) => named(&o.event.title).to_string(), Change::Flight(id, _) => shown(&trip(s, *id)?.flight.number) })
+}
+/// Who can mail them, the calendar whose service that is, and whom, if anybody would want to know. Of a trip, all that would change is meant.
+fn hearing(store: &Store, c: &Change, online: Option<bool>, along: &[i64]) -> Result<(GuestMail, i64, Vec<Guest>)> {
+    let (mut mode, calendar, mut all) = hearing_one(store, c, online)?;
+    for id in along {
+        let guests = store.guests_ready(*id)?;
+        if guests.is_empty() { continue }
+        match (mode, store.guest_mail(calendar, Some(*id))?) { (_, GuestMail::Always) => mode = GuestMail::Always, (GuestMail::Ugot, m) => mode = m, _ => {} }
+        for g in guests { if !all.iter().any(|x| x.email.eq_ignore_ascii_case(&g.email)) { all.push(g) } }
+    }
+    Ok((mode, calendar, all))
+}
+fn hearing_one(store: &Store, c: &Change, online: Option<bool>) -> Result<(GuestMail, i64, Vec<Guest>)> {
     let accounts = store.accounts()?;
     let new = |d: &EventDraft| d.guests.iter().filter(|g| !g.organizer && !who::is_me(&g.email, &accounts)).cloned().collect::<Vec<_>>();
     Ok(match c {
         Change::Add(d) => (store.guest_mail(d.calendar_id, None)?, d.calendar_id, new(d)),
+        Change::Flight(id, _) => (GuestMail::Ugot, trip(store, *id)?.calendar_id, vec![]),
         Change::Remove(o, _) => (store.guest_mail(o.event.calendar_id, Some(o.event_id))?, o.event.calendar_id, store.guests_ready(o.event_id)?),
         Change::Set(o, _, d) => {
             let mut from = o.event.calendar_id;
@@ -51,42 +69,56 @@ fn hearing(store: &Store, c: &Change, online: Option<bool>) -> Result<(GuestMail
 }
 /// The user goes out of somebody else's series, for one time or for all that follow.
 fn leaves(s: &Store, c: &Change) -> Result<Option<Leaves>> {
-    match c { Change::Remove(o, scope) => s.leaves(o.event_id, o.original_start, *scope, None), Change::Set(o, scope, d) => s.leaves(o.event_id, o.original_start, *scope, Some(&d.repeats)), Change::Add(_) => Ok(None) }
+    match c { Change::Remove(o, scope) => s.leaves(o.event_id, o.original_start, *scope, None), Change::Set(o, scope, d) => s.leaves(o.event_id, o.original_start, *scope, Some(&d.repeats)), Change::Add(_) | Change::Flight(..) => Ok(None) }
 }
 /// macOS lets no app invite anybody, so a meeting that is made anew would be without its guests.
 fn no_way_back() -> &'static str { t!("Undo cannot bring it back, because macOS lets no app invite its guests again.") }
 fn more_mails() -> &'static str { t!("Some times of this series were moved or deleted, so they may get more than one mail.") }
-fn gone_for_good(s: &Store, c: &Change) -> bool { if let Change::Remove(o, scope) = c { s.gone_for_good(o.event_id, o.original_start, *scope).unwrap_or(false) } else { false } }
+fn gone_for_good(s: &Store, c: &Change, along: &[i64]) -> bool {
+    let gone = |id, t, scope| s.gone_for_good(id, t, scope).unwrap_or(false);
+    let rest = || along.iter().any(|id| gone(*id, 0, Scope::All));
+    match c { Change::Remove(o, scope) => gone(o.event_id, o.original_start, *scope) || of_flight(s, c).is_some() && rest(), Change::Flight(_, Wish::Remove) => rest(), _ => false }
+}
+/// How many events go with a flight that is deleted.
+fn of_flight(s: &Store, c: &Change) -> Option<usize> {
+    let t = match c { Change::Flight(id, Wish::Remove) => s.trip(*id), Change::Remove(o, scope) if o.event.repeats.is_empty() || *scope == Scope::All => s.trip_of(o.event_id).map(|t| t.filter(|t| event_of(t) == o.event_id)), _ => return None }.ok().flatten()?;
+    Some(t.events.len() - 1)
+}
 
 /// The guests that a change is about, and what to ask before it is kept. Without a question nobody would hear of it: keep it with [`Told::Nobody`].
 pub fn question(store: &Store, c: &Change) -> Result<(Vec<Guest>, Option<Question>)> { question_online(store, c, None) }
 /// The same where the calendar's service has to make an online meeting, or take it off.
 pub fn question_online(store: &Store, c: &Change, online: Option<bool>) -> Result<(Vec<Guest>, Option<Question>)> {
-    let (guests, q) = about_guests(store, c, online)?;
-    let Some(open) = opens(store, c)? else { return Ok((guests, q)) };
+    let along = store.along(c)?;
+    let (guests, q) = about_guests(store, c, online, &along)?;
+    let Some(open) = opens(store, c, &along)? else { return Ok((guests, q)) };
     let q = match (q, c) {
         (Some(q), _) => Question { text: format!("{open} {}", q.text), ..q },
         (None, Change::Set(o, ..)) => Question { title: t!("Change {}?", named(&o.event.title)), text: open, ways: vec![(t!("Move"), Told::Nobody)] },
         (None, Change::Add(d)) => Question { title: named(&d.title).to_string(), text: open, ways: vec![(t!("Add"), Told::Nobody)] },
-        (None, Change::Remove(..)) => return Ok((guests, None)),
+        (None, Change::Remove(..) | Change::Flight(..)) => return Ok((guests, None)),
     };
     Ok((guests, Some(q)))
 }
 /// What to say before a private event goes into a calendar that cannot keep it private.
-fn opens(store: &Store, c: &Change) -> Result<Option<String>> {
-    let to = match c { Change::Add(d) | Change::Set(_, _, d) => d, Change::Remove(..) => return Ok(None) };
+fn opens(store: &Store, c: &Change, along: &[i64]) -> Result<Option<String>> {
+    let to = match c { Change::Add(d) | Change::Set(_, _, d) => d, Change::Remove(..) | Change::Flight(..) => return Ok(None) };
     let Some(k) = store.calendars()?.into_iter().find(|k| k.id == to.calendar_id).filter(|k| !super::edit::keeps(k.origin).private) else { return Ok(None) };
     // Whoever made it public in the same breath knows.
-    let private = to.private || match c { Change::Set(o, scope, d) => d.calendar_id != o.event.calendar_id && d.private == o.event.private && store.hides(o, *scope)?, _ => false };
+    let private = to.private || match c { Change::Set(o, scope, d) => d.calendar_id != o.event.calendar_id && d.private == o.event.private && store.hides(o, *scope)?, _ => false }
+        // The rest of a trip goes along.
+        || matches!(c, Change::Set(o, _, d) if d.calendar_id != o.event.calendar_id) && along.iter().any(|id| store.is_hidden(*id).unwrap_or(true));
     Ok(private.then(|| t!("The calendar {} cannot keep an event private, so whoever can see that calendar can read this one.", k.name)))
 }
-fn about_guests(store: &Store, c: &Change, online: Option<bool>) -> Result<(Vec<Guest>, Option<Question>)> {
-    let (mode, calendar, guests) = hearing(store, c, online)?;
-    let last = gone_for_good(store, c);
+fn about_guests(store: &Store, c: &Change, online: Option<bool>, along: &[i64]) -> Result<(Vec<Guest>, Option<Question>)> {
+    let (mode, calendar, guests) = hearing(store, c, online, along)?;
+    let last = gone_for_good(store, c, along);
+    let name = name(store, c)?;
+    let more = of_flight(store, c).filter(|n| *n > 0).map(|n| n!(n, "The {n} event that belongs to it goes too.", "The {n} events that belong to it go too."));
     if let (true, Some(l)) = (guests.is_empty(), leaves(store, c)?) {
         let who = l.host.as_ref().map_or(t!("the host").into(), guest_name);
         let quiet = if matches!(c, Change::Remove(..)) { t!("Delete without telling them") } else { t!("Save without telling them") };
-        let title = match c { _ if l.tell => t!("Tell {} that you are not coming?", who), Change::Remove(o, _) => t!("Delete {}?", named(&o.event.title)), Change::Set(o, ..) => t!("Change {}?", named(&o.event.title)), Change::Add(_) => String::new() };
+        let title = match c { _ if l.tell => t!("Tell {} that you are not coming?", who), Change::Remove(o, _) => t!("Delete {}?", named(&o.event.title)), Change::Set(o, ..) => t!("Change {}?", named(&o.event.title)), Change::Add(_) | Change::Flight(..) => String::new() };
         let text = match (l.tell, l.quiet) {
             (true, true) => t!("The calendar's server tells {who} if you want that. Otherwise, changes that {who} makes later may no longer arrive here."),
             (true, false) => t!("The calendar's server tells {who}."),
@@ -96,8 +128,11 @@ fn about_guests(store: &Store, c: &Change, online: Option<bool>) -> Result<(Vec<
         return Ok((l.host.into_iter().collect(), Some(Question { title, text, ways })))
     }
     if guests.is_empty() && mode != GuestMail::Always {
-        let Change::Remove(o, _) = c else { return Ok((vec![], None)) };
-        return Ok((vec![], last.then(|| Question { title: t!("Delete {}?", named(&o.event.title)), text: no_way_back().into(), ways: vec![(t!("Delete"), Told::Nobody)] })))
+        let title = match c { Change::Remove(..) => t!("Delete {}?", name), Change::Flight(_, Wish::Remove) => { let title = &name; t!("Delete the flight {title}?") }, _ => return Ok((vec![], None)) };
+        // A flight always asks.
+        let asks = last || matches!(c, Change::Flight(..)) || more.is_some();
+        let text = [more, Some(if last { no_way_back() } else { t!("You can undo this.") }.to_string())].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        return Ok((vec![], asks.then(|| Question { title, text, ways: vec![(t!("Delete"), Told::Nobody)] })))
     }
     let who = listed(&guests.iter().map(guest_name).collect::<Vec<_>>());
     let service = match store.calendars()?.iter().find(|k| k.id == calendar).map(|k| k.origin) { Some(Origin::Google) => "Google", Some(Origin::Microsoft) => "Microsoft", Some(Origin::System) => if cfg!(target_os = "ios") { "iOS" } else { "macOS" }, _ => t!("The calendar's server") };
@@ -106,14 +141,15 @@ fn about_guests(store: &Store, c: &Change, online: Option<bool>) -> Result<(Vec<
         GuestMail::Service => t!("{service} can mail {who} about it."),
         GuestMail::Ugot => t!("Ugot can write a message to {who} for you. It leaves only when you send it."),
     };
-    let often = match c { Change::Set(o, s, _) | Change::Remove(o, s) => (*s == Scope::Following || *s == Scope::All && matches!(c, Change::Set(..))) && store.mails_often(o.event_id)?, Change::Add(_) => false };
+    let often = match c { Change::Set(o, s, _) | Change::Remove(o, s) => (*s == Scope::Following || *s == Scope::All && matches!(c, Change::Set(..))) && store.mails_often(o.event_id)?, Change::Add(_) | Change::Flight(..) => false };
     let text = if often && mode != GuestMail::Ugot { format!("{text} {}", more_mails()) } else { text };
     let text = if last { format!("{text} {}", no_way_back()) } else { text };
+    let text = more.into_iter().chain([text]).collect::<Vec<_>>().join(" ");
     let ours = mode == GuestMail::Ugot;
     let (tell, quiet, title) = match c {
         Change::Add(d) => (if ours { t!("Save and write to them") } else { t!("Save and invite them") }, t!("Save without telling them"), t!("Invite the guests to {}?", named(&d.title))),
-        Change::Set(o, ..) => (if ours { t!("Save and write to them") } else { t!("Save and tell the guests") }, t!("Save without telling them"), t!("Tell the guests that {} has changed?", named(&o.event.title))),
-        Change::Remove(o, _) => (if ours { t!("Delete and write to them") } else { t!("Delete and tell the guests") }, t!("Delete without telling them"), t!("Tell the guests that {} is cancelled?", named(&o.event.title))),
+        Change::Remove(..) | Change::Flight(_, Wish::Remove) => (if ours { t!("Delete and write to them") } else { t!("Delete and tell the guests") }, t!("Delete without telling them"), t!("Tell the guests that {} is cancelled?", name)),
+        Change::Set(..) | Change::Flight(..) => (if ours { t!("Save and write to them") } else { t!("Save and tell the guests") }, t!("Save without telling them"), t!("Tell the guests that {} has changed?", name)),
     };
     let mut ways = vec![(tell, if ours { Told::Letter } else { Told::Service })];
     if mode != GuestMail::Always { ways.push((quiet, Told::Nobody)) }
@@ -128,7 +164,7 @@ pub struct Kept { pub text: String, pub back: Back, /// The way back leads to th
 /// Does it. `z` is the clock that times are said by.
 pub fn keep(s: &Store, c: &Change, told: Told, guests: &[Guest], z: &Zone) -> Result<Kept> { keep_online(s, c, told, guests, z, None) }
 pub fn keep_online(s: &Store, c: &Change, told: Told, guests: &[Guest], z: &Zone, online: Option<bool>) -> Result<Kept> {
-    let (service, last) = (told == Told::Service, gone_for_good(s, c));
+    let (service, last) = (told == Told::Service, matches!(c, Change::Remove(..) | Change::Flight(_, Wish::Remove)) && gone_for_good(s, c, &s.along(c)?));
     let host = guests.iter().all(|g| g.organizer) && leaves(s, c)?.is_some();
     let mut heard = Heard { told: service, host, who: guests.iter().map(guest_name).collect(), ..Default::default() };
     let (text, undo, event) = match c {
@@ -149,24 +185,40 @@ pub fn keep_online(s: &Store, c: &Change, told: Told, guests: &[Guest], z: &Zone
             (heard.id, heard.calendar) = (o.event_id, o.event.calendar_id);
             (t!("{} deleted||an event", named(&o.event.title)), Some(u), None)
         }
+        Change::Flight(id, w) => {
+            let t = trip(s, *id)?;
+            let number = shown(&t.flight.number);
+            let u = s.grant(*id, w, service)?;
+            (heard.id, heard.calendar) = (event_of(&t), t.calendar_id);
+            let text = match w { Wish::Remove => t!("Flight {} deleted", number), Wish::News => t!("The calendar has the new times").into(), _ => t!("Flight {} changed", number) };
+            (text, Some(u), s.trip(*id)?.map(|t| (event_of(&t), t.times.0)))
+        }
     };
     // It is kept already: a letter that cannot be written is no reason to say that nothing happened.
     let mut trouble = None;
-    let letters = if told != Told::Letter { vec![] } else { match &undo { Some(u) => s.news_for_guests(u), None => s.invite_guests(heard.id).map(|d| d.into_iter().collect()) }.unwrap_or_else(|e| { trouble = Some(e.to_string()); vec![] }) };
-    let letters = letters.into_iter().map(|l| letter(s, c, l)).collect();
+    let letters = if told != Told::Letter { vec![] } else { match &undo { Some(u) => s.news_by_event(u), None => s.invite_guests(heard.id).map(|d| d.map(|d| (heard.id, d)).into_iter().collect()) }.unwrap_or_else(|e| { trouble = Some(e.to_string()); vec![] }) };
+    let letters = letters.into_iter().map(|(id, l)| {
+        let (was, now) = match c {
+            Change::Add(d) => (None, Some(d.clone())),
+            Change::Set(o, _, d) if id == o.event_id || undo.as_ref().is_some_and(|u| u.made.first() == Some(&id)) => (Some(o.event.clone()), Some(d.clone())),
+            Change::Remove(o, _) if id == o.event_id => (Some(o.event.clone()), None),
+            _ => (undo.as_ref().and_then(|u| u.before.iter().find(|r| r.id == id)).map(|r| r.entry.draft.clone()), s.draft_of(id).unwrap_or_default()),
+        };
+        letter(s, was.as_ref(), now.as_ref(), l)
+    }).collect();
     let hears = if guests.is_empty() { t!("the host").to_string() } else { listed(&heard.who) };
     Ok(Kept { text: if service && host { t!("{text} · {hears} will be told") } else if service { t!("{text} · the guests will be told") } else { text }, undo: !last, back: Back { undo, heard }, letters, event, trouble })
 }
 /// The engine's mail, which carries the event for other calendars, with the time as it is where the guests are.
-fn letter(store: &Store, c: &Change, l: Draft) -> Draft {
+fn letter(store: &Store, was: Option<&EventDraft>, now: Option<&EventDraft>, l: Draft) -> Draft {
     let off = l.attachments.iter().any(|a| a.mime.contains("CANCEL"));
-    let d = match c { Change::Add(d) => d, Change::Set(o, _, d) => if off { &o.event } else { d }, Change::Remove(o, _) => &o.event };
-    let first = match c {
-        Change::Remove(..) => t!("This will not take place:"), _ if off => t!("You are no longer expected at this:"),
-        Change::Add(_) => t!("I would like to invite you:"),
+    let Some(d) = (if off { was } else { now }).or(was).or(now) else { return l };
+    let first = match (was, now) {
+        (_, None) => t!("This will not take place:"), _ if off => t!("You are no longer expected at this:"),
+        (None, _) => t!("I would like to invite you:"),
         // Who comes in later has not heard of it before.
-        Change::Set(o, ..) if !o.event.guests.iter().any(|g| l.to.iter().any(|t| t.to_lowercase().contains(&g.email.to_lowercase()))) => t!("I would like to invite you:"),
-        Change::Set(..) => t!("This has changed:"),
+        (Some(was), _) if !was.guests.iter().any(|g| l.to.iter().any(|t| t.to_lowercase().contains(&g.email.to_lowercase()))) => t!("I would like to invite you:"),
+        _ => t!("This has changed:"),
     };
     let mut when = vec![];
     if d.all_day { when.push(span_of_days(d.start, d.end)) } else {

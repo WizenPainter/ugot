@@ -104,7 +104,7 @@ def reading():
     edit = [e for e in elements("role:button") if (e["label"] or "").startswith(t("Edit") + " ")]
     if edit: do(f'click label:"{edit[0]["label"]}"'); scrolled("31-edit", 3)
     click("New group"); shot("32-group")
-    for i, tab in enumerate(["AI provider", "AI apps", "Appearance", "Shortcuts", "Scripts", "General", "Mail", "Snippets"]):
+    for i, tab in enumerate(["AI provider", "AI apps", "Appearance", "Shortcuts", "Scripts", "General", "Mail", "Snippets", "Flights"]):
         click(tab, " role:tab")
         scrolled(f"4{i}-{tab.lower().replace(' ', '-')}", 6)
         if tab == "AI apps": do(f'click label:"{t("Let AI apps on {here} use Ugot (MCP)", here=t("this Mac") if sys.platform == "darwin" else t("this computer"))}"'); scrolled("41-ai-apps-on")

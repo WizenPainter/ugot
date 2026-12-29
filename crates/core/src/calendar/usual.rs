@@ -4,10 +4,13 @@ use crate::{Result, Store};
 use std::collections::BTreeMap;
 
 /// For each calendar those of an event with a time and those of a whole day, in minutes before it.
-const USUAL: &str = "calendar_usual_alerts";
+pub(super) const USUAL: &str = "calendar_usual_alerts";
 type All = BTreeMap<i64, [Vec<i32>; 2]>;
 
-pub fn alerts(s: &Store, calendar: i64, all_day: bool) -> Vec<i32> { s.setting::<All>(USUAL).ok().flatten().and_then(|mut a| a.remove(&calendar)).map(|[timed, whole]| if all_day { whole } else { timed }).unwrap_or_default() }
+pub fn alerts(s: &Store, calendar: i64, all_day: bool) -> Vec<i32> { pick(s.setting(USUAL).ok().flatten(), calendar, all_day) }
+/// The same out of the setting as it is stored.
+pub(super) fn of(setting: Option<&str>, calendar: i64, all_day: bool) -> Vec<i32> { pick(setting.and_then(|s| serde_json::from_str(s).ok()), calendar, all_day) }
+fn pick(all: Option<All>, calendar: i64, all_day: bool) -> Vec<i32> { all.and_then(|mut a| a.remove(&calendar)).map(|[timed, whole]| if all_day { whole } else { timed }).unwrap_or_default() }
 pub fn set_alerts(s: &Store, calendar: i64, all_day: bool, alerts: &[i32]) -> Result<()> {
     let mut all: All = s.setting(USUAL)?.unwrap_or_default();
     let mut a = alerts.to_vec();

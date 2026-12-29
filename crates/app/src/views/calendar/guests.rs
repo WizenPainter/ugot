@@ -23,6 +23,8 @@ impl Ugot {
     fn ask_guests(&mut self, q: Question, run: impl Fn(&mut Ugot, Told, &mut Window, &mut Context<Ugot>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // Cancelled, the keyboard comes back to the days, also when a menu asked for this that is gone by then.
         if self.cal.panel.is_none() { self.focus.focus(window, cx) }
+        // Where nobody hears of it, deleting asks as everywhere.
+        if let [(label, Told::Nobody)] = q.ways[..] { if label == t!("Delete") { return self.confirm(q.title, q.text, label, move |this, window, cx| run(this, Told::Nobody, window, cx), window, cx) } }
         let (me, run, q) = (cx.weak_entity(), Rc::new(run), Rc::new(q));
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
@@ -40,12 +42,13 @@ impl Ugot {
     fn keep_change(&mut self, c: Change, online: Option<bool>, told: Told, guests: Vec<Guest>, window: &mut Window, cx: &mut Context<Self>) {
         self.cal.pending = None;
         let r = changes::keep_online(&self.store, &c, told, &guests, self.cal.zone(), online);
-        let Some(k) = self.check(r, cx) else { return };
+        let Some(mut k) = self.check(r, cx) else { return };
         self.cal.asked = None;
         match &c {
             Change::Add(_) => self.cal.chosen = k.event,
             Change::Set(o, _, d) => self.cal.follow = Some((o.event_id, d.start, d.title.clone())),
             Change::Remove(..) => self.cal.chosen = None,
+            Change::Flight(id, w) => if let Some(t) = self.flight_kept(*id, w, window, cx) { if told != Told::Service { k.text = t } },
         }
         self.cal.stale = true;
         self.say(k.text, k.undo.then_some(Undoable::Event(k.back)), false, cx);
@@ -181,6 +184,36 @@ mod tests {
             if asks { cx.update(|window, cx| view.update(cx, |this, cx| this.keep_change(c, None, Told::Nobody, vec![], window, cx))) }
             assert!(there(title).is_none());
             view.update(cx, |this, _| assert_eq!(this.toast.as_ref().unwrap().undo, !asks, "{title}"));
+        }
+    }
+
+    /// A flight asks as any other event: about guests when it changes, and before it goes. Until the answer nothing happens.
+    #[gpui_kit::test]
+    fn a_flight_with_a_guest_asks(cx: &mut TestAppContext) {
+        use ugot_core::calendar::flights::{Choices, Part, Wish};
+        cx.update(|cx| { gpui_kit::init(cx); crate::commands::bind(cx) });
+        let store = crate::demo::store().unwrap();
+        crate::calendar::demo::fill(&store, true).unwrap();
+        let (services, _) = crate::services::Services::start(store.clone(), std::sync::Arc::new(ugot_core::secrets::MemorySecrets::default()), true);
+        let trip = store.trips(0, i64::MAX).unwrap().remove(0);
+        let fly = trip.events.iter().find(|e| e.0 == Part::Fly).unwrap().1;
+        let there = || store.occurrences(trip.flight.departs - 5 * MS, trip.flight.arrives + 5 * MS).unwrap().into_iter().find(|o| o.event_id == fly);
+        let mut view = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| { let v = cx.new(|cx| Ugot::new(services, window, cx)); view = Some(v.clone()); gpui_kit::component::Root::new(v, window, cx) });
+        let view = view.unwrap();
+        let late = |h: i64| { let mut f = trip.flight.clone(); (f.departs, f.arrives) = (f.departs + h * 3_600_000, f.arrives + h * 3_600_000); Change::Flight(trip.id, Wish::Change(Box::new(f), Box::new(Choices::clone(&trip.choices)))) };
+        for (c, guest, asks) in [(late(1), false, false), (late(2), true, true), (Change::Flight(trip.id, Wish::Remove), true, true)] {
+            let before = there().unwrap();
+            if guest { store.change_event(fly, before.original_start, Scope::All, &EventDraft { guests: vec![Guest { email: "bo@people.example".into(), name: "Bo".into(), answer: ugot_core::calendar::Answer::Waiting, organizer: false }], ..before.event }).unwrap(); }
+            let before = there().unwrap();
+            cx.update(|window, cx| view.update(cx, |this, cx| this.settle_event(c.clone(), window, cx)));
+            cx.run_until_parked();
+            assert_eq!((cx.update(|window, cx| window.has_active_dialog(cx)), there().is_some_and(|o| o.event == before.event)), (asks, asks));
+            if asks { cx.update(|window, cx| { window.close_dialog(cx); view.update(cx, |this, cx| this.keep_change(c, None, Told::Nobody, vec![], window, cx)) }) }
+            cx.run_until_parked();
+            assert!(there().is_none_or(|o| o.event != before.event));
+            cx.update(|window, cx| view.update(cx, |this, cx| if this.toast.is_some() { this.undo_last(window, cx); }));
+            assert_eq!(there().unwrap().event, before.event, "undone");
         }
     }
 

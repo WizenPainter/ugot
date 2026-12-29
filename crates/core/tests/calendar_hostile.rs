@@ -128,12 +128,12 @@ fn the_update_keeps_everything_and_copies_it_first() {
         assert!(s.waiting_changes(a).unwrap() > 0);
     }
     let print = |c: &Connection| -> Vec<(String, Vec<String>)> {
-        let t: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'fts%' AND name NOT LIKE 'sqlite%' AND name NOT IN ('calendars', 'calendar_sources', 'events', 'event_times', 'invitations') ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        let t: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'fts%' AND name NOT LIKE 'sqlite%' AND name NOT IN ('calendars', 'calendar_sources', 'events', 'event_times', 'invitations', 'trips', 'trip_events', 'flight_mails') ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         t.into_iter().map(|t| { let mut s = c.prepare(&format!("SELECT * FROM {t}")).unwrap(); let n = s.column_count(); let mut v: Vec<String> = s.query_map([], |r| Ok((0..n).map(|i| format!("{:?}|", r.get_ref(i).unwrap())).collect())).unwrap().map(|r| r.unwrap()).collect(); v.sort(); (t, v) }).collect()
     };
     let before = {
         let c = open(&path);
-        c.execute_batch("DROP TABLE invitations; DROP TABLE event_times; DROP TABLE events; DROP TABLE calendars; DROP TABLE calendar_sources; PRAGMA user_version = 13;").unwrap();
+        c.execute_batch("DROP TABLE flight_mails; DROP TABLE trip_events; DROP TABLE trips; DROP TABLE invitations; DROP TABLE event_times; DROP TABLE events; DROP TABLE calendars; DROP TABLE calendar_sources; PRAGMA user_version = 13;").unwrap();
         print(&c)
     };
     assert!(before.iter().filter(|t| !t.1.is_empty()).count() >= 6, "{:?}", before.iter().map(|t| (&t.0, t.1.len())).collect::<Vec<_>>());

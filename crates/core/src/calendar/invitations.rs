@@ -437,7 +437,9 @@ impl Store {
     }
     /// The mails that tell the guests what the user has just changed or removed: the new version to those who are invited, a cancellation
     /// to those who are not any more. Empty when nobody has to know, and where the service mails them.
-    pub fn news_for_guests(&self, u: &EventUndo) -> Result<Vec<Draft>> {
+    pub fn news_for_guests(&self, u: &EventUndo) -> Result<Vec<Draft>> { Ok(self.news_by_event(u)?.into_iter().map(|l| l.1).collect()) }
+    /// With the event that each is about.
+    pub(super) fn news_by_event(&self, u: &EventUndo) -> Result<Vec<(i64, Draft)>> {
         let c = self.read();
         let own = Own::load(&c)?;
         let mut out = vec![];
@@ -446,12 +448,12 @@ impl Store {
             let now = load(&c, b.id)?.filter(|r| !r.gone);
             let to = now.as_ref().map(|r| guests(&own, r)).unwrap_or_default();
             let off: Vec<String> = guests(&own, b).into_iter().filter(|g| !to.contains(g)).collect();
-            if !off.is_empty() { out.push(call_off(&c, b, off, now.as_ref().map_or(b.entry.sequence + 1, |r| r.entry.sequence))?) }
-            if let Some(r) = now.filter(|r| !to.is_empty() && r.found() != b.found()) { out.push(request(&c, &own, &r, !guests(&own, b).is_empty())?) }
+            if !off.is_empty() { out.push((b.id, call_off(&c, b, off, now.as_ref().map_or(b.entry.sequence + 1, |r| r.entry.sequence))?)) }
+            if let Some(r) = now.filter(|r| !to.is_empty() && r.found() != b.found()) { out.push((r.id, request(&c, &own, &r, !guests(&own, b).is_empty())?)) }
         }
         for id in &u.made {
             let Some(r) = load(&c, *id)?.filter(|r| !r.gone) else { continue };
-            if guest_mail(&c, r.calendar_id, Some(&r))? == GuestMail::Ugot && own.hosts(&r.entry) && !guests(&own, &r).is_empty() { out.push(request(&c, &own, &r, false)?) }
+            if guest_mail(&c, r.calendar_id, Some(&r))? == GuestMail::Ugot && own.hosts(&r.entry) && !guests(&own, &r).is_empty() { out.push((r.id, request(&c, &own, &r, false)?)) }
         }
         Ok(out)
     }

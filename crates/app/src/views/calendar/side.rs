@@ -28,6 +28,8 @@ pub(super) struct Panel {
     /// The mail that invited the user, or why it cannot be answered. None until it was looked up.
     mail: Option<Result<Invitation, String>>, answered: bool, _look: Option<Task<()>>,
     /// The clocks of the guests, looked up again when others are invited.
+    /// It is a flight, or belongs to one.
+    pub flying: Option<flights::Flying>,
     pub far: Vec<(Zone, Vec<String>)>, asked: Option<Vec<String>>,
     _subs: Vec<Subscription>,
 }
@@ -39,8 +41,8 @@ impl Panel {
     pub fn held(&self) -> Option<Occurrence> { (self.new || self.changed()).then(|| Occurrence { event: self.draft.clone(), ..self.o.clone() }) }
 }
 
-struct PanelSpot { left: bool, top: Pixels, wide: Pixels, high: Pixels, /// Not over the same days.
-    beside: bool }
+pub(super) struct PanelSpot { pub left: bool, pub top: Pixels, pub wide: Pixels, pub high: Pixels, /// Not over the same days.
+    pub beside: bool }
 
 /// So low that the panel may cover the names of the days.
 fn low(window: &Window) -> bool { window.viewport_size().height < px(620.) }
@@ -49,6 +51,7 @@ impl Ugot {
     /// The panel follows the chosen event, and what is new about it unless the user is changing it.
     pub(super) fn fit_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fill_panel(window, cx);
+        self.fit_flight(cx);
         let Some(p) = &mut self.cal.panel else { return };
         let emails: Vec<String> = p.draft.guests.iter().filter(|g| !who::is_me(&g.email, &self.accounts)).map(|g| g.email.clone()).collect();
         if p.asked.as_ref() == Some(&emails) { return }
@@ -90,7 +93,7 @@ impl Ugot {
             let r = cx.background_spawn(async move { store.event_invitation(id, Some(start)).map_err(|e| e.to_string()) }).await;
             let _ = this.update(cx, |this, cx| if let Some(p) = this.cal.panel.as_mut().filter(|p| (p.o.event_id, p.o.original_start) == (id, start)) { p.mail = Some(r); cx.notify() });
         }) });
-        Panel { draft: o.event.clone(), online: None, o, new, title, place, notes, times, days: [(); 3].map(|_| cx.focus_handle()), open: None, hours: None, numbers: None, zones: false, more: false, mail: None, answered: false, _look: look, far: vec![], asked: None, _subs: subs }
+        Panel { flying: self.flying_of(&o), draft: o.event.clone(), online: None, o, new, title, place, notes, times, days: [(); 3].map(|_| cx.focus_handle()), open: None, hours: None, numbers: None, zones: false, more: false, mail: None, answered: false, _look: look, far: vec![], asked: None, _subs: subs }
     }
     /// A new event in the same panel, with its title first: a few words and Return are enough.
     pub(super) fn open_new(&mut self, draft: EventDraft, window: &mut Window, cx: &mut Context<Self>) {
@@ -112,6 +115,7 @@ impl Ugot {
     }
     /// True when there was something to keep, or something is in the way of that. The question may still be open then.
     pub(super) fn save_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.has_flight_form() { return self.keep_flight(window, cx) }
         let Some(p) = &self.cal.panel else { return false };
         if self.unread() { self.say(t!("Not a time I understand yet"), None, true, cx); return true }
         if edit::wrong(&p.draft) { self.say(t!("The end is before the start"), None, true, cx); return true }
@@ -133,7 +137,7 @@ impl Ugot {
     }
     pub(super) fn leave_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // First what is unfolded, then what was changed, then the event itself.
-        if self.fold(true, window, cx) { return }
+        if self.fold(true, window, cx) || self.leave_flight(window, cx) { return }
         if self.cal.panel.take_if(|p| p.new || p.changed()).is_none() && self.focus.is_focused(window) { self.cal.chosen = None }
         self.focus.focus(window, cx);
         cx.notify();
@@ -183,9 +187,9 @@ impl Ugot {
     }
     // ------------------------------------------------------------ drawing
 
-    fn beside_hours(&self) -> Pixels { if self.cal.is_month() { px(0.) } else { self.clocks() } }
+    pub(super) fn beside_hours(&self) -> Pixels { if self.cal.is_month() { px(0.) } else { self.clocks() } }
     /// Where the panel leaves the event in sight: beside it, or else above or below its beginning.
-    fn panel_spot(&self, e: &EventDraft, window: &Window) -> PanelSpot {
+    pub(super) fn panel_spot(&self, e: &EventDraft, window: &Window) -> PanelSpot {
         let raw = gpui_kit::px;
         let (a, z, tall) = (self.cal.area.get(), self.cal.zone(), f32::from(window.viewport_size().height));
         let (zoom, w) = (f32::from(px(100.)) / 100., f32::from(a.size.width));
@@ -218,6 +222,7 @@ impl Ugot {
 
     pub(super) fn panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.cal.panel.as_ref().filter(|_| self.cal.drag.as_ref().is_none_or(|d| !d.moved) && self.cal.writing.is_none())?;
+        if p.flying.is_some() { return self.flight_panel(window, cx) }
         let (c, d, z, o) = (cx.theme().colors, &p.draft, self.cal.zone(), &p.o);
         let (a, b) = self.both_clocks(p);
         let may = self.cal.writable(o);
@@ -294,7 +299,7 @@ impl Ugot {
         let more = may && (p.more || d.free || d.private || d.color.is_some());
         let body = v_flex().id("event-body").test_support().flex_initial().min_h_0().overflow_y_scroll().px_3().pb_2().gap(px(7.))
             .children(join.map(|url| Button::new("event-join").primary().small().icon(IconName::Video).label(t!("Join the call")).on_click(move |_, _, cx| cx.open_url(&url))))
-            .children(invited)
+            .children(invited).children(self.flight_hint(p, cx))
             .child(row(IconName::Clock).child(when))
             .children(repeats.map(|r| row(IconName::Repeat).child(v_flex().flex_1().min_w_0().gap_1().child(link("event-repeats", r, cx, |this, window, cx| this.unfold_repeats(window, cx))).children(p.numbers.as_ref().filter(|_| may).map(|n| self.repeat_rows(p, n, cx))))))
             .when(may || !d.place.is_empty(), |x| x.child(row(IconName::MapPin).child(div().flex_1().min_w_0().ml(px(-5.)).map(|x| if may { x.child(Input::new(&p.place).appearance(false).xsmall().px(px(5.)).text_size(px(13.)).aria_label(t!("Place"))) } else { x.pl(px(5.)).child(d.place.clone()) }))))

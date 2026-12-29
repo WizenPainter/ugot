@@ -51,7 +51,7 @@ use ugot_core::{secrets, KeychainSecrets, MemorySecrets, SecretStore, Store};
 use gpui_kit::*;
 use std::{borrow::Cow, sync::Arc};
 
-gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus]);
+gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus, Plane, Luggage, TriangleAlert]);
 
 /// The app's icons, then those the components draw themselves.
 struct Assets;

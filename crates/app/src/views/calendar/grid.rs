@@ -390,7 +390,9 @@ impl Ugot {
             cards.sort_by_key(|k| k.piece.from);
             cards
         }).collect();
-        let one = f32::from(self.cal.area.get().size.width) / self.cal.days as f32;
+        // A single day has room for the events of a trip beside its panel.
+        let aside = self.flight_aside(window);
+        let one = f32::from(self.cal.area.get().size.width - aside) / self.cal.days as f32;
         let digits = ["00:00–00:00", "00:00"].map(|t| wide(t, 11.5, FontWeight::NORMAL, window, cx));
         let marks = self.marks(&seen, &z, &all, cx);
         let cards: Vec<AnyElement> = cards.into_iter().map(|k| {
@@ -444,7 +446,7 @@ impl Ugot {
             .child(div().id("hours").test_support().relative().capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| if e.button == MouseButton::Right { let (day, minute, _) = this.cal.under(e.position); this.point_at(Under::Time(day, minute, false)) })).flex_1().min_w_0().h_full()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| { let (day, minute, _) = this.cal.under(e.position); this.hold(Hold::New(day, minute, false), e, window, cx) }))
                 .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
-                .child(div().absolute().size_full().overflow_hidden().child(self.hour_lines(nights, cx)).children(asleep).children(cards).children(offered).children(marks).children(line).children(strong).children(ghost)).context_menu(super::hand::menu(cx.weak_entity())))
+                .child(div().absolute().size_full().overflow_hidden().child(self.hour_lines(nights, cx)).children(asleep).child(div().absolute().left_0().top_0().h_full().right(aside).children(cards)).children(offered).children(marks).children(line).children(strong).children(ghost)).context_menu(super::hand::menu(cx.weak_entity())))
     }
 
     /// At the end of a bar over several days, when the event ends, where there is room for it.

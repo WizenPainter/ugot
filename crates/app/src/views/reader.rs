@@ -12,6 +12,7 @@ impl Ugot {
     pub(super) fn reader(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
         let invited = self.invitation_card(cx);
+        let flown = self.flight_bar(cx);
         let Some(t) = &self.open else {
             if self.at_zero() { return self.zero(cx).into_any_element() }
             return empty(t!("No conversation selected"), &help(), cx).into_any_element();
@@ -41,6 +42,7 @@ impl Ugot {
             .children(self.spam_banner(cx))
             .children(self.waiting_banner(cx))
             .children(invited)
+            .children(flown)
             .when(hidden, |d| d.child(h_flex().flex_wrap().mx_6().mb_2().px_3().py_1().gap_2().rounded_md().bg(c.muted).text_color(c.muted_foreground)
                 .child(div().flex_1().min_w(px(180.)).child(t!("Images are hidden, so the sender can’t tell that you opened this.")))
                 .child(Button::new("images").ghost().small().label(t!("Show images")).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::ShowImages, window, cx))))))

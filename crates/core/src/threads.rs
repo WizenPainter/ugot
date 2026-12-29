@@ -145,6 +145,7 @@ impl Store {
             if let Some(i) = &m.extra.invitation { crate::calendar::invitations::keep(c, id, i)? }
             // Nobody writes to those who send spam.
             if m.role == Role::Spam { return Ok(Some(id)); }
+            crate::calendar::flights::keep(c, id, &m.html)?;
             crate::people::note(c, id, m)?;
             crate::later::note(c, id, thread, m)?;
             Ok(Some(id))

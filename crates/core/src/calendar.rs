@@ -10,6 +10,7 @@ pub mod demo;
 pub mod edit;
 pub mod habits;
 pub mod export;
+pub mod flights;
 pub mod ics;
 pub mod invitations;
 pub mod known;
@@ -124,7 +125,7 @@ pub enum Planned {
     Reminder { thread_id: Option<i64>, at: i64, subject: String },
 }
 
-/* What the store offers to the view:
+/* What the store offers to the view (for flights see flights.rs):
 
     calendars() -> Result<Vec<Calendar>>
     show_calendar(id, bool) -> Result<()>

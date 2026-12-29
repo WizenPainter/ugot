@@ -12,6 +12,8 @@ pub const SNAP: i32 = 15;
 
 /// Days are counted, so that a week over New Year is nothing special.
 pub fn date(day: i32) -> NaiveDate { NaiveDate::from_num_days_from_ce_opt(day).unwrap_or_default() }
+/// 1 January 1970, from which `flights` count their days.
+pub const EPOCH: i32 = 719_163;
 pub fn number(d: NaiveDate) -> i32 { d.num_days_from_ce() }
 /// Whole days are kept as midnights in UTC.
 pub fn whole(day: i32) -> i64 { (i64::from(day) - i64::from(number(NaiveDate::default()))) * MS }

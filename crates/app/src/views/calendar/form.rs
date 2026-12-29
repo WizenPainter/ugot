@@ -235,11 +235,11 @@ impl Ugot {
     // ---------------------------------------------------------- drawing
 
     /// Something over the panel, below what it belongs to.
-    fn over(&self, body: Stateful<Div>, cx: &App) -> Div {
+    pub(super) fn over(&self, body: Stateful<Div>, cx: &App) -> Div {
         let c = cx.theme().colors;
         div().absolute().left_0().bottom_0().size_0().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(body.occlude().mt(px(4.)).rounded_md().shadow_lg().border_1().border_color(c.border).bg(c.popover).text_color(c.popover_foreground).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).test_support())).with_priority(3))
     }
-    fn day_button(&self, p: &Panel, field: Field, id: &'static str, label: &'static str, day: i32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn day_button(&self, p: &Panel, field: Field, id: &'static str, label: &'static str, day: i32, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
         let (name, open) = (day_name(day), match &p.open { Some(Open::Day(m)) if m.field == field => Some(m), _ => None });
         let (a, b) = self.both_clocks(p);
@@ -258,7 +258,7 @@ impl Ugot {
         div().relative().flex_1().min_w(px(112.)).child(div().id(id).role(Role::Button).aria_label(format!("{label}: {name}")).test_support().track_focus(&p.days[field as usize]).tab_index(0).h(px(26.)).px(px(7.)).flex().items_center().rounded(px(5.)).border_1().border_color(if open.is_some() { c.ring } else { c.input }).cursor_pointer().hover(|s| s.bg(c.muted)).focus_visible(|s| s.border_color(c.ring))
             .child(div().min_w_0().truncate().child(name)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| this.open_day(field, window, cx)))).children(card)
     }
-    fn time_field(&self, p: &Panel, end: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn time_field(&self, p: &Panel, end: bool, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
         let label = if end { t!("Time it ends") } else { t!("Time it starts") };
         let open = match &p.open { Some(Open::Time(t)) if t.end == end => Some(t), _ => None };

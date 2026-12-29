@@ -4,7 +4,7 @@ use super::days::{date, moment, spot, whole};
 use crate::zones::Zone;
 use chrono::Datelike;
 use std::collections::HashMap;
-use crate::calendar::{sync::{Item, Remote, Source, What}, Answer, Entry, EventDraft, Found, Guest, Origin};
+use crate::calendar::{flights::{Choices, Seen, Sketch, Status, Stop}, sync::{Item, Remote, Source, What}, Answer, Entry, EventDraft, Found, Guest, Origin};
 use crate::{actions::Action, now_ms, Address, Draft, IncomingMessage, Result, Role, Store, ThreadQuery, View};
 
 /// `planned`: with mail that goes out or comes back on these days as well.
@@ -75,5 +75,22 @@ pub fn fill(s: &Store, planned: bool) -> Result<()> {
     let mail = |uid: u32, from: Address, subject: &str, ics: String| IncomingMessage { uid, folder_id: inbox, role: Role::Inbox, seen: false, message_id: format!("<demo-invite-{uid}@example.com>"), subject: subject.into(), from, to: vec![Address::new("Alex Rivera", own.clone())], date: now_ms() - i64::from(uid - 90_000) * 60_000, text: "Can you make it?".into(), extra: ugot_core::Extra { invitation: Some(ics), ..Default::default() }, ..sent.clone() };
     s.ingest(&mail(90_001, Address::new("Ines Moreau", "ines@moreau.example"), "Invitation: Kitchen samples", ics("kitchen@moreau.example", "Kitchen samples", "Ines Moreau", "ines@moreau.example", 2, 630)))?;
     s.ingest(&mail(90_002, Address::new("Tom Becker", "tom@evil.example"), "Changed: Budget review", ics("budget@example.com", "Budget review", "Tom Becker", "tom@becker.example", 3, 1200)))?;
+    trip(s, monday, studio, &mail)
+}
+
+/// A journey that nobody made: two flights with little time between them, one of them late, and a booking that is only in the mail.
+fn trip(s: &Store, monday: i32, calendar: i64, mail: &dyn Fn(u32, Address, &str, String) -> IncomingMessage) -> Result<()> {
+    let day = |n: i32| i64::from(monday + n - super::days::EPOCH);
+    let stop = |code: &str, terminal: &str, gate: &str| Stop { terminal: terminal.into(), gate: gate.into(), ..Stop::new(code) };
+    let flight = |number: &str, from: Stop, to: Stop, on: i32, leaves: i32, lands: i32| Sketch { number: number.into(), from, to, day: Some(day(on)), leaves: Some(leaves), lands: Some(lands), code: "EXMPL1".into(), travellers: vec!["Alex Rivera".into()], seat: "14C".into(), ..Sketch::default() }.flight();
+    let (one, two) = (flight("ZZ214", stop("FRA", "1", "B42"), stop("LIS", "1", ""), 16, 1005, 1130)?, flight("ZZ88", stop("LIS", "1", ""), stop("GRU", "3", ""), 16, 1185, 175)?);
+    let (first, _) = s.add_flight(calendar, &one, &Choices { travel: Some(45), ..s.flight_choices(&one, std::slice::from_ref(&two))? }, None)?;
+    s.add_flight(calendar, &two, &s.flight_choices(&two, &[])?, None)?;
+    s.seen_flight(first, "Demo", &Seen { status: Status::Delayed, departs: Some(one.departs + 25 * 60_000), arrives: Some(one.arrives + 20 * 60_000), flight: one }, now_ms())?;
+    let back = flight("ZZ305", Stop::new("MAD"), Stop::new("LHR"), 23, 580, 665)?;
+    let time = |ms: i64, at: &Stop| at.airport().and_then(|a| Zone::by_id(a.zone)).map(|z| z.clock(ms).format("%Y-%m-%dT%H:%M:%S").to_string()).unwrap_or_default();
+    let html = format!(r#"<script type="application/ld+json">{{"@context":"http://schema.org","@type":"FlightReservation","reservationNumber":"EXMPL2","reservationStatus":"http://schema.org/ReservationConfirmed","underName":{{"@type":"Person","name":"Alex Rivera"}},"reservationFor":{{"@type":"Flight","flightNumber":"305","airline":{{"@type":"Airline","name":"Example Air","iataCode":"ZZ"}},"departureAirport":{{"@type":"Airport","name":"Madrid","iataCode":"MAD"}},"departureTime":"{}","arrivalAirport":{{"@type":"Airport","name":"London Heathrow","iataCode":"LHR"}},"arrivalTime":"{}"}}}}</script><p>Hello Alex,</p><p>your flight is booked. Thank you.</p><p>Fare Light, hand baggage only</p><p>Example Air</p>"#, time(back.departs, &back.from), time(back.arrives, &back.to));
+    let text = "Hello Alex,\n\nyour flight is booked. Thank you.\n\nFare Light, hand baggage only\n\nExample Air".to_string();
+    s.ingest(&IncomingMessage { html, text, attachments: vec![], ..mail(90_003, Address::new("Example Air", "bookings@air.example"), "Your booking: Madrid to London", String::new()) })?;
     Ok(())
 }

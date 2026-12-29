@@ -18,6 +18,8 @@ getrandom = "0.3"
 chrono = { version = "0.4", features = ["unstable-locales"] }
 # Time zones, for events that repeat. The app has it already.
 jiff = "1.1"
+# Boarding passes are zip files. The app has it already, for pictures.
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

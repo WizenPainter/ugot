@@ -10,6 +10,7 @@ pub mod daily;
 pub mod devices;
 pub mod entries;
 mod files;
+mod flighttab;
 pub mod folders;
 mod keystab;
 pub mod later;

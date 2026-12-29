@@ -31,7 +31,7 @@ try:
     # Hotmail has two tabs, until the user asks for all of them.
     do("scroll 90 400 0 -400", "frame 3", "click 90 328"); shot("hotmail")
     do("key cmd-,", "frame 3", 'click label:"General"', "frame 3", "scroll 800 400 0 -900", "frame 3"); shot("settings")
-    do("click 643 442", "frame 3", "click 734 442", "frame 3", "click 860 442", "frame 3", "click 643 467"); shows("Back to the usual tabs"); shot("settings-all"); do('click label:"Close"'); shot("tabs")
+    do(*(l for t in ("social", "promotions", "updates", "forums") for l in (f"click id:tab-3-{t}", "frame 3"))); shows("Back to the usual tabs"); shot("settings-all"); do('click label:"Close"'); shot("tabs")
     do("key shift-tab"); shot("tabs-last"); do("key tab"); shot("tabs-first")
     do("scroll 400 69 -300 0"); shot("tabs-scrolled")
     do("scroll 400 69 300 0", "frame 3", "click 603 69"); shot("tabs-clicked")

@@ -224,3 +224,5 @@ A paid hosted version is planned, for what a sleeping Mac cannot do: sending lat
 ## License
 
 [AGPL-3.0](LICENSE). Whoever changes Ugot and offers it to others, also as a service, shares the changes. Security: [SECURITY.md](SECURITY.md).
+
+The airports come from [OurAirports](https://ourairports.com/data/), their time zones from [GeoNames](https://www.geonames.org) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed), and the airlines from [Wikidata](https://www.wikidata.org).

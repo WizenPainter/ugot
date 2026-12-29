@@ -1994,6 +1994,68 @@ fn microsoft_makes_the_meeting_with_the_event() {
 
 // ----------------------------------------------------------------- more about one event
 
+/// The events of a trip obey the same rule as others: what somebody else wrote into them at the service, and the user left alone, is not sent.
+#[test]
+fn a_flight_that_is_late_sends_its_times_and_nothing_else() {
+    use ugot_core::calendar::flights::*;
+    let t = mon() + 9 * H;
+    let (w, g) = google_server(goo());
+    let (u, a) = with_google(&w);
+    let s = sign_in(&u, a).unwrap();
+    let f = Flight { number: "LH506".into(), from: Stop::new("FRA"), to: Stop::new("GRU"), departs: t, arrives: t + 12 * H, boards: None, code: String::new(), travellers: vec![], seat: String::new(), desk: String::new(), belt: String::new() };
+    let (id, _) = u.store.add_flight(u.calendar("Me"), &f, &Choices::default(), None).unwrap();
+    u.refresh(&s);
+    let parts = || u.store.trip(id).unwrap().unwrap().events.iter().map(|p| p.1).collect::<Vec<_>>();
+    let all: Vec<(String, Value)> = g.lock().unwrap().events.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    assert!(all.len() > 1 && all.len() == parts().len(), "{} at Google, {} here", all.len(), parts().len());
+    // Private and red, by another app.
+    for (k, mut v) in all { (v["visibility"], v["colorId"]) = ("private".into(), "11".into()); g.lock().unwrap().put(&k, v); }
+    u.refresh(&s);
+    w.forget();
+    let late = Seen { flight: f.clone(), status: Status::Delayed, departs: Some(t + H), arrives: Some(t + 13 * H) };
+    u.store.seen_flight(id, "made up", &late, t - D).unwrap();
+    u.refresh(&s);
+    let sent = || w.seen.lock().unwrap().iter().filter(|r| !matches!(&*r.method, "GET") && r.path != "/token").map(|r| (r.method.clone(), r.json())).collect::<Vec<_>>();
+    assert!(sent().is_empty(), "news alone changes nothing: {:?}", sent());
+    let undo = u.store.take_news(id).unwrap();
+    u.refresh(&s);
+    let check = |n: usize| {
+        let sent = sent();
+        assert_eq!(sent.len(), n, "{sent:?}");
+        for (m, v) in &sent {
+            assert_eq!(m, "PATCH");
+            for k in v.as_object().unwrap().keys() { assert!(["start", "end", "summary", "description"].contains(&k.as_str()), "{k} in {v}") }
+        }
+        for v in g.lock().unwrap().events.values() { assert!(v["visibility"] == "private" && v["colorId"] == "11", "{v}") }
+    };
+    check(parts().len());
+    w.forget();
+    u.store.undo_event(undo).unwrap();
+    u.refresh(&s);
+    check(parts().len());
+    // With a guest the service mails, and only when the user said so, for the flight alone.
+    use ugot_core::calendar::changes::{self, Change, Told, Undone};
+    let fly = u.store.trip(id).unwrap().unwrap().events.iter().find(|e| e.0 == Part::Fly).unwrap().1;
+    let o = { let t = mon(); u.store.occurrences(t, t + 7 * D).unwrap().into_iter().find(|o| o.event_id == fly).unwrap() };
+    u.store.change_event(fly, o.original_start, Scope::All, &EventDraft { guests: vec![Guest { email: "bo@test.dev".into(), name: String::new(), answer: Answer::Waiting, organizer: false }], ..o.event }).unwrap();
+    u.refresh(&s);
+    for told in [Told::Nobody, Told::Service] {
+        w.forget();
+        let c = Change::Flight(id, Wish::News);
+        let (guests, q) = changes::question(&u.store, &c).unwrap();
+        assert_eq!((guests.len(), q.unwrap().ways.iter().map(|w| w.1).collect::<Vec<_>>()), (1, vec![Told::Service, Told::Nobody]));
+        let k = changes::keep(&u.store, &c, told, &guests, &ugot_core::zones::Zone::here()).unwrap();
+        u.refresh(&s);
+        let mailing = w.seen.lock().unwrap().iter().filter(|r| r.method == "PATCH" && r.path.contains("sendUpdates=all")).count();
+        assert_eq!((k.letters.len(), mailing), (0, usize::from(told == Told::Service)));
+        // The guests would hear again, so that is asked.
+        match changes::undo(&u.store, &k.text, &k.back).unwrap() {
+            Undone::Done(_) => assert!(told == Told::Nobody),
+            Undone::Ask(_) => { assert!(told == Told::Service); changes::undo_and_tell(&u.store, &k.text, &k.back).unwrap(); }
+        }
+        u.refresh(&s);
+    }
+}
 /// A flight ends by another clock, and some of it is nobody else's business. What a service cannot keep is not promised.
 #[test]
 fn a_flight_a_color_and_a_secret_on_every_service() {

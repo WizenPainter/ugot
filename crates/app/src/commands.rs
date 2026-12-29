@@ -21,7 +21,7 @@ pub enum Cmd {
     /// The n-th line under Accounts: everything, a group or an account.
     Scope(u8),
     SendLater, Remind, Snippets, IntroReply, InviteYes, InviteMaybe, InviteNo, GoReminders,
-    GoCalendar, CalCreate, CalNew, CalToday, CalNext, CalPrevious, CalDay, CalWeek, CalMonth, CalDate, CalZones, CalAdd, CalJoin, BlockTime, FreeTimes,
+    GoCalendar, CalCreate, CalNew, CalFlight, CalToday, CalNext, CalPrevious, CalDay, CalWeek, CalMonth, CalDate, CalZones, CalAdd, CalJoin, BlockTime, FreeTimes,
     CalDown, CalUp, CalEdit, CalDelete, CalEarlier, CalLater, CalDayBefore, CalDayAfter, CalShorter, CalLonger, CalCopy, CalCut, CalPaste, CalDuplicate,
     /// So many days side by side.
     Days(u8),
@@ -127,6 +127,7 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::GoFolder, "Go to folder or label…", &["g l"], "open label"),
     c(Cmd::CalCreate, "New event…", &["c"], "calendar create add appointment meeting call block time schedule"),
     c(Cmd::CalNew, "New event with all details…", &["shift-c"], "calendar create add appointment meeting start end all day repeat guests"),
+    c(Cmd::CalFlight, "Add a flight…", &[], "calendar flight plane airport trip travel booking"),
     c(Cmd::CalToday, "Go to today", &["t"], "calendar now"),
     c(Cmd::CalNext, "Next days", &["j", "right"], "calendar week forward"),
     c(Cmd::CalPrevious, "Previous days", &["k", "left"], "calendar week back"),
@@ -221,7 +222,7 @@ pub const SHEET: &[(&str, &[Cmd])] = &[
     (mark("Write"), &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::InviteYes, Cmd::InviteMaybe, Cmd::InviteNo, Cmd::SendLater, Cmd::Remind, Cmd::Snippets, Cmd::FreeTimes]),
     ("Ugot", &[Cmd::Palette, Cmd::Search, Cmd::Refresh, Cmd::Summarize, Cmd::Ask, Cmd::Settings, Cmd::Shortcuts, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize]),
     (mark("Read"), &[Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Look, Cmd::Print, Cmd::Source]),
-    (mark("Calendar"), &[Cmd::CalCreate, Cmd::CalNew, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrevious, Cmd::CalDate, Cmd::CalDay, Cmd::CalWeek, Cmd::CalMonth, Cmd::CalZones, Cmd::CalAdd, Cmd::CalJoin, Cmd::CalDown, Cmd::CalUp, Cmd::CalEdit, Cmd::CalDelete, Cmd::CalCopy, Cmd::CalCut, Cmd::CalPaste, Cmd::CalDuplicate, Cmd::CalEarlier, Cmd::CalLater, Cmd::CalDayBefore, Cmd::CalDayAfter, Cmd::CalShorter, Cmd::CalLonger]),
+    (mark("Calendar"), &[Cmd::CalCreate, Cmd::CalNew, Cmd::CalFlight, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrevious, Cmd::CalDate, Cmd::CalDay, Cmd::CalWeek, Cmd::CalMonth, Cmd::CalZones, Cmd::CalAdd, Cmd::CalJoin, Cmd::CalDown, Cmd::CalUp, Cmd::CalEdit, Cmd::CalDelete, Cmd::CalCopy, Cmd::CalCut, Cmd::CalPaste, Cmd::CalDuplicate, Cmd::CalEarlier, Cmd::CalLater, Cmd::CalDayBefore, Cmd::CalDayAfter, Cmd::CalShorter, Cmd::CalLonger]),
 ];
 
 #[cfg(test)]

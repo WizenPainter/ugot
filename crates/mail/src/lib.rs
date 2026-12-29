@@ -12,6 +12,7 @@ mod bcc;
 pub mod calendar;
 pub mod check;
 mod discover;
+pub mod flights;
 pub mod hosts;
 pub mod health;
 mod imap;
@@ -336,6 +337,7 @@ impl Engine {
         handle.spawn(wake_snoozed(shared.store.clone()));
         handle.spawn(health::watch(shared.clone()));
         handle.spawn(calendar::run(shared.clone()));
+        handle.spawn(flights::run(shared.clone()));
         for a in shared.store.accounts()? { let s = shared.clone(); handle.spawn(async move { s.start_worker(a.id).await }); }
         drop(_in_runtime);
         Ok(Engine { inner: Arc::new(Inner { shared, handle, runtime: Mutex::new(Some(runtime)) }) })

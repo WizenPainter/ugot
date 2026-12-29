@@ -2,6 +2,7 @@
 //! mouse are in `grid`, the chosen event in `side`, whom a change is told in `guests`, mail in `marks`.
 
 mod add;
+mod flights;
 mod form;
 mod grid;
 mod guests;
@@ -85,6 +86,7 @@ pub struct Cal {
     /// Counts what may have changed in the calendar.
     pub changes: u64,
     pub(super) invited: Option<invite::Invited>,
+    flown: Option<flights::Flown>,
     /// How wide the card above a mail was drawn last.
     card: Rc<Cell<Pixels>>,
     /// The event chosen, and when it starts.
@@ -125,7 +127,7 @@ impl Cal {
         let mut zones: Vec<Zone> = ids.iter().filter_map(|id| if id.is_empty() { Some(Zone::here()) } else { Zone::by_id(id) }).take(MOST).collect();
         if zones.is_empty() { zones.push(Zone::here()) }
         let days: i32 = store.setting(DAYS).ok().flatten().filter(|d| (1..=9).contains(d) || *d == month::MONTH).unwrap_or(7);
-        let mut this = Self { zones, days, left: 0., top: habits.work.map_or(7.5, |w| (w.0 as f32 / 60. - 0.5).max(0.)), glide: None, settling: None, area: Default::default(), calendars: vec![], events: vec![], loaded: None, stale: true, changes: 0, invited: None, card: Default::default(), chosen: None, drag: None, writing: None, panel: None, pending: None, under: None, copied: None, small: None, asked: None, shades: vec![], follow: None, planned: vec![], tones: (0, vec![]), clock: 56., minute: 0, offer: None, next: ((0, u64::MAX), None), ahead: None };
+        let mut this = Self { zones, days, left: 0., top: habits.work.map_or(7.5, |w| (w.0 as f32 / 60. - 0.5).max(0.)), glide: None, settling: None, area: Default::default(), calendars: vec![], events: vec![], loaded: None, stale: true, changes: 0, invited: None, flown: None, card: Default::default(), chosen: None, drag: None, writing: None, panel: None, pending: None, under: None, copied: None, small: None, asked: None, shades: vec![], follow: None, planned: vec![], tones: (0, vec![]), clock: 56., minute: 0, offer: None, next: ((0, u64::MAX), None), ahead: None };
         this.left = f64::from(this.first_for(this.today()));
         this
     }
@@ -254,6 +256,7 @@ impl Ugot {
                 self.go(Place::Calendar, self.scope.clone(), window, cx)
             }
             Cmd::CalCreate if here => self.write_event(None, window, cx),
+            Cmd::CalFlight => self.new_flight(window, cx),
             Cmd::CalNew => { if !here { self.go_calendar(window, cx) } self.new_in_full(window, cx) }
             // The event has the name of the mail.
             Cmd::BlockTime => { let Some(s) = self.open.as_ref().map(|t| named(&t.summary.subject).to_string()) else { return true }; self.go_calendar(window, cx); self.write_event(Some(s), window, cx) }
@@ -366,6 +369,7 @@ impl Ugot {
         self.which(&o, t!("Change||an event"), move |this, o, scope, window, cx| this.settle_online(Change::Set(Box::new(o.clone()), scope, to.clone()), online, window, cx), window, cx)
     }
     fn remove_event(&mut self, o: Occurrence, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remove_trip(&o, window, cx) { return }
         self.which(&o, t!("Delete"), |this, o, scope, window, cx| this.settle_event(Change::Remove(Box::new(o.clone()), scope), window, cx), window, cx)
     }
     fn which(&mut self, o: &Occurrence, title: &'static str, run: impl Fn(&mut Ugot, &Occurrence, Scope, &mut Window, &mut Context<Ugot>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,6 +390,7 @@ impl Ugot {
     fn fresh(&self, calendar: i64, start: i64, end: i64, all_day: bool, z: &Zone) -> EventDraft { EventDraft { alerts: usual::alerts(&self.store, calendar, all_day), ..blank(calendar, start, end, all_day, z) } }
     /// With all there is to say about it.
     fn new_in_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flight_written(window, cx) { return }
         let written = self.written();
         if written.is_none() && self.save_panel(window, cx) { return }
         let calendar = self.home_calendar();
@@ -413,8 +418,10 @@ impl Ugot {
         let sub = cx.subscribe_in(&input, window, |this, f, e: &InputEvent, window, cx| match e {
             InputEvent::Change => {
                 let text = f.read(cx).value().to_string();
+                let flight = this.flight_line(&text);
                 let Some(w) = &mut this.cal.writing else { return };
                 (w.lines, w.at) = (typed::read(&text, now_ms(), w.slot, None, &Zone::here()), 0);
+                if let Some(f) = flight.filter(|_| w.title.is_none()) { w.lines.insert(0, f) }
                 if let Some(t) = &w.title { for l in w.lines.iter_mut().filter(|l| l.title.is_empty()) { l.title = t.clone() } }
                 this.show_written(cx)
             }
@@ -432,6 +439,7 @@ impl Ugot {
     fn draft_of(&self, t: &typed::Typed, calendar: i64) -> EventDraft { EventDraft { title: t.title.clone(), repeats: t.repeats.clone(), ..self.fresh(calendar, t.start, t.end, t.all_day, &t.zone.clone().unwrap_or_else(Zone::here)) } }
     fn choose_written(&mut self, by: i32, cx: &mut Context<Self>) { if let Some(w) = self.cal.writing.as_mut().filter(|w| !w.lines.is_empty()) { w.at = (w.at as i32 + by).rem_euclid(w.lines.len() as i32) as usize; self.show_written(cx) } }
     fn keep_written(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flight_written(window, cx) { return }
         let Some(d) = self.written() else { return };
         self.cal.writing = None;
         self.focus.focus(window, cx);
@@ -456,7 +464,7 @@ impl Ugot {
         let here = Zone::here();
         Step { title: t!("New event").into(), placeholder: t!("Lunch with Ana tomorrow 1pm 45m").into(), only_typed: true, note: t!("A time, a length, a place on earth and “every Monday” are understood, in any order.").into(),
             entries: vec![Entry::text(t!("Call Ken fri 9am Singapore time for 30 min")), Entry::text(t!("Trade fair 24 dec")), Entry::text(t!("Stand-up every weekday 9:15 15m"))],
-            typed: Some(Rc::new(move |text| typed::read(text, now_ms(), slot, None, &here).into_iter().map(&line).collect())), ..Default::default() }
+            typed: Some(Rc::new(move |text| flights::typed_entry(text).into_iter().chain(typed::read(text, now_ms(), slot, None, &here).into_iter().map(&line)).collect())), ..Default::default() }
     }
     fn date_step(&self) -> Step {
         let here = self.cal.zone().clone();

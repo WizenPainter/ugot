@@ -14,7 +14,7 @@ use crate::theme::px;
 use gpui_kit::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Accounts, Ai, Apps, Looks, Scripts, General, Mail, Calendar, Snippets, Keys }
+pub enum Tab { Accounts, Ai, Apps, Looks, Scripts, General, Mail, Calendar, Flights, Snippets, Keys }
 
 pub enum SettingsEvent { Close, Update, Calendar, Say(String), Connect(Purpose), Phone, Status }
 
@@ -46,10 +46,11 @@ pub struct Settings {
     connecting: Option<AiApp>,
     preset: String,
     models: Vec<String>,
-    note: Option<(SharedString, bool)>,
+    pub(super) note: Option<(SharedString, bool)>,
     work: Option<Task<()>>,
     pub(super) pickers: Option<super::looks::Pickers>,
     snippets: Option<Entity<super::snippets::Editor>>,
+    pub(super) flights: super::flighttab::Flights,
     pub(super) keying: Option<super::keystab::Keying>,
 }
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -81,7 +82,7 @@ impl Settings {
         focus.focus(window, cx);
         let config = services.assistant.as_ref().and_then(|a| a.config().ok().flatten());
         let accounts = services.store.accounts().unwrap_or_default();
-        let mut this = Self { groups: services.store.groups().unwrap_or_default(), services, tab, accounts, f, editing: None, removing: None, grouping: None, devices: None, focus, connecting: None,
+        let mut this = Self { flights: Default::default(), groups: services.store.groups().unwrap_or_default(), services, tab, accounts, f, editing: None, removing: None, grouping: None, devices: None, focus, connecting: None,
             preset: String::new(), models: vec![], note: None, work: None, pickers: None, snippets: None, keying: None };
         if let Some(c) = config { this.choose_preset(&c.preset, Some(&c), window, cx) }
         this
@@ -508,12 +509,12 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors;
-        let body = match self.tab { Tab::Accounts => self.accounts_tab(cx), Tab::Ai => self.ai_tab(cx), Tab::Apps => self.apps_tab(cx), Tab::Looks => self.looks_tab(window, cx), Tab::Scripts => self.scripts_tab(cx), Tab::General => self.general_tab(cx), Tab::Mail => self.mail_tab(cx), Tab::Calendar => self.calendar_tab(cx), Tab::Snippets => { let (store, back) = (self.services.store.clone(), self.focus.clone()); div().child(self.snippets.get_or_insert_with(|| cx.new(|cx| super::snippets::Editor::new(store, back, window, cx))).clone()) }, Tab::Keys => self.keys_tab(window, cx) };
+        let body = match self.tab { Tab::Accounts => self.accounts_tab(cx), Tab::Ai => self.ai_tab(cx), Tab::Apps => self.apps_tab(cx), Tab::Looks => self.looks_tab(window, cx), Tab::Scripts => self.scripts_tab(cx), Tab::General => self.general_tab(cx), Tab::Mail => self.mail_tab(cx), Tab::Calendar => self.calendar_tab(cx), Tab::Flights => self.flights_tab(cx), Tab::Snippets => { let (store, back) = (self.services.store.clone(), self.focus.clone()); div().child(self.snippets.get_or_insert_with(|| cx.new(|cx| super::snippets::Editor::new(store, back, window, cx))).clone()) }, Tab::Keys => self.keys_tab(window, cx) };
         v_flex().size_full().key_context("Settings").track_focus(&self.focus).on_action(cx.listener(|this, _: &Leave, window, cx| this.leave(window, cx)))
             .child(h_flex().h(px(52.)).flex_none().px_6().map(crate::window::strip)
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t!("Settings")))
                 .child(Button::new("close-settings").ghost().small().icon(IconName::X).tooltip(t!("Close")).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))))
-            .child(h_flex().flex_none().flex_wrap().px_6().gap_x_5().border_b_1().border_color(c.border).children([(Tab::Accounts, t!("Accounts")), (Tab::Ai, t!("AI provider")), (Tab::Apps, t!("AI apps")), (Tab::Looks, t!("Appearance")), (Tab::Keys, t!("Shortcuts")), (Tab::Scripts, t!("Scripts")), (Tab::General, t!("General")), (Tab::Mail, t!("Mail")), (Tab::Calendar, t!("Calendar")), (Tab::Snippets, t!("Snippets"))].into_iter().filter(|t| !(crate::STORE && t.0 == Tab::Scripts)).map(|(t, label)| {
+            .child(h_flex().id("settings-tabs").flex_none().max_h(relative(0.45)).overflow_y_scroll().flex_wrap().px_6().gap_x_5().border_b_1().border_color(c.border).children([(Tab::Accounts, t!("Accounts")), (Tab::Ai, t!("AI provider")), (Tab::Apps, t!("AI apps")), (Tab::Looks, t!("Appearance")), (Tab::Keys, t!("Shortcuts")), (Tab::Scripts, t!("Scripts")), (Tab::General, t!("General")), (Tab::Mail, t!("Mail")), (Tab::Calendar, t!("Calendar")), (Tab::Flights, t!("Flights")), (Tab::Snippets, t!("Snippets"))].into_iter().filter(|t| !(crate::STORE && t.0 == Tab::Scripts)).map(|(t, label)| {
                 let on = self.tab == t;
                 div().id(label).flex_none().whitespace_nowrap().role(Role::Tab).aria_label(label).aria_selected(on).py_2().cursor_pointer().border_b_2().border_color(if on { c.primary } else { transparent_black() }).text_color(if on { c.foreground } else { c.muted_foreground }).child(label)
                     .on_click(cx.listener(move |this, _, window, cx| { this.tab = t; this.note = None; this.keying = None; this.focus.focus(window, cx); cx.notify() })).test_support()

@@ -42,7 +42,7 @@ impl Ugot {
     }
     pub(super) fn has_files(&self) -> bool { self.open.as_ref().is_some_and(|t| t.messages.iter().any(|m| !m.attachments.is_empty())) }
 
-    fn closed_in_spam(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn closed_in_spam(&mut self, cx: &mut Context<Self>) -> bool {
         let spam = self.in_spam();
         if spam { self.say(t!("Files stay closed in Spam. If you trust this message, choose Not spam first"), None, false, cx) }
         spam

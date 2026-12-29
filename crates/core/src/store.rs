@@ -4,7 +4,7 @@ use std::{path::Path, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::broadcast;
 
 /// Each step brings the database one version further. Never change one that has shipped.
-const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql"), include_str!("known.sql")];
+const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql"), include_str!("known.sql"), include_str!("flights.sql")];
 
 /// For so long at least, and so many looks a minute or more apart that find nothing more, mail that is missing after a folder began anew is
 /// waited for. Proton Mail Bridge can take hours to fill its folders.
@@ -364,6 +364,52 @@ mod tests {
         c.execute_batch(r#"INSERT INTO accounts (id, email, provider, auth, settings) VALUES (1, 'me@test.dev', 'imap', '"password"', '{"imap":{"host":"localhost","port":1,"security":"tls"},"smtp":{"host":"localhost","port":1,"security":"tls"},"username":"me"}');
             INSERT INTO settings VALUES ('looks', '"mine"'); CREATE TABLE much (x); INSERT INTO much VALUES (randomblob(3000000));"#).unwrap();
         c
+    }
+    /// The first 14 steps are those of 0.1.6. Everything in its database is there afterwards, to the letter, by way of step 15 and at once.
+    /// What it did not read about events is filled in from what the service had said, but only on the way from 14.
+    #[test]
+    fn a_calendar_from_0_1_6_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.db");
+        let real = Connection::open_in_memory().unwrap();
+        real.execute_batch(&STEPS[..14].concat()).unwrap();
+        // With the columns of that time.
+        let all = |c: &Connection, tables: &[String]| -> Vec<String> { tables.iter().map(|t| {
+            let columns = real.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap().column_names().join("\", \"");
+            let mut s = c.prepare(&format!("SELECT \"{columns}\" FROM \"{t}\"")).unwrap();
+            let n = s.column_count();
+            let rows: Vec<String> = s.query_map([], |r| Ok((0..n).map(|i| r.get_ref(i).unwrap().as_str().map_or_else(|_| format!("{:?}", r.get_ref(i).unwrap()), str::to_string)).collect::<Vec<_>>().join("|"))).unwrap().map(Result::unwrap).collect();
+            format!("{t}: {}", rows.join("\n"))
+        }).collect() };
+        // Filled by today's code, so that every kind of row is there, and then taken back to what 0.1.6 knew.
+        { let s = Store::open(&path, &[7; 32]).unwrap(); s.write().execute_batch(r#"INSERT INTO accounts (email, provider, auth, settings) VALUES ('me@test.dev', 'imap', '"password"', '{"imap":{"host":"h","port":993,"security":"tls"},"smtp":{"host":"h","port":465,"security":"tls"},"username":"me"}');
+            INSERT INTO folders (id, account_id, path, role, uid_validity, last_uid, name) VALUES (1, 1, 'INBOX', 'inbox', 9, 9, ''), (2, 1, 'Sent', 'sent', 9, 9, '');
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO threads (id, account_id) SELECT i, 1 FROM n;
+            INSERT INTO messages (id, account_id, thread_id, folder_id, uid, role, seen, flagged, dirty, message_id, refs, subject, from_name, from_email, reply_to, to_json, cc_json, date, snippet, attachments, category, category_by_server)
+                SELECT id, 1, id, 1, id, 'inbox', 1, 0, 0, '<' || id || '@x>', '[]', 'Hello', 'Ana', 'ana@people.dev', '[]', '[]', '[]', 1700000000000 + id, 'Hello', '[]', 'primary', 0 FROM threads;
+            INSERT INTO bodies SELECT id, 'x', '' FROM messages;"#).unwrap(); crate::calendar::demo::fill(&s, true).unwrap(); }
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; DROP TABLE flight_mails; DROP TABLE trip_events; DROP TABLE trips; ALTER TABLE events DROP COLUMN sent; PRAGMA user_version = 14;", "07".repeat(32))).unwrap();
+        let shape = |c: &Connection| -> Vec<String> { c.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY sql").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+        assert_eq!(shape(&c), shape(&real));
+        let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE 'fts%' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let before = all(&c, &tables);
+        assert!(before.iter().any(|t| t.starts_with("events: ") && t.len() > 1000));
+        drop(c);
+        let secret = r#"INSERT INTO calendars (id, origin, remote_id, name, color) VALUES (77, 'google', 'r', 'Me', 0);
+            INSERT INTO events (id, calendar_id, uid, remote_id, first, last, words, json, raw) SELECT 77, 77, 'secret', 'r', first, last, '', json_remove(json, '$.draft.private'), '{"visibility":"private"}' FROM events WHERE ends IS NULL LIMIT 1;"#;
+        let private = |s: &Store| -> Option<bool> { s.write().query_row("SELECT json_extract(json, '$.draft.private') FROM events WHERE id = 77", [], |r| r.get(0)).unwrap() };
+        for (from, extra) in [(14, ""), (15, STEPS[14])] {
+            for more in ["", secret] {
+                let old = dir.path().join(format!("{from}-{}.db", more.len()));
+                std::fs::copy(&path, &old).unwrap();
+                unlock(&old, &[7; 32]).unwrap().execute_batch(&format!("{extra} PRAGMA user_version = {from}; {more}")).unwrap();
+                let s = Store::open(&old, &[7; 32]).unwrap();
+                assert!(s.trips(0, i64::MAX).unwrap().is_empty());
+                assert_eq!(s.write().query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0)).unwrap(), STEPS.len());
+                if more.is_empty() { for (a, b) in all(&s.write(), &tables).iter().zip(&before) { for (a, b) in a.lines().zip(b.lines()) { assert_eq!(if from == 14 { a.replace(r#","unknown":["private","color","end_zone"]"#, "") } else { a.into() }, b, "from {from}") } } } else { assert_eq!(private(&s), (from == 14).then_some(true), "from {from}") }
+            }
+        }
     }
     /// For crates/app/tests/updates.py: `UGOT_OLD_DB=FILE cargo test -p ugot-core --lib an_old_database -- --ignored`.
     #[test]
