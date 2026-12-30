@@ -148,8 +148,25 @@ fn the_update_keeps_everything_and_copies_it_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The CPU time of this thread, so a busy Mac does not count.
+/// The CPU time of this thread, so a busy computer does not count.
+#[cfg(target_os = "macos")]
 fn cpu() -> Duration { extern "C" { fn clock_gettime_nsec_np(c: i32) -> u64; } Duration::from_nanos(unsafe { clock_gettime_nsec_np(16) }) }
+#[cfg(target_os = "linux")]
+fn cpu() -> Duration {
+    extern "C" { fn clock_gettime(c: i32, t: *mut [i64; 2]) -> i32; }
+    let mut t = [0; 2];
+    assert_eq!(unsafe { clock_gettime(3, &mut t) }, 0);
+    Duration::new(t[0] as u64, t[1] as u32)
+}
+/// In the system and in the program, in steps of 100 ns.
+#[cfg(windows)]
+fn cpu() -> Duration {
+    #[link(name = "kernel32")]
+    extern "system" { fn GetCurrentThread() -> isize; fn GetThreadTimes(t: isize, made: *mut u64, ended: *mut u64, system: *mut u64, own: *mut u64) -> i32; }
+    let (mut made, mut ended, mut system, mut own) = (0, 0, 0, 0);
+    assert_ne!(unsafe { GetThreadTimes(GetCurrentThread(), &mut made, &mut ended, &mut system, &mut own) }, 0);
+    Duration::from_nanos((system + own) * 100)
+}
 
 /// A mail of 3 KB: one zone of its own with one rule that has a COUNT. Every look at that rule counts it out from its beginning.
 #[test]

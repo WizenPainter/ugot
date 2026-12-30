@@ -88,7 +88,9 @@ try:
     # A typed group is kept, and Enter opens the inbox as the button does.
     if CASE == "imap": put("Name in Ugot", "Tester"); put("Group", "Work"); do("key enter")
     else: do('click label:"Open inbox"')
-    time.sleep(1.5); shot("last-" + CASE)
+    until('find label:"New message"', '"label":"New message"'); time.sleep(1.5); shot("last-" + CASE)
+    lost = [l for l in open(log.name, encoding="utf-8", errors="replace").read().splitlines() if '"ok":false' in l]
+    assert not lost, lost
     do("quit"); app.wait(5)
     if CASE == "bridge":   # asking where the mail is tells nobody whose it is
         cards = ask("cards")

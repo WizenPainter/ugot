@@ -192,6 +192,8 @@ impl Web {
 fn one(c: TcpStream, log: &Mutex<Vec<Req>>, f: &dyn Fn(&Req) -> Res) -> Option<()> {
     let mut r = BufReader::new(c.try_clone().ok()?);
     let mut c = c;
+    // An answer goes out in several pieces, and Linux would hold back the later ones for 40 ms each time.
+    c.set_nodelay(true).ok()?;
     loop {
         let mut line = String::new();
         if r.read_line(&mut line).ok()? == 0 { return None }
@@ -276,10 +278,12 @@ fn dav_server(d: Dav) -> (Web, Arc<Mutex<Dav>>) { let d = Arc::new(Mutex::new(d)
 fn stamp(ms: i64) -> String { calendar::repeats::write_time(ms / 1000) }
 fn event(uid: &str, title: &str, start: i64, more: &str) -> String { format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//other//app//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:{}Z\r\nDTEND:{}Z\r\nSUMMARY:{title}\r\nX-OTHER-APP:keep me\r\n{more}END:VEVENT\r\nEND:VCALENDAR\r\n", stamp(start), stamp(start + H)) }
 fn plain() -> Ugot { ugot(Services { system: System(None), ..Services::default() }) }
-fn connect(u: &Ugot, w: &Web) -> Source {
+fn connect(u: &Ugot, w: &Web) -> Source { connect_beside(u, w, &[]) }
+/// `others` is what computers that are connected already sign in with. They look at their calendars by themselves, at any time.
+fn connect_beside(u: &Ugot, w: &Web, others: &[&str]) -> Source {
     let found = block_on(u.engine.calendar_server(w.url(""))).unwrap();
     assert_eq!(found.url, w.url("/dav/"));
-    assert_eq!(w.count(|r| !r.head("authorization").is_empty()), 0, "no password before the user saw the server");
+    assert_eq!(w.count(|r| !r.head("authorization").is_empty() && !others.contains(&r.head("authorization"))), 0, "no password before the user saw the server");
     block_on(u.engine.add_caldav(found, None, "me".into(), Some("pw".into()))).unwrap()
 }
 
@@ -340,7 +344,7 @@ fn caldav_from_the_address_to_every_change() {
     block_on(u.engine.remove_calendars(s.id)).unwrap();
     assert!(u.week().is_empty() && u.secrets.get(&secret).unwrap().is_none() && d.lock().unwrap().files.len() == 2);
 }
-fn connect_again(u: &Ugot, w: &Web) -> Source { w.forget(); connect(u, w) }
+fn connect_again(u: &Ugot, w: &Web) -> Source { w.forget(); connect_beside(u, w, &["Basic bWU6cHc="]) }
 
 #[test]
 fn caldav_when_two_change_the_same() {
@@ -2088,7 +2092,7 @@ fn a_flight_a_color_and_a_secret_on_every_service() {
     let (u, s) = microsoft();
     checks(&u, &s, "Calendar MS", None, &microsoft);
     let (w, d) = dav_server(Dav::default());
-    let dav = || { w.forget(); let u = plain(); let s = connect(&u, &w); (u, s) };
+    let dav = || { let u = plain(); let s = connect_again(&u, &w); (u, s) };
     let (u, s) = dav();
     checks(&u, &s, "Work & more", Some(COLORS[2].1), &dav);
     let file = d.lock().unwrap().text("Flight");
@@ -2745,7 +2749,7 @@ fn a_series_moves_with_all_that_is_special_in_it() {
         let what = format!("{service} {rule} {how}, forgets {}, guests {meet}", !keeps);
         let (g, m, d) = (Arc::new(Mutex::new(goo())), Arc::new(Mutex::new(Ms { keeps, scope: format!("openid email profile {CALS}"), user: "me@test.dev".into(), ..Ms::default() })), Arc::new(Mutex::new(Dav::default())));
         let w = { let (g, m, d) = (g.clone(), m.clone(), d.clone()); Web::start(move |q| match service { "google" => google(&g, q), "microsoft" => graph(&m, q), _ => dav(&d, q) }) };
-        let new = || match service { "google" => { g.lock().unwrap().tokens = 0; let (u, a) = with_google(&w); let s = sign_in(&u, a).unwrap(); (u, s) } "microsoft" => { let (u, a) = on_ms(&w); let s = sign_in(&u, a).unwrap(); (u, s) } _ => { w.forget(); let u = plain(); let s = connect(&u, &w); (u, s) } };
+        let new = || match service { "google" => { g.lock().unwrap().tokens = 0; let (u, a) = with_google(&w); let s = sign_in(&u, a).unwrap(); (u, s) } "microsoft" => { let (u, a) = on_ms(&w); let s = sign_in(&u, a).unwrap(); (u, s) } _ => { let u = plain(); let s = connect_again(&u, &w); (u, s) } };
         let (u, s) = new();
         let k = u.calendar(match service { "google" => "Me", "microsoft" => "Calendar MS", _ => "Work & more" });
         let first = EventDraft { repeats: rule.into(), guests: if meet { vec![Guest { email: "me@test.dev".into(), name: String::new(), answer: Answer::Yes, organizer: true }, Guest { email: "ann@test.dev".into(), name: "Ann".into(), answer: Answer::Waiting, organizer: false }] } else { vec![] }, ..draft(k, "Class", mon() + 9 * H) };

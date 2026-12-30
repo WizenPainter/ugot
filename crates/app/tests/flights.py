@@ -113,14 +113,14 @@ for size, text, lang, theme in () if {"settings", "fill", "airline"} & set(sys.a
 
             if en:
                 # What to do next on the day of a trip is to leave, and not to fly.
-                t = time.time() + 218 * 60; os.environ["TZ"] = "Europe/Berlin"; time.tzset()
+                t = time.time() + 218 * 60; os.environ["TZ"] = "Europe/Berlin"; getattr(time, "tzset", lambda: os.environ.pop("TZ"))()  # Windows is set to it as a whole
                 t -= t % 300; at = lambda s: time.strftime("%H:%M", time.localtime(s))
                 a.do("key escape", "key escape", "key c", "frame 3", f'type "LH 72 {time.strftime("%d %b", time.localtime(t)).lower()} FRA-GRU {at(t)} {at(t + 28800)}"', "frame 3", "key enter", "wait 200", "frame 4")
                 a.press("id:luggage-checked"); a.press("id:flight-more"); a.press("id:flight-travel"); a.do('type "40"', "frame 3", "key enter", "wait 150", "frame 4", "click id:flight-save", "wait 2500", "frame 5")
                 a.check("the sidebar says when to leave", lambda: "Leave for the airport: Frankfurt" in a.label("id:next-event") and "minute" in a.label("id:next-event")); a.shot("next")
         # The trip that is there already.
         a.do("key escape", "key escape", "frame 2", "key d", "key t", "wait 300", "frame 3")
-        days = (int(time.strftime("%u")) - 1)
+        days = time.localtime().tm_wday
         for _ in range(16 - days): a.do("key j", "frame 1")
         a.do("wait 400", "frame 4"); a.open("ZZ 214"); a.shot("card")
         a.check("the card has both ends", lambda: "Frankfurt" in a.label("id:flight-leaves") and ("Lis" in a.label("id:flight-lands")) and a.inside("id:event-panel"))

@@ -66,11 +66,11 @@ pub async fn run(shared: Arc<Shared>, account_id: i64, wake: Arc<Wake>) {
         if let Error::SignIn(m) = &e {
             let _ = shared.store.set_account_status(account_id, AccountStatus::SignIn, Some(m));
             shared.not_received(&account, &e, pace.rejected);
-            shared.check_failed(account_id, &e);
+            shared.check_stops(account_id, &e);
             wake.insisted.store(false, SeqCst);
             let end = sleep(pace.rejected);
             tokio::pin!(end);
-            loop { tokio::select! { _ = &mut end => break, _ = wake.notify.notified() => if wake.insisted.swap(false, SeqCst) { break } } }
+            loop { tokio::select! { _ = &mut end => break, _ = wake.notify.notified() => if wake.insisted.swap(false, SeqCst) { break } else { shared.check_stops(account_id, &e) } } }
             continue;
         }
         // Servers end long sessions as a matter of course; that is no reason to show an error.

@@ -36,9 +36,12 @@ impl Shared {
     pub(crate) fn check_moves(&self, id: i64) { self.checking(id, |c| if c.step != Step::Waiting { c.moved = now_ms(); }); }
     pub(crate) fn check_brings(&self, id: i64) { self.checking(id, |c| c.new += 1); }
     pub(crate) fn check_done(&self, id: i64, but: Option<String>) { self.checking(id, |c| if c.step != Step::Waiting { (c.step, c.moved) = (Step::Done { but }, now_ms()); }); }
-    pub(crate) fn check_failed(&self, id: i64, e: &Error) {
+    pub(crate) fn check_failed(&self, id: i64, e: &Error) { self.check_ends(id, e, false) }
+    /// No attempt follows until the user acts, so this one also answers what was asked after it began.
+    pub(crate) fn check_stops(&self, id: i64, e: &Error) { self.check_ends(id, e, true) }
+    fn check_ends(&self, id: i64, e: &Error, all: bool) {
         let state = self.state_of(e);
-        self.checking(id, |c| if c.step != Step::Waiting { (c.step, c.moved) = (Step::Failed { state, detail: one_line(&e.to_string(), 400) }, now_ms()); });
+        self.checking(id, |c| if all || c.step != Step::Waiting { (c.step, c.moved) = (Step::Failed { state, detail: one_line(&e.to_string(), 400) }, now_ms()); });
     }
 }
 
@@ -73,6 +76,9 @@ mod tests {
         assert_eq!((now().step, now().new), (Step::Failed { state: State::Busy, detail: "later".into() }, 1));
         s.check_asked(1);
         assert_eq!((now().step, now().new), (Step::Waiting, 0));
+        // Refused while the question came: nothing is tried again by itself, so waiting for it would never end.
+        s.check_stops(1, &Error::SignIn("wrong password".into()));
+        assert!(matches!(now().step, Step::Failed { state: State::SignIn, .. }));
         e.shutdown();
     }
 }

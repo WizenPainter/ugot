@@ -64,7 +64,7 @@ impl Settings {
                     .when(p.quiet, |d| d.child(hint(t!("Alerts of events in the calendar are silent in these hours too.")))))
                 .child(hint(t!("Muted conversations, blocked senders and spam never notify.")))
                 .when(cfg!(not(target_os = "macos")), |d| d.child(yes_no("stay", self.services.store.setting::<bool>("stay").ok().flatten().unwrap_or(false), t!("Keep getting mail after the window is closed"), cx.listener(|this, v: &bool, _, cx| { if let Err(e) = this.services.store.set_setting("stay", v) { cx.emit(SettingsEvent::Say(e.to_string())) } cx.notify() })))
-                    .child(hint(&t!("Snoozed mail and messages for later need this too. Start Ugot again to see its window. {} quits.", crate::keys::label("ugot::Quit")))))
+                    .child(hint(&t!("Snoozed mail, messages for later and alerts of events need this too. Start Ugot again to see its window. {} quits.", crate::keys::label("ugot::Quit")))))
                 .child(row(crate::words::count(), badge.into())))
             .child(part().child(title(t!("Blocked senders")))
                 .when(blocked.is_empty(), |d| d.child(hint(&crate::keys::tip(t!("Nobody. To block someone, right-click a conversation or use the command palette on it."), "palette"))))

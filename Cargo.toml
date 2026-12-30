@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/WizenPainter/ugot"
@@ -24,3 +24,8 @@ log = "0.4"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Every read of the database goes through these. Unoptimized, the tests take many times as long outside the Mac.
+[profile.dev.package]
+libsqlite3-sys = { opt-level = 3 }
+openssl-sys = { opt-level = 3 }

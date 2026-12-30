@@ -1,7 +1,8 @@
 //! Newer versions of Ugot. Once a day it asks GitHub for the number of the newest release, which says nothing about
 //! the user, and shows a line in the sidebar. Only a click there fetches one, and only what Apple has checked,
 //! our certificate has signed and is newer than this one is installed. On Windows and Linux there is no such
-//! signature yet, so there a click only opens the page to download it from.
+//! signature yet, so there a click only opens the page to download it from. They come out on other days than the Mac's,
+//! so only a release that has a file for this system counts.
 
 use crate::app::Ugot;
 use crate::theme::px;
@@ -13,7 +14,18 @@ use std::time::Duration;
 pub const KEY: &str = "look_for_updates";
 /// When GitHub answered last.
 pub const LOOKED: &str = "looked_for_updates_at";
+#[cfg(target_os = "macos")]
 const NEWEST: &str = "https://api.github.com/repos/WizenPainter/ugot/releases/latest";
+#[cfg(not(target_os = "macos"))]
+const NEWEST: &str = "https://api.github.com/repos/WizenPainter/ugot/releases?per_page=100";
+/// How the file for this system is called: what is before the version, and after it.
+#[cfg(not(target_os = "macos"))]
+const FILE: (&str, &str) = if cfg!(windows) { ("Ugot-", "-windows-x64-setup.exe") } else { ("ugot-", "-linux-x86_64.tar.gz") };
+/// Where the newest one is, once GitHub has said it.
+#[cfg(not(target_os = "macos"))]
+static PAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[cfg(not(target_os = "macos"))]
+const RELEASES: &str = "https://github.com/WizenPainter/ugot/releases";
 #[cfg(target_os = "macos")]
 const FILES: &str = "https://github.com/WizenPainter/ugot/releases/download";
 #[cfg(target_os = "macos")]
@@ -80,7 +92,20 @@ fn newest() -> Result<Version, String> {
     let answer = run!("/usr/bin/curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "15", "--max-filesize", "2000000", "-A", "Ugot", "-H", "Accept: application/vnd.github+json", NEWEST)
         .map_err(|_| t!("Could not ask GitHub for the newest version. Are you online?"))?;
     let v: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
-    v["tag_name"].as_str().and_then(Version::read).ok_or_else(|| t!("The newest version could not be read").into())
+    #[cfg(target_os = "macos")]
+    let found = v["tag_name"].as_str().and_then(Version::read);
+    #[cfg(not(target_os = "macos"))]
+    let found = newest_with(&v, FILE).map(|(n, tag)| { if let Ok(mut p) = PAGE.lock() { *p = Some(format!("{RELEASES}/tag/{tag}")) } n });
+    found.ok_or_else(|| t!("The newest version could not be read").into())
+}
+/// The newest of all releases that has this file, and its tag, which goes into an address.
+#[cfg(any(test, not(target_os = "macos")))]
+fn newest_with(all: &serde_json::Value, (before, after): (&str, &str)) -> Option<(Version, String)> {
+    all.as_array()?.iter().filter(|r| r["draft"] != true).filter_map(|r| {
+        let tag = r["tag_name"].as_str().filter(|t| t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)))?;
+        let v = r["assets"].as_array()?.iter().filter_map(|a| Version::read(a["name"].as_str()?.strip_prefix(before)?.strip_suffix(after)?)).max()?;
+        Some((v, tag.to_string()))
+    }).max_by_key(|r| r.0)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -281,7 +306,7 @@ impl Ugot {
 
     /// Nothing is installed by itself where nobody could tell whether it is really from us.
     #[cfg(not(target_os = "macos"))]
-    pub fn install_update(&mut self, cx: &mut Context<Self>) { if !crate::ALONE { cx.open_url("https://github.com/WizenPainter/ugot/releases/latest") } }
+    pub fn install_update(&mut self, cx: &mut Context<Self>) { if !crate::ALONE { cx.open_url(PAGE.lock().ok().and_then(|p| p.clone()).as_deref().unwrap_or(RELEASES)) } }
     #[cfg(target_os = "macos")]
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
         if crate::ALONE { return }
@@ -376,6 +401,21 @@ mod tests {
     #[cfg(target_os = "macos")]
     use std::fs;
 
+    #[test]
+    fn elsewhere_only_a_release_for_this_system_counts() {
+        let r = |tag: &str, files: &[&str]| serde_json::json!({ "tag_name": tag, "draft": false, "assets": files.iter().map(|f| serde_json::json!({ "name": f })).collect::<Vec<_>>() });
+        let (win, linux) = (("Ugot-", "-windows-x64-setup.exe"), ("ugot-", "-linux-x86_64.tar.gz"));
+        let mut all = vec![r("v0.1.9", &["Ugot-0.1.9.dmg", "Ugot.dmg"]), r("desktop-0.1.3", &["PKGBUILD", "Ugot-0.1.3-windows-x64-setup.exe", "Ugot-0.1.3-windows-x64.zip", "ugot-0.1.3-linux-x86_64.tar.gz"]), r("v0.1.3", &["Ugot.dmg"])];
+        let ask = |all: &[serde_json::Value], f| newest_with(&serde_json::json!(all), f).map(|(v, t)| (v.to_string(), t));
+        assert_eq!(ask(&all, win), Some(("0.1.3".into(), "desktop-0.1.3".into())), "the Mac is ahead");
+        // Of one version only what is there for this system.
+        all.push(r("v0.1.10", &["Ugot-0.1.10.dmg", "Ugot-0.1.10-windows-x64-setup.exe"]));
+        assert_eq!((ask(&all, win).unwrap(), ask(&all, linux).unwrap().0), (("0.1.10".into(), "v0.1.10".into()), "0.1.3".into()));
+        all.push(r("v9.0.0/../x", &["Ugot-9.0.0-windows-x64-setup.exe"]));
+        all.push(serde_json::json!({ "tag_name": "desktop-8.0.0", "draft": true, "assets": [{ "name": "Ugot-8.0.0-windows-x64-setup.exe" }] }));
+        assert_eq!(ask(&all, win).unwrap().0, "0.1.10");
+        assert!(ask(&[], win).is_none() && newest_with(&serde_json::json!({ "message": "rate limit" }), win).is_none());
+    }
     #[test]
     fn versions_are_compared_as_numbers() {
         let v = |s| Version::read(s).unwrap();

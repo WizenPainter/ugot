@@ -584,7 +584,7 @@ impl Ugot {
             .children(ask.map(|a| div().px_2().text_size(px(12.)).text_color(c.muted_foreground).child(a)))
             .children(lines)
             .when(empty, |d| d.child(div().px_2().pb_1().text_size(px(12.)).text_color(c.muted_foreground).child(t!("A time, a length, a place on earth and “every Monday” are understood, in any order."))))
-            .child(h_flex().px_1().child(Button::new("write-more").ghost().xsmall().label(t!("All details…")).tooltip("⌘↩").on_click(cx.listener(|this, _, window, cx| this.new_in_full(window, cx)))))
+            .child(h_flex().px_1().child(Button::new("write-more").ghost().xsmall().label(t!("All details…")).tooltip(crate::keys::pretty("cmd-enter")).on_click(cx.listener(|this, _, window, cx| this.new_in_full(window, cx)))))
         )).with_priority(1).into_any_element()
     }
 }

@@ -209,10 +209,14 @@ fn main() {
         let open = move |services: services::Services, from, cx: &mut App| {
         let (remember, problem) = (remember.clone(), problem.take());
         let (bounds, display_id) = window::restore(remember.as_ref(), cx);
+        let least = Some(window::MIN);
+        // Windows makes no window smaller than that, not even for a test of what fits.
+        #[cfg(feature = "driver")]
+        let least = least.filter(|_| std::env::var_os("GPUI_KIT_DRIVER_SIZE").is_none());
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
-            window_min_size: Some(window::MIN),
+            window_min_size: least,
             // A test need not take the screen of whoever works here.
             #[cfg(feature = "driver")]
             show: std::env::var_os("UGOT_TEST_HIDDEN").is_none(),
