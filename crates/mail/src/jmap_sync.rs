@@ -349,10 +349,15 @@ impl Worker<'_> {
             }
             patches.push((copy.clone(), patch.into(), m, to.id, moves));
         }
-        for chunk in patches.chunks(self.jmap.max_set) {
+        // Where one is whose move was never answered counts as settled after this, so that has to be certain too.
+        let (moves, flags): (Vec<_>, Vec<_>) = patches.into_iter().partition(|x| x.4 || doubt.contains_key(&x.2.id));
+        for (chunk, guard) in moves.chunks(self.jmap.max_set).map(|c| (c, true)).chain(flags.chunks(self.jmap.max_set).map(|c| (c, false))) {
             let update: Map<String, Value> = chunk.iter().map(|(id, p, ..)| (id.clone(), p.clone())).collect();
-            self.moving(chunk.iter().filter(|x| x.4).map(|(id, _, m, to, _)| (m.id, number(id), Some(*to))).collect())?;
-            let v = self.jmap.one("Email/set", json!({ "update": update })).await?;
+            let v = if guard {
+                // Begun again before anything new is read, or `doubt` would not see what has changed since the answer got lost.
+                let Some(v) = self.shift(update, chunk.iter().map(|(id, _, m, to, moves)| (m, number(id), moves.then_some(*to)))).await? else { return Box::pin(self.push()).await };
+                v
+            } else { self.jmap.one("Email/set", json!({ "update": update })).await? };
             let mut refused: HashMap<String, usize> = HashMap::new();
             let mut back: HashMap<String, Vec<&DirtyMessage>> = HashMap::new();
             for (id, _, m, to, _) in chunk {
@@ -373,6 +378,22 @@ impl Worker<'_> {
         }
         self.store.set_copying(self.account.id, &Copying::default())?;
         self.push_folders(true).await
+    }
+    /// Moves these, with where to, if nothing has changed on the server since the person was last asked. Such a request can hang for seconds. By then they
+    /// may have deleted it for good and another app may have filed it, and this would take it out of there again, or claim that place as
+    /// Ugot's own. `None`: the person has chosen something else since.
+    async fn shift(&mut self, update: Map<String, Value>, all: impl Iterator<Item = (&DirtyMessage, u32, Option<i64>)> + Clone) -> Result<Option<Value>> {
+        let before = self.store.copying(self.account.id);
+        for _ in 0..5 {
+            let v = self.jmap.one("Email/get", json!({ "ids": [], "properties": ["id"] })).await?;
+            let state = v["state"].as_str().ok_or_else(|| Error::Server(t!("the server gave an incomplete answer").into()))?;
+            let now = self.store.dirty(self.account.id)?;
+            if !all.clone().all(|(m, ..)| now.iter().any(|d| (d.id, d.version) == (m.id, m.version))) { return Ok(None); }
+            self.moving(all.clone().filter(|x| x.2.is_some()).map(|(m, uid, to)| (m.id, uid, to)).collect())?;
+            let [r] = self.jmap.call([("Email/set", json!({ "ifInState": state, "update": update }))]).await?;
+            match r { Err(e) if e == "stateMismatch" => self.store.set_copying(self.account.id, &before)?, r => return said(r).map(Some) }
+        }
+        Err(Error::Server(t!("the mailbox is changing too fast to read").into()))
     }
 
     /// Before these are moved, so that this is known if the answer never comes.
@@ -446,11 +467,10 @@ impl Worker<'_> {
                 Err(e) => e,
             };
             let there = boxes(&e);
-            // Into the bin first, but only out of the one place where it was thrown away.
+            // Into the bin first, but only out of the one place where it was thrown away. The state is the one of this look, or what came after it would be overwritten.
             if from.as_deref().is_some_and(|f| there == [f]) {
-                let state = self.jmap.one("Email/get", json!({ "ids": [], "properties": ["id"] })).await?;
                 self.moving(vec![(m.id, number(copy), Some(trash.id))])?;
-                let [r] = self.jmap.call([("Email/set", json!({ "ifInState": state["state"], "update": { copy: { "mailboxIds": { &trash.path: true } } } }))]).await?;
+                let [r] = self.jmap.call([("Email/set", json!({ "ifInState": e["state"], "update": { copy: { "mailboxIds": { &trash.path: true } } } }))]).await?;
                 self.moved(&[m.id])?;
                 match r {
                     Err(e) if e == "stateMismatch" => continue,

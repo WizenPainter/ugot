@@ -3384,7 +3384,7 @@ mod walk {
     }
     const SEEDS: u64 = 500;
     /// These found something once, so they are in every run.
-    const ONCE_WRONG: [u64; 2] = [575, 7975];
+    const ONCE_WRONG: [u64; 5] = [575, 7975, 22051, 23259, 602323];
 }
 
 // ---------------------------------------------------------------- third review of `bridge`
@@ -3499,6 +3499,84 @@ fn jmap_a_change_at_the_last_moment_counts() {
     a.again();
     assert_eq!((a.there("p1").0.as_str(), a.within("Work"), a.subjects(View::Trash)), ("Work", vec!["Lunch".to_string()], vec![]));
     assert!(refusals(|| events.try_recv().ok()).concat().contains("it is in “Work” and stays there"));
+}
+/// Thrown away and deleted for good without a connection. Ugot sees it in the inbox still, and right after that look another app puts it into a folder too.
+#[test]
+fn jmap_a_change_right_after_the_first_look_counts() {
+    let a = App::jmap(Fixture::jmap(&[ana("p1", "Lunch", 1.0)]));
+    let mut events = a.store.subscribe();
+    a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "down" }));
+    a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();
+    assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, None).unwrap().0).unwrap(), 1);
+    a.server.call(json!({ "op": "jmapSet", "set": { "looked": ["<p1@x>", { "mailboxIds/Pw": true }] } }));
+    a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "ok" }));
+    a.engine.sync_now();
+    a.settled("the end");
+    a.again();
+    assert_eq!((a.there("p1").0.as_str(), a.within("Work")), ("Work", vec!["Lunch".to_string()]));
+    assert!(refusals(|| events.try_recv().ok()).concat().contains("it is in “Work” and stays there"));
+}
+/// Moving it to the bin or to the junk takes long to get there. Meanwhile the person deletes it for good, and another app puts it into a folder too.
+#[test]
+fn jmap_a_late_move_to_a_bin_takes_nothing_out_of_a_folder() {
+    for (what, bin) in [(Action::Trash, View::Trash), (Action::Spam, View::Spam)] {
+        let a = App::jmap(Fixture::jmap(&[ana("p1", "Lunch", 1.0)]));
+        let mut events = a.store.subscribe();
+        a.server.call(json!({ "op": "jmap" }));
+        a.server.call(json!({ "op": "jmapSet", "set": { "hold": "Email/set" } }));
+        a.store.act(what, &[a.id("Lunch")]).unwrap();
+        a.engine.sync_now();
+        a.until("the move on its way", |a| a.server.call(json!({ "op": "jmap" }))["calls"].as_array().unwrap().iter().any(|c| c == "Email/set"));
+        assert_eq!(a.store.purge(&a.store.discarded(bin, None, None).unwrap().0).unwrap(), 1);
+        a.server.call(json!({ "op": "jmapPatch", "id": "<p1@x>", "patch": { "mailboxIds/Pw": true } }));
+        a.server.call(json!({ "op": "jmapSet", "set": { "hold": null } }));
+        a.settled("the end");
+        a.again();
+        assert_eq!((a.there("p1").0.as_str(), a.within("Work")), ("Inbox,Work", vec!["Lunch".to_string()]), "{what:?}");
+        assert!(refusals(|| events.try_recv().ok()).concat().contains("it is in “Inbox, Work” and stays there"), "{what:?}");
+    }
+}
+/// The same with going back to the inbox. By then another app has rescued it to the very same place, and that is not Ugot's doing.
+#[test]
+fn jmap_a_late_undo_does_not_claim_a_rescue() {
+    let a = App::jmap(Fixture::jmap(&[ana("p1", "Lunch", 1.0)]));
+    let undo = a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();
+    a.settled("the bin");
+    let mut events = a.store.subscribe();
+    a.server.call(json!({ "op": "jmap" }));
+    a.server.call(json!({ "op": "jmapSet", "set": { "hold": "Email/set" } }));
+    a.store.undo(&undo).unwrap();
+    a.engine.sync_now();
+    a.until("the way back", |a| a.server.call(json!({ "op": "jmap" }))["calls"].as_array().unwrap().iter().any(|c| c == "Email/set"));
+    a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();
+    assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, None).unwrap().0).unwrap(), 1);
+    a.server.call(json!({ "op": "jmapPatch", "id": "<p1@x>", "patch": { "mailboxIds": { "Pi": true } } }));
+    a.server.call(json!({ "op": "jmapSet", "set": { "hold": null } }));
+    a.settled("the end");
+    a.again();
+    assert_eq!((a.there("p1").0.as_str(), a.subjects(View::Inbox).len(), refusals(|| events.try_recv().ok()).len()), ("Inbox", 1, 1));
+}
+/// The way back to the inbox never got there. While Ugot asks what became of it, the mail is deleted for good, and another app rescues it to that very place.
+#[test]
+fn jmap_a_lost_undo_does_not_claim_a_rescue() {
+    let a = App::jmap(Fixture::jmap(&[ana("p1", "Lunch", 1.0)]));
+    let undo = a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();
+    a.settled("the bin");
+    let mut events = a.store.subscribe();
+    let asked = |what: &str| a.until(what, |a| a.server.call(json!({ "op": "jmap" }))["calls"].as_array().unwrap().iter().any(|c| c == what));
+    a.server.call(json!({ "op": "jmapSet", "set": { "loseAt": 1, "loseAfter": 200, "hold": "Email/changes" } }));
+    a.server.call(json!({ "op": "jmap" }));
+    a.store.undo(&undo).unwrap();
+    a.engine.sync_now();
+    asked("Email/set");
+    asked("Email/changes");
+    a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();
+    assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, None).unwrap().0).unwrap(), 1);
+    a.server.call(json!({ "op": "jmapPatch", "id": "<p1@x>", "patch": { "mailboxIds": { "Pi": true } } }));
+    a.server.call(json!({ "op": "jmapSet", "set": { "hold": null } }));
+    a.settled("the end");
+    a.again();
+    assert_eq!((a.there("p1").0.as_str(), a.subjects(View::Inbox).len(), refusals(|| events.try_recv().ok()).len()), ("Inbox", 1, 1));
 }
 /// A copy with other text took the place of the one that is shown. Deleting what is shown must not erase that.
 #[test]

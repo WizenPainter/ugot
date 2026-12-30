@@ -60,6 +60,8 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
     'Email/get': (a) => {
       if (a.ids.length > o.maxGet) fail('requestTooLarge')
       const list = a.ids.map((i) => emails.get(i)).filter(Boolean)
+      // What another app does right after the look that decides about the erasing.
+      if (o.looked && a.properties.join() === 'id,mailboxIds,keywords' && list.some((e) => e.messageId === o.looked[0])) { const [id, p] = o.looked; o.looked = null; setImmediate(() => { for (const e of byId(id)) patch(e, p) }) }
       return { state: `${changes.length}`, notFound: a.ids.filter((i) => !emails.has(i)), list: list.map((e) => { const all = { ...e, ...bodies(e, a) }; return Object.fromEntries(['id', ...a.properties].map((p) => { if (!(p in all)) fail('invalidArguments', p); return [p, all[p]] })) }) }
     },
     'Email/query': (a) => {
@@ -131,6 +133,8 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       const body = JSON.parse(Buffer.concat(chunks)), out = []
       for (const [name, args, id] of body.methodCalls) {
         o.calls.push(name)
+        // It hangs on the way, and gets here when a good deal has happened.
+        while (o.hold === name) await new Promise((r) => setTimeout(r, 5))
         const extra = []
         try {
           const need = name.startsWith('Emails') || name.startsWith('Identity') || name.startsWith('EmailSubmission') ? 'urn:ietf:params:jmap:submission' : 'urn:ietf:params:jmap:mail'

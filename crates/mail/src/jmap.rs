@@ -185,7 +185,7 @@ impl Jmap {
         }
         Ok(out)
     }
-    /// Whether this may be erased for good: only if every mailbox it is in is a bin right now. Or else the message as it is, null without one.
+    /// Whether this may be erased for good: only if every mailbox it is in is a bin right now. Or else the message as it is, with the `state` of that look, and null without one.
     pub async fn binned(&self, id: &str, bins: &[&str]) -> Result<std::result::Result<Binned, Value>> { self.proof(id, |e| boxes(e).iter().all(|b| bins.contains(b))).await }
     /// The draft that Ugot has made to send a message, if nobody has touched it since.
     pub async fn own_draft(&self, id: &str, only: &str) -> Result<Option<Binned>> { Ok(self.proof(id, |e| boxes(e) == [only] && e["keywords"]["$draft"] == true).await?.ok()) }
@@ -195,8 +195,9 @@ impl Jmap {
         let unclear = || Error::Server(t!("the server gave an incomplete answer").into());
         let Some(e) = there else { return if v["notFound"].as_array().is_some_and(|n| n.iter().any(|x| x == id)) { Ok(Err(Value::Null)) } else { Err(unclear()) } };
         if boxes(&e).is_empty() { return Err(unclear()); }
-        if !fits(&e) { return Ok(Err(e)); }
-        Ok(Ok(Binned { id: id.into(), state: v["state"].as_str().ok_or_else(unclear)?.into() }))
+        let state = v["state"].as_str().ok_or_else(unclear)?;
+        if !fits(&e) { let mut e = e; e["state"] = state.into(); return Ok(Err(e)); }
+        Ok(Ok(Binned { id: id.into(), state: state.into() }))
     }
     /// The only way to erase mail for good, see also `imap::erase`. `None` if anything has changed since it was looked at.
     pub async fn erase(&self, one: Binned) -> Result<Option<Value>> {

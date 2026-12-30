@@ -177,6 +177,8 @@ fn r7_jmap_a_note_of_one_move_for_another_change() {
         a.engine.sync_now();
         // The fixture waits with the second answer until the line is down.
         a.until("the first three", |a| a.store.dirty(a.account).unwrap().len() == 1);
+        let sent = std::cell::Cell::new(0);
+        a.until("the fourth on its way", |a| { sent.set(sent.get() + a.server.call(json!({ "op": "jmap" }))["calls"].as_array().unwrap().iter().filter(|c| *c == "Email/set").count()); sent.get() == 2 });
         a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "down" }));
         let waits = a.store.dirty(a.account).unwrap()[0].id;
         let t = a.view(view).into_iter().find(|t| a.messages(t.id)[0].id != waits).unwrap();
