@@ -142,9 +142,17 @@ impl App {
     fn until(&self, what: &str, f: impl Fn(&Self) -> bool) {
         let end = Instant::now() + Duration::from_secs(12);
         while !f(self) {
-            assert!(Instant::now() < end, "timed out waiting for {what}; account: {:?}; log: {:#?}", self.store.accounts(), self.server.log());
+            assert!(Instant::now() < end, "timed out waiting for {what}; {}; account: {:?}; log: {:#?}", self.stuck(), self.store.accounts(), self.server.log());
             std::thread::sleep(Duration::from_millis(30));
         }
+    }
+    /// Whether it is Ugot that waits, or the server that does not answer, not even to somebody new.
+    fn stuck(&self) -> String {
+        use std::{io::Read, net::TcpStream};
+        let port = self.store.account(self.account).ok().flatten().map_or(0, |a| a.settings.incoming.port);
+        let (now, began, mut b) = (ugot_core::now_ms(), Instant::now(), [0; 80]);
+        let greeting = TcpStream::connect(("127.0.0.1", port)).and_then(|mut s| { s.set_read_timeout(Some(Duration::from_secs(3)))?; s.read(&mut b) }).map(|n| String::from_utf8_lossy(&b[..n]).into_owned());
+        format!("a new line gets {greeting:?} after {:?}; gates: {}; it is {now}, receiving: {:?}; checks: {:?}", began.elapsed(), self.server.call(json!({ "op": "gates" })), self.store.health(self.account).receiving, self.engine.checks())
     }
     fn status(&self) -> AccountStatus { self.store.account(self.account).unwrap().unwrap().status }
     fn view(&self, v: View) -> Vec<ThreadSummary> { self.store.threads(&ThreadQuery::new(v)).unwrap().threads }

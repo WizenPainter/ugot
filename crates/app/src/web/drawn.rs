@@ -10,7 +10,7 @@ mod engine;
 
 use crate::commands::{Cmd, Do, COMMANDS};
 use futures::{channel::mpsc::{UnboundedReceiver, UnboundedSender}, StreamExt};
-use gpui_kit::component::{menu::{PopupMenu, PopupMenuItem}, ActiveTheme};
+use gpui_kit::component::{menu::{PopupMenu, PopupMenuItem}, spinner::Spinner, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::{cell::{Cell, RefCell}, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::{Duration, Instant}};
@@ -77,6 +77,8 @@ pub struct Page {
     image: Option<Arc<RenderImage>>, size: (u32, u32),
     over: Option<String>, pointer: Pointer, held: bool, looked: Instant,
     ticking: bool, late: bool,
+    /// A page was there. The first engine after a new installation takes seconds.
+    begun: bool,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     /// When the engine had to be started again.
     ended: Vec<Instant>,
@@ -146,7 +148,7 @@ impl Page {
         let focus = cx.focus_handle();
         let subs = [cx.on_focus(&focus, window, |this, _, _| this.line.focused.set(true)), cx.on_blur(&focus, window, |this, _, _| this.line.focused.set(false))];
         let listen = Self::listen(from, window, cx);
-        Self { line, focus, image: None, size: (0, 0), over: None, pointer: Pointer::Arrow, held: false, looked: Instant::now(), ticking: false, late: false, menu: None, ended: vec![], _listen: listen, _focus: subs }
+        Self { line, focus, image: None, size: (0, 0), over: None, pointer: Pointer::Arrow, held: false, looked: Instant::now(), ticking: false, late: false, begun: false, menu: None, ended: vec![], _listen: listen, _focus: subs }
     }
     fn listen(mut from: UnboundedReceiver<From>, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| while let Some(f) = from.next().await {
@@ -168,6 +170,7 @@ impl Page {
             From::Told(t) => match t {
                 Told::Loaded => {
                     self.line.loaded.set(true);
+                    if !std::mem::replace(&mut self.begun, true) { cx.notify() }
                     (self.ticking, self.late) = (false, false);
                     self.line.dress();
                     self.tick(window, cx);
@@ -329,6 +332,7 @@ impl Render for Page {
         }).size_full();
         div().id("page").role(Role::Document).aria_label(t!("Message")).size_full().relative().overflow_hidden().key_context("Page").track_focus(&self.focus).on_action(cx.listener(Self::copy))
             .child(paint)
+            .when(!self.begun && !self.line.html.borrow().is_empty(), |d| d.child(div().id("page-waits").absolute().inset_0().flex().items_center().justify_center().child(Spinner::new())))
             // Where a link really leads, before it is clicked.
             .when_some(self.over.clone().filter(|u| !u.starts_with("ugot-")), |d, url| d.child(div().absolute().bottom_0().left_0().max_w(relative(0.8)).px_2().py(px(2.)).rounded_tr_md().border_1().border_color(c.border).bg(c.popover).text_color(c.popover_foreground).text_xs().truncate().child(crate::format::shorten(&url, 200))))
             .children(self.menu.as_ref().map(|(at, menu, _)| deferred(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(div().occlude().child(menu.clone()))).with_priority(2)))

@@ -340,6 +340,7 @@ const ops = {
   gate: setGate,
   cuts: () => cuts,
   tries: ({ what }) => gates[what].tries,
+  gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, listening: g.server.listening }])),
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
   pause: ({ command, ms }) => { pause = [command, ms] },
   before: ({ command, path, raw }) => { before = [command, path, raw] },

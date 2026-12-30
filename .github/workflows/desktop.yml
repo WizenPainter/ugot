@@ -260,7 +260,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: mail, systems: 'demo mail signin calendars closed real', tests: 'list|keys|onboarding imap|onboarding pop|onboarding jmap|onboarding google' }
+          - { name: mail, systems: 'first demo mail signin calendars closed real', tests: 'list|keys|onboarding imap|onboarding pop|onboarding jmap|onboarding google' }
           - { name: calendar, tests: 'calendar_view|calendar_editor|calendar_daily|calendar_club' }
           - { name: fits, tests: 'calendar_fits|meetings' }
           - { name: sharing, tests: 'sharing|status|sidebar|palette' }

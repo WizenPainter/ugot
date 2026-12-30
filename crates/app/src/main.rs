@@ -51,7 +51,8 @@ use ugot_core::{secrets, KeychainSecrets, MemorySecrets, SecretStore, Store};
 use gpui_kit::*;
 use std::{borrow::Cow, sync::Arc};
 
-gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus, Plane, Luggage, TriangleAlert]);
+// Those the components have by default are only in a finished app: a debug build looks for them on the computer that made it.
+gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus, Plane, Luggage, TriangleAlert, AtSign, Calendar, CircleCheck, ExternalLink, Info, Loader, Palette, StarFill]);
 
 /// The app's icons, then those the components draw themselves.
 struct Assets;
@@ -60,6 +61,29 @@ impl AssetSource for Assets {
         match Icons.load(path)? { Some(b) => Ok(Some(b)), None => gpui_kit::assets::Assets.load(path) }
     }
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> { gpui_kit::assets::Assets.list(path) }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use core::prelude::v1::test;
+    /// One that is not in the list above is an empty space, and nothing says so.
+    #[test]
+    fn every_icon_is_packed() {
+        fn walk(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+            for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if e.is_dir() { walk(&e, found); continue }
+                let text = std::fs::read_to_string(&e).unwrap_or_default();
+                found.extend(text.split("IconName::").skip(1).map(|t| t.chars().take_while(|c| c.is_alphanumeric()).collect()));
+            }
+        }
+        // The spinner's, which is only named inside the library.
+        let mut names = std::collections::BTreeSet::from(["Loader".to_string()]);
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut names);
+        let file = |n: &str| { let mut f = String::new(); for (i, c) in n.char_indices() { if i > 0 && (c.is_uppercase() || c.is_ascii_digit()) { f.push('-') } f.extend(c.to_lowercase()) } format!("icons/{f}.svg") };
+        let missing: Vec<&String> = names.iter().filter(|n| n.starts_with(char::is_uppercase) && !matches!(Assets.load(&file(n)), Ok(Some(_)))).collect();
+        assert!(names.len() > 50 && missing.is_empty(), "{missing:?} of {}", names.len());
+    }
 }
 
 /// The version for the Mac App Store, which runs in Apple's sandbox, or for the Microsoft Store.

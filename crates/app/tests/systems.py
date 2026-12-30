@@ -1,5 +1,5 @@
 """What is different on Windows and Linux, in the real window: the drawn page, the keys, the clipboard, files, one Ugot at a time.
-systems.py demo|mail|signin|calendars|closed|real|installed [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real` and `installed`, UGOT_RELEASE the one to install.
+systems.py first|demo|mail|signin|calendars|closed|real|installed [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real` and `installed`, UGOT_RELEASE the one to install.
 Needs Node with the packages of crates/mail/tests/fixture, and Pillow. On Linux it runs inside a Wayland session."""
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from email.utils import formatdate
@@ -74,6 +74,19 @@ class Server:
     def ids(self, path): return sorted(m["id"].strip("<>").split("@")[0] for m in self.ask("list", path=path))
     def end(self): self.p.stdin.close(); self.p.wait(5)
 
+def first():
+    """How long the first letter takes: with a web view that has never run here, as after installing, and with one that has."""
+    if not WIN: return
+    env = {"LOCALAPPDATA": tempfile.mkdtemp(prefix="ugot-first-"), "UGOT_TEST_LANG": "en", "UGOT_TEST_THEME": "light"}
+    for n, most in (("never", 15), ("again", 5)):
+        began = time.time(); a = App("--demo", **env); a.do("frame 1"); window = time.time() - began; took = None
+        while took is None and time.time() - began < 60:
+            a.do("frame 1", f"screenshot {SHOTS}/first-{n}.png")
+            # Below the subject and right of the list there is nothing but the letter.
+            im = Image.open(f"{SHOTS}/first-{n}.png").convert("L"); im = im.crop((650, 150, im.width - 30, 420))
+            if sum(1 for p in im.getdata() if p < 90) > 300: took = time.time() - began
+            elif not os.path.exists(f"{SHOTS}/first-{n}-waits.png"): a.do(f"screenshot {SHOTS}/first-{n}-waits.png")
+        print(f"     {n}: the window after {window:.1f} s, the letter after {took or 60:.1f} s"); check(f"the first letter within {most} s ({n})", took and took < most); a.end()
 def demo():
     a = App("--demo")
     a.do("wait 4000", "frame 3"); a.shot("inbox")
@@ -319,7 +332,7 @@ def installed():
     press("ctrl+q"); time.sleep(3); check("Ctrl+Q", again.poll() is not None)
     if again.poll() is None: again.kill()
 
-{"demo": demo, "mail": mails, "real": real, "signin": signin, "calendars": calendars, "closed": closed, "installed": installed}[CASE]()
+{"first": first, "demo": demo, "mail": mails, "real": real, "signin": signin, "calendars": calendars, "closed": closed, "installed": installed}[CASE]()
 shutil.rmtree(OUT, ignore_errors=True)
 if keyboard: keyboard.kill()
 sys.exit(1 if failed else 0)
