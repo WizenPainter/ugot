@@ -22,6 +22,7 @@ mod mime;
 mod net;
 mod oauth;
 mod outbox;
+pub use outbox::SentCopy;
 pub mod pair;
 mod pop;
 mod pop_sync;
@@ -225,8 +226,10 @@ struct Shared {
     turns: Mutex<HashMap<String, Arc<pop_sync::Turn>>>,
     /// Failed tries per message, and per account (negative) to reach its sending server.
     tries: Mutex<HashMap<i64, u32>>,
-    /// Copies for Sent that are being put there, or how often that has failed and when it is time again.
-    filing: Mutex<HashMap<i64, (u32, Option<std::time::Instant>)>>,
+    /// Copies for Sent that are being put there, or wait for it.
+    filing: Mutex<HashMap<i64, outbox::Filing>>,
+    /// Sent, but that could not be written down.
+    loose: Mutex<Vec<outbox::Loose>>,
     probing: Mutex<HashSet<i64>>,
     checks: Mutex<HashMap<i64, check::Check>>,
     outbox: Notify,
@@ -325,6 +328,7 @@ impl Shared {
     /// Starts the account's worker, replacing one that runs with older settings.
     async fn start_worker(self: &Arc<Self>, id: i64) {
         self.stop_worker(id).await;
+        self.file_anew(id);
         let wake = Arc::new(sync::Wake::default());
         let task = self.tasks.keep(tokio::spawn(net::PATIENCE.scope(self.services.pace.answer, sync::run(self.clone(), id, wake.clone()))));
         if let Some(old) = lock(&self.workers).insert(id, Running { wake, task }) { old.task.abort(); }
@@ -361,7 +365,7 @@ impl Engine {
         let handle = runtime.handle().clone();
         let _in_runtime = handle.enter();
         let tokens = oauth::Tokens::new(&config, services.clone())?;
-        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), filing: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false), tasks: Tasks::default() });
+        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), filing: Mutex::default(), loose: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false), tasks: Tasks::default() });
         shared.store.recover_outbox()?;
         // What was so when Ugot was last open is not known to be so now. What failed is still to be mended.
         for a in shared.store.accounts()? { shared.store.update_health(a.id, |h| { if h.receiving.trouble.is_none() { h.receiving.state = ugot_core::health::State::Connecting; } h.progress = None; })?; }
@@ -486,10 +490,18 @@ impl Engine {
     pub fn check(&self, id: i64) {
         let shared = &self.inner.shared;
         shared.check_asked(id);
+        shared.file_anew(id);
         if let Some(w) = lock(&shared.workers).get(&id) { w.wake.hurry(); w.wake.insist(); }
         let _ = shared.store.hurry_postponed(Some(id));
         shared.tasks.keep(self.inner.handle.spawn(net::PATIENCE.scope(shared.services.pace.answer, shared.clone().try_sending(id))));
     }
+
+    /// What was sent and is not in Sent yet, oldest first.
+    pub fn unfiled(&self) -> Result<Vec<SentCopy>> { outbox::waiting(&self.inner.shared) }
+    /// Tries at once to put that copy in Sent. Whether it worked shows in [`Engine::unfiled`], after [`Event::Changed`].
+    pub fn file_again(&self, id: i64) { outbox::file_again(&self.inner.shared, id); }
+    /// The whole message, to be saved as an .eml file. `None` if it is in Sent by now.
+    pub fn unfiled_source(&self, id: i64) -> Result<Option<Vec<u8>>> { Ok(self.inner.shared.store.unfiled_copy(id)?.map(|c| c.raw)) }
 
     /// How the last [`Engine::check`] or [`Engine::sync_now`] of every account goes or went.
     pub fn checks(&self) -> HashMap<i64, check::Check> { lock(&self.inner.shared.checks).clone() }

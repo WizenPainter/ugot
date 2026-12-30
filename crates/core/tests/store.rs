@@ -878,6 +878,28 @@ fn old_mail_thrown_away_today_stays_in_the_trash_for_a_month() {
     assert_eq!(left(), [false, true, false, false, false, true, true]);
 }
 
+/// What came over POP and was thrown away is nowhere else. So it is not cleared away either when the account goes to an IMAP server.
+#[test]
+fn what_pop_left_in_the_trash_outlives_a_change_of_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.db");
+    let s = Store::open(&path, &[7; 32]).unwrap();
+    let e = Endpoint::new("h", 1, Security::Tls);
+    let save = |protocol| s.save_account(NewAccount { email: "pop@test.dev".into(), name: "Pop".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings { protocol, ..ServerSettings::imap(e.clone(), e.clone(), "pop") } }).unwrap().id;
+    let a = save(Protocol::Pop);
+    for r in &Role::NEEDED { s.add_folder(a, r.as_str(), *r).unwrap(); }
+    let ids: Vec<i64> = ["one", "two"].iter().enumerate().map(|(i, id)| s.ingest(&IncomingMessage { uid: i as u32, ..msg(&s, a, Role::Inbox, id, &[], now_ms()) }).unwrap().unwrap()).collect();
+    for id in &ids { s.act(Action::Trash, &[s.message(*id).unwrap().unwrap().thread_id]).unwrap(); }
+    assert_eq!(save(Protocol::Imap), a);
+    for r in &Role::NEEDED { s.add_folder(a, r.as_str(), *r).unwrap(); }
+    // One of them is on the new server as well.
+    s.ingest(&IncomingMessage { uid: 5, ..msg(&s, a, Role::Trash, "two", &[], now_ms()) }).unwrap();
+    for d in s.dirty(a).unwrap() { s.clear_dirty(d.id, d.version).unwrap(); }
+    rusqlite::Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA key = \"x'{}'\"; UPDATE messages SET binned_at = binned_at - {};", "07".repeat(32), 40 * 86_400_000i64)).unwrap();
+    s.prune().unwrap();
+    assert_eq!(ids.iter().map(|i| s.message(*i).unwrap().is_some()).collect::<Vec<_>>(), [true, false]);
+}
+
 /// After a change of servers a mail with the id of a sent one turns up. The only copy of what was sent goes only for the same mail with the same files.
 #[test]
 fn the_only_copy_of_sent_mail_is_not_given_up_for_another() {

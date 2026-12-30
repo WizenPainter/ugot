@@ -131,7 +131,7 @@ fn the_update_keeps_everything_and_copies_it_first() {
         let t: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'fts%' AND name NOT LIKE 'sqlite%' AND name NOT IN ('calendars', 'calendar_sources', 'events', 'event_times', 'invitations', 'trips', 'trip_events', 'flight_mails', 'unfiled') ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         // All that there was before. New columns are left out.
         let columns = |t: &str| c.query_row("SELECT group_concat('\"' || name || '\"') FROM pragma_table_info(?) WHERE name != 'binned_at'", [t], |r| r.get::<_, String>(0)).unwrap();
-        t.into_iter().map(|t| { let mut s = c.prepare(&format!("SELECT {} FROM {t}", columns(&t))).unwrap(); let n = s.column_count(); let mut v: Vec<String> = s.query_map([], |r| Ok((0..n).map(|i| format!("{:?}|", r.get_ref(i).unwrap())).collect())).unwrap().map(|r| r.unwrap()).collect(); v.sort(); (t, v) }).collect()
+        t.into_iter().map(|t| { let mut s = c.prepare(&format!("SELECT {} FROM {t}{}", columns(&t), if t == "settings" { " WHERE key != 'binned_since'" } else { "" })).unwrap(); let n = s.column_count(); let mut v: Vec<String> = s.query_map([], |r| Ok((0..n).map(|i| format!("{:?}|", r.get_ref(i).unwrap())).collect())).unwrap().map(|r| r.unwrap()).collect(); v.sort(); (t, v) }).collect()
     };
     let before = {
         let c = open(&path);

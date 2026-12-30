@@ -212,14 +212,14 @@ fn r8_move_without_an_id_taken_back() {
     let told = refusals(|| events.try_recv().ok());
     assert!(a.places() == [("INBOX", 1)] || !told.is_empty(), "{:?}, shown {}, told {told:?}", a.places(), a.shown());
 }
-/// 9. Moved with MOVE, the answer lost. In the inbox is another letter with the same id, which nobody chose. With and without UIDPLUS.
+/// 9. Moved with MOVE, the answer lost. In the inbox is another copy of it, with a line from a mailing list, which nobody chose. With and without UIDPLUS.
 #[test]
 fn r9_another_with_the_same_id_does_not_follow() {
     let mut wrong = vec![];
     for plus in [true, false] {
         let at = hour();
         let plugins: Vec<&str> = FULL.iter().copied().filter(|p| plus || *p != "UIDPLUS").collect();
-        let a = custom(json!({ "plugins": plugins }), &[(ana("p1", "Lunch", 1.0).body("one").raw(), at), (ana("p1", "Lunch", 1.0).body("two").raw(), at - 9000)]);
+        let a = custom(json!({ "plugins": plugins }), &[(ana("p1", "Lunch", 1.0).body("one").raw(), at), (ana("p1", "Lunch", 1.0).body("one\r\n--\r\nTo leave this list").raw(), at - 9000)]);
         let mut events = a.store.subscribe();
         a.server.call(json!({ "op": "refuse", "path": "INBOX", "command": "UID MOVE", "answer": "CUT AFTER" }));
         a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();

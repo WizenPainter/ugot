@@ -88,50 +88,53 @@ impl Worker<'_> {
         // Is it somewhere else as well, then another app may have filed the chosen one there, and this is only one like it. So both stay.
         let single = |m: &DirtyMessage| !m.erasing && twins.get(&m.message_id).is_some_and(|v| v.len() == 1);
         let (one, lost): (Vec<_>, Vec<_>) = lost.into_iter().partition(single);
-        let one = self.rescue(imap, folders, one).await?;
+        let (one, all) = self.rescue(imap, folders, one).await?;
         let mut nowhere = vec![];
         for m in one.into_iter().chain(lost) {
             let from = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned();
             match twins.get(&m.message_id).map(Vec::as_slice) {
-                Some([(f, validity, uid)]) if !m.erasing => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
+                Some([(f, validity, uid)]) if !m.erasing && all => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
                 Some([(f, ..), ..]) => { let bin = bins.iter().find(|b| b.id == *f).cloned().expect("only bins were asked"); self.unsure(&bin, [&(0, m)])?; }
                 _ if mime::is_made_up(&m.message_id) => if let Some(f) = from { self.unsure(&f, [&(0, m)])?; } else { self.nowhere(&m)?; },
                 _ => nowhere.push(m),
             }
         }
-        for m in self.rescue(imap, folders, nowhere).await? {
-            if m.erasing && !refilling { self.vanished(imap, bins, vec![m]).await?; } else if refilling { self.missing.remove(&m.id); } else { self.given_up(&m)?; }
+        let (nowhere, all) = self.rescue(imap, folders, nowhere).await?;
+        for m in nowhere {
+            if m.erasing && !refilling { self.vanished(imap, bins, vec![m], all).await?; } else if refilling { self.missing.remove(&m.id); } else { self.given_up(&m)?; }
         }
         Ok(())
     }
     /// Not where they were, and in no folder outside the bins. A move of Ugot's own that the server carried out late may have brought one into another bin. Alone
     /// there, and with no erasure ever sent, it is looked at once more and erased only if all of it is the same. After an erasure the chosen one is
     /// probably gone and this another, so it stays, and the person is told.
-    async fn vanished(&mut self, imap: &mut Imap, bins: &[Folder], all: Vec<DirtyMessage>) -> Result<()> {
+    /// So it is when a folder could not be asked, because the chosen one may be there.
+    async fn vanished(&mut self, imap: &mut Imap, bins: &[Folder], all: Vec<DirtyMessage>, asked: bool) -> Result<()> {
         let found = imap.everywhere(bins, &all.iter().map(|m| m.message_id.clone()).collect()).await?;
         for m in all {
             match found.get(&m.message_id).map(Vec::as_slice) {
                 None | Some([]) => { self.store.purged(m.id)?; self.changed = true; }
-                Some([(f, validity, uid)]) if !m.erasing && !m.doubtful => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
+                Some([(f, validity, uid)]) if asked && !m.erasing && !m.doubtful => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
                 Some([(f, ..), ..]) => { let bin = bins.iter().find(|b| b.id == *f).cloned().expect("only bins were asked"); self.unsure(&bin, [&(0, m)])?; }
             }
         }
         Ok(())
     }
-    /// Looks for messages everywhere but in the bins. Those that are found stay, the others are returned.
-    async fn rescue(&mut self, imap: &mut Imap, folders: &[Folder], mut all: Vec<DirtyMessage>) -> Result<Vec<DirtyMessage>> {
+    /// Looks for messages everywhere but in the bins. Those that are found stay, the others are returned, and whether every folder could be asked.
+    async fn rescue(&mut self, imap: &mut Imap, folders: &[Folder], mut all: Vec<DirtyMessage>) -> Result<(Vec<DirtyMessage>, bool)> {
+        let mut asked = true;
         let own = self.own.list.iter().filter(|f| !self.own.labels && !self.own.tags.contains(&f.id));
         let elsewhere: Vec<Folder> = folders.iter().filter(|f| !is_bin(f.role)).chain(own).cloned().collect();
         for f in elsewhere {
             if all.is_empty() { break; }
             let found = match imap.everywhere(std::slice::from_ref(&f), &all.iter().map(|m| m.message_id.clone()).collect()).await {
-                Err(Error::Server(_)) if f.role == Role::Folder => { self.own.look_again(); continue; }
+                Err(Error::Server(_)) if f.role == Role::Folder => { self.own.look_again(); asked = false; continue; }
                 r => r?,
             };
             for m in &all { if let Some((_, validity, uid)) = found.get(&m.message_id).and_then(|v| v.last()) { self.store.rescued(m.id, &Folder { uid_validity: *validity, ..f.clone() }, *uid)?; self.changed = true; } }
             all.retain(|m| !found.contains_key(&m.message_id));
         }
-        Ok(all)
+        Ok((all, asked))
     }
 
     /// Thrown away here, but the server has not heard of it. Proton also keeps what is erased from Spam. Through the bin, because
@@ -180,8 +183,8 @@ impl Worker<'_> {
                 There::Other => unsure.push(p),
             }
         }
-        let absent = self.rescue(imap, folders, absent).await?;
-        self.vanished(imap, bins, absent).await?;
+        let (absent, asked) = self.rescue(imap, folders, absent).await?;
+        self.vanished(imap, bins, absent, asked).await?;
         self.unsure(bin, unsure)?;
         if let Some(why) = refused { self.put_back(&why, bin, kept)?; }
         Ok(())

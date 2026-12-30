@@ -2330,6 +2330,7 @@
  "Your margin, rounded": "你的余量（已取整）",
  "Your message to {who} was not delivered": "你发给 {who} 的邮件未送达",
  "Your message “{subject}” was sent, but the copy could not be saved in Sent. Ugot keeps it and tries again.": "邮件“{subject}”已发出，但副本未能保存到“已发送”。Ugot 会保留副本并继续重试。",
+ "Your message “{subject}” was sent, but the copy could not be saved, neither in Sent nor on this computer. Ugot tries again until you quit it.": "邮件“{subject}”已发出，但副本未能保存到“已发送”，也未能保存到这台电脑。在你退出之前，Ugot 会继续重试。",
  "Your name": "你的姓名",
  "Your name, as others see it": "你的姓名（他人看到的名称）",
  "Your organization does not let Ugot in. Ask its administrator to allow Ugot at {name}.": "你的组织不允许 Ugot 访问。请让管理员在 {name} 中允许 Ugot。",

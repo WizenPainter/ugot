@@ -470,6 +470,8 @@ impl Store {
                 odd = true;
                 return Ok(Adopted::Here);
             }
+            // In a bin only the one that was chosen may be erased. Which that is needs a look into every folder, see `find_again`.
+            if role == Role::Gone { return Ok(Adopted::Elsewhere); }
             // Kept from another server: the names of its attachments have to be read anew.
             if at.is_none() && role != Role::Folder { return Ok(Adopted::Unknown); }
             if placed && (dirty != 0 || matches!(role, Role::Inbox | Role::Sent | Role::Archive)) { return Ok(Adopted::Elsewhere); }

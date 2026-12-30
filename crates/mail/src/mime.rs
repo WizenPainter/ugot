@@ -16,17 +16,44 @@ const MAX_ADDRESSES: usize = 500;
 /// Where a fetched message belongs.
 pub struct Place { pub account_id: i64, pub folder_id: i64, pub role: Role }
 
-pub fn read(place: &Place, item: &mut Item) -> Option<IncomingMessage> {
+pub fn read(place: &Place, item: &mut Item) -> Option<IncomingMessage> { read_named(place, item).map(|r| r.0) }
+/// Also the id that it gets if its own is taken.
+pub fn read_named(place: &Place, item: &mut Item) -> Option<(IncomingMessage, String)> {
     let source = item.body()?;
     let (parts, inline) = item.get("BODYSTRUCTURE").map(files).unwrap_or_default();
     let received = received(item);
     let blank = IncomingMessage { uid: item.uid(), seen: item.flag("\\Seen"), flagged: item.flag("\\Flagged"), date: received.unwrap_or_else(now_ms).min(now_ms()), attachments: parts, ..blank(place, &source) };
-    Some(careful(&source, blank, Some(inline)))
+    let own = blank.message_id.clone();
+    Some((careful(&source, blank, Some(inline)), own))
 }
+/// The mail that has its id already is another one, so this gets its own. Anybody who knows an id can write one.
+pub fn rename(m: &mut IncomingMessage, own: String) {
+    let taken = std::mem::replace(&mut m.message_id, own);
+    m.references.retain(|r| *r != taken);
+    m.references.push(taken);
+}
+
+/// Whether two messages with one id say the same. Ordinary copies do not agree in everything: a mailing list adds a line at the end or a mark to the
+/// subject, and some servers write the HTML anew. So one piece more or less in one place is still the same, and of HTML only what can be read counts.
+pub fn same_content(known: &Message, m: &IncomingMessage) -> bool {
+    let files = |all: &[Attachment]| all.iter().map(|a| (a.filename.clone(), a.size)).collect::<Vec<_>>();
+    let seen = |html: &str| html_to_text(html);
+    m.from.email.eq_ignore_ascii_case(&known.from.email) && nearly(&known.subject, &m.subject) && nearly(&known.text, &m.text) && files(&known.attachments) == files(&m.attachments)
+        && (alike(&known.html, &m.html) || nearly(&seen(&known.html), &seen(&m.html)))
+}
+fn nearly(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let start = short.iter().zip(&long).take_while(|(x, y)| x == y).count();
+    let end = short.iter().rev().zip(long.iter().rev()).take_while(|(x, y)| x == y).count();
+    start + end >= short.len() && long.len() - short.len() <= 200
+}
+/// Whether what the server calls by this id can be that message.
+pub fn answers_to(known: &Message, id: Option<String>) -> bool { id.map_or(is_made_up(&known.message_id), |id| id == known.message_id || is_made_up(&known.message_id) && known.references.contains(&id)) }
 
 /// Whether what was just read is the message that was chosen. If that was found by its id alone, the text counts as well.
 pub fn is_chosen(m: &DirtyMessage, known: &Message, r: &IncomingMessage) -> bool {
-    let id = if is_made_up(&m.message_id) { is_made_up(&r.message_id) && !m.traced } else { r.message_id == m.message_id };
+    let id = if is_made_up(&m.message_id) { (is_made_up(&r.message_id) || known.references.contains(&r.message_id)) && !m.traced } else { r.message_id == m.message_id };
     // A date in the future is shown as that of now.
     let date = r.date == known.date || r.date > now_ms() - 60_000;
     id && date && r.from.email.eq_ignore_ascii_case(&known.from.email) && alike(&r.subject, &known.subject) && (!m.traced || alike(&r.text, &known.text))

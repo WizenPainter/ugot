@@ -343,9 +343,13 @@ const ops = {
   // Every message in every folder.
   everything: () => Object.values(imap.folderCache).flatMap((f) => (f.messages ?? []).map((m) => [[f.path], m.raw.toString()])),
   // What another app does to one message, known by what is in it. Tells whether it was there.
-  shift: ({ path, has, to, copy }) => other(path, async (c) => {
+  // Whether that one is there now. If Ugot was faster (`late`: just now), there was nothing left to take, though the server says OK, and what is there is Ugot's.
+  shift: ({ path, has, to, copy, late }) => other(path, async (c) => {
     const uid = imap.getMailbox(path).messages.find((m) => m.raw.toString().includes(has))?.uid
-    return uid ? !!(await c[copy ? 'messageCopy' : 'messageMove'](`${uid}`, to, { uid: true })) && imap.getMailbox(to).messages.some((m) => m.raw.toString().includes(has)) : false
+    if (!uid) return false
+    if (late) await other(path, (d) => d.messageMove(`${uid}`, to, { uid: true }))
+    const r = await c[copy ? 'messageCopy' : 'messageMove'](`${uid}`, to, { uid: true })
+    return !!r && (c.capabilities.has('UIDPLUS') ? !!r.uidMap?.has(uid) : imap.getMailbox(to).messages.some((m) => m.raw.toString().includes(has)))
   }),
   raws: ({ path }) => imap.getMailbox(path)?.messages.map((m) => m.raw.toString()) ?? null,
   // Everything is numbered anew, and comes back bit by bit: `n` more messages, the latest first. As Bridge does after it lost its cache.

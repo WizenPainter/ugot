@@ -9248,6 +9248,7 @@ dependencies = [
  "sha2 0.10.9",
  "snow",
  "system-configuration 0.6.1",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",

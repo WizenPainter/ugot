@@ -100,7 +100,7 @@ impl Shared {
         });
     }
     pub fn fetching(&self, account: i64, done: usize, total: usize) { self.check_moves(account); self.change(account, false, |h| { h.receiving.state = State::Fetching; h.receiving.trouble = None; h.receiving.detail = None; h.progress = (total > 0).then_some((done, total)); }); }
-    pub fn received(&self, account: i64) { self.change(account, false, |h| { h.receiving.ok(now_ms()); h.progress = None; }); }
+    pub fn received(&self, account: i64) { self.change(account, false, |h| { h.receiving.ok(now_ms()); h.progress = None; }); self.let_in(account); }
     /// A sign of life while resting.
     pub fn heard(&self, account: i64) { let _ = self.store.update_health(account, |h| if h.receiving.state == State::Ok { h.receiving.ok_at = Some(now_ms()) }); }
     pub fn not_received(&self, account: &Account, e: &Error, pause: Duration) {

@@ -62,11 +62,11 @@ fn is_same(c: &Connection, id: i64, m: &IncomingMessage) -> Result<bool> {
     let (subject, from, date, text): (String, String, i64, String) = c.query_row("SELECT m.subject, m.from_email, m.date, b.text FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     Ok(date == m.date && from == m.from.email.to_lowercase() && alike(&subject, &m.subject) && alike(&text, &m.text))
 }
-/// The same files, by name.
-pub(crate) fn same_files(c: &Connection, id: i64, m: &IncomingMessage) -> Result<bool> {
+/// The same files, by name, or also by size.
+pub(crate) fn same_files(c: &Connection, id: i64, m: &IncomingMessage, sizes: bool) -> Result<bool> {
     let ours: String = c.query_row("SELECT attachments FROM messages WHERE id = ?", [id], |r| r.get(0))?;
     let ours: Vec<Attachment> = serde_json::from_str(&ours)?;
-    Ok(ours.iter().map(|a| &a.filename).eq(m.attachments.iter().map(|a| &a.filename)))
+    Ok(ours.iter().map(|a| (&a.filename, sizes.then_some(a.size))).eq(m.attachments.iter().map(|a| (&a.filename, sizes.then_some(a.size)))))
 }
 /// But for spaces and line ends, which a server may write in its own way.
 pub fn alike(a: &str, b: &str) -> bool { a.split_whitespace().eq(b.split_whitespace()) }
@@ -110,8 +110,8 @@ impl Store {
                     odd = true;
                     return Ok(None);
                 }
-                // One more with its id must not take the place of the one that was chosen.
-                if role == Role::Gone && placed { return Ok(None); }
+                // One more with its id must not take the place of the one that was chosen, also when nobody knows where that is now.
+                if role == Role::Gone { return Ok(None); }
                 if placed && (role == Role::Inbox && m.role != Role::Inbox || role == Role::Sent && matches!(m.role, Role::Archive | Role::Folder)) { return Ok(None); }
                 // On its way to a bin, and this is the copy that stays, such as the one in Sent.
                 if placed && dirty != 0 && matches!(role, Role::Trash | Role::Spam) && matches!(m.role, Role::Sent | Role::Archive | Role::Folder) { return Ok(None); }
@@ -119,7 +119,7 @@ impl Store {
                 let sure = is_same(c, id, m)?;
                 // Each protocol names attachments its own way, so after a change of servers the new names count. But what may be the only copy
                 // of sent mail goes only for the same mail with the same files.
-                if !placed && (!c.query_row("SELECT EXISTS (SELECT 1 FROM sources WHERE message_id = ?)", [id], |r| r.get(0))? || sure && same_files(c, id, m)? && !crate::remote::is_pop(c, m.account_id)?) {
+                if !placed && (!c.query_row("SELECT EXISTS (SELECT 1 FROM sources WHERE message_id = ?)", [id], |r| r.get(0))? || sure && same_files(c, id, m, false)? && !crate::remote::is_pop(c, m.account_id)?) {
                     c.execute("UPDATE messages SET attachments = ? WHERE id = ?", params![serde_json::to_string(&m.attachments)?, id])?;
                     c.execute("DELETE FROM sources WHERE message_id = ?", [id])?;
                 }
@@ -281,6 +281,11 @@ impl Store {
     }
     pub fn message(&self, id: i64) -> Result<Option<Message>> {
         Ok(self.read().query_row("SELECT m.*, b.text, b.html, h.bcc FROM messages m JOIN bodies b ON b.message_id = m.id LEFT JOIN blind h ON h.account_id = m.account_id AND h.message_id = m.message_id WHERE m.id = ?", [id], message_row).optional()?)
+    }
+    /// Whether there are different messages with this id here. The others go by an id that Ugot made up, and name this one last among those they refer to.
+    pub fn is_shared(&self, account: i64, message_id: &str) -> Result<bool> {
+        Ok(self.read().prepare_cached("SELECT EXISTS (SELECT 1 FROM messages o WHERE o.thread_id IN (SELECT thread_id FROM messages WHERE account_id = ?1 AND message_id = ?2)
+            AND o.message_id LIKE '%@ugot.local>' AND json_extract(o.refs, '$[#-1]') = ?2)")?.query_row(params![account, message_id], |r| r.get(0))?)
     }
     /// Folder path and UID, for fetching parts from the server.
     pub fn location(&self, message_id: i64) -> Result<Option<(String, u32)>> {

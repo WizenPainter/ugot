@@ -259,7 +259,13 @@ impl Store {
     /// Not with POP: no server has another copy of that.
     pub fn prune(&self) -> Result<()> {
         self.transact(|c| {
-            c.execute("DELETE FROM messages WHERE role IN ('trash', 'spam') AND dirty = 0 AND binned_at < ? AND account_id NOT IN (SELECT id FROM accounts WHERE json_extract(settings, '$.protocol') = 'pop')", [now_ms() - 30 * 86_400_000])?;
+            // Those that were there when Ugot began to note it.
+            let since: Option<i64> = c.query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'binned_since'", [], |r| r.get(0)).optional()?;
+            if let Some(since) = since.filter(|s| *s < now_ms() - 30 * 86_400_000) {
+                c.execute("UPDATE messages SET binned_at = ? WHERE role IN ('trash', 'spam') AND binned_at IS NULL", [since])?;
+                c.execute("DELETE FROM settings WHERE key = 'binned_since'", [])?;
+            }
+            c.execute("DELETE FROM messages WHERE role IN ('trash', 'spam') AND dirty = 0 AND traced >= 0 AND binned_at < ? AND account_id NOT IN (SELECT id FROM accounts WHERE json_extract(settings, '$.protocol') = 'pop')", [now_ms() - 30 * 86_400_000])?;
             c.execute("DELETE FROM blind WHERE sent_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id = blind.account_id AND m.message_id = blind.message_id)", [now_ms() - 30 * 86_400_000])?;
             c.execute("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id)", [])?;
             Ok(())
@@ -345,6 +351,12 @@ impl Store {
     }
     pub fn unfiled_copy(&self, id: i64) -> Result<Option<Unfiled>> {
         Ok(self.write().query_row("SELECT account_id, message_id, subject, raw FROM unfiled WHERE id = ?", [id], |r| Ok(Unfiled { account_id: r.get(0)?, message_id: r.get(1)?, subject: r.get(2)?, raw: r.get(3)? })).optional()?)
+    }
+    /// For one whose copy could not be written down when it was sent.
+    pub fn keep_unfiled(&self, c: &Unfiled) -> Result<i64> {
+        let w = self.write();
+        w.execute("INSERT INTO unfiled (account_id, message_id, subject, raw, told) VALUES (?, ?, ?, ?, 1)", params![c.account_id, c.message_id, c.subject, c.raw])?;
+        Ok(w.last_insert_rowid())
     }
     /// It is in Sent now.
     pub fn filed_copy(&self, id: i64) -> Result<()> { self.write().execute("DELETE FROM unfiled WHERE id = ?", [id])?; Ok(()) }

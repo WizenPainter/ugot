@@ -389,7 +389,7 @@ mod tests {
                 SELECT id, 1, id, 1, id, 'inbox', 1, 0, 0, '<' || id || '@x>', '[]', 'Hello', 'Ana', 'ana@people.dev', '[]', '[]', '[]', 1700000000000 + id, 'Hello', '[]', 'primary', 0 FROM threads;
             INSERT INTO bodies SELECT id, 'x', '' FROM messages;"#).unwrap(); crate::calendar::demo::fill(&s, true).unwrap(); }
         let c = Connection::open(&path).unwrap();
-        c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; DROP TABLE unfiled; DROP TRIGGER messages_binned_new; DROP TRIGGER messages_binned_moved; DROP INDEX messages_binned; ALTER TABLE messages DROP COLUMN binned_at; DROP TABLE flight_mails; DROP TABLE trip_events; DROP TABLE trips; ALTER TABLE events DROP COLUMN sent; PRAGMA user_version = 14;", "07".repeat(32))).unwrap();
+        c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; DROP TABLE unfiled; DROP TRIGGER messages_binned_new; DROP TRIGGER messages_binned_moved; DROP INDEX messages_binned; ALTER TABLE messages DROP COLUMN binned_at; DROP TABLE flight_mails; DROP TABLE trip_events; DROP TABLE trips; ALTER TABLE events DROP COLUMN sent; DELETE FROM settings WHERE key = 'binned_since'; PRAGMA user_version = 14;", "07".repeat(32))).unwrap();
         let shape = |c: &Connection| -> Vec<String> { c.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY sql").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         assert_eq!(shape(&c), shape(&real));
         let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE 'fts%' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -407,6 +407,8 @@ mod tests {
                 let s = Store::open(&old, &[7; 32]).unwrap();
                 assert!(s.trips(0, i64::MAX).unwrap().is_empty());
                 assert_eq!(s.write().query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0)).unwrap(), STEPS.len());
+                // New, and of this second.
+                s.write().execute_batch("DELETE FROM settings WHERE key = 'binned_since'").unwrap();
                 if more.is_empty() { for (a, b) in all(&s.write(), &tables).iter().zip(&before) { for (a, b) in a.lines().zip(b.lines()) { assert_eq!(if from == 14 { a.replace(r#","unknown":["private","color","end_zone"]"#, "") } else { a.into() }, b, "from {from}") } } } else { assert_eq!(private(&s), (from == 14).then_some(true), "from {from}") }
             }
         }
@@ -518,11 +520,22 @@ mod tests {
         old().execute_batch("DROP INDEX messages_binned;").unwrap();
         let s = Store::open(&path, &key).unwrap();
         s.prune().unwrap();
-        let since = |id: i64| s.read().query_row("SELECT binned_at FROM messages WHERE id = ?", [id], |r| r.get::<_, Option<i64>>(0)).unwrap();
-        assert!(since(1).is_none() && [2, 3].iter().all(|i| since(*i).is_some_and(|t| (now_ms() - t).abs() < 60_000)));
-        s.write().execute_batch("UPDATE messages SET binned_at = binned_at - 31 * 86400000").unwrap();
+        let left = || s.read().query_row("SELECT group_concat(role) FROM messages", [], |r| r.get::<_, String>(0)).unwrap();
+        // Days go by.
+        let later = |days: i64| s.write().execute_batch(&format!("UPDATE messages SET binned_at = binned_at - {0}; UPDATE settings SET value = value - {0} WHERE key = 'binned_since'", days * 86_400_000)).unwrap();
+        assert_eq!(left(), "inbox,trash,spam");
+        later(20);
         s.prune().unwrap();
-        assert_eq!(s.read().query_row("SELECT group_concat(role) FROM messages", [], |r| r.get::<_, String>(0)).unwrap(), "inbox");
+        s.write().execute_batch("UPDATE messages SET role = 'trash' WHERE role = 'inbox'").unwrap();
+        s.prune().unwrap();
+        assert_eq!(left(), "trash,trash,spam");
+        // A month after the update those go, and not what was thrown away since.
+        later(11);
+        s.prune().unwrap();
+        assert_eq!(s.read().query_row("SELECT group_concat(id) FROM messages", [], |r| r.get::<_, String>(0)).unwrap(), "1");
+        later(20);
+        s.prune().unwrap();
+        assert_eq!(s.read().query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
     #[test]
     fn mail_in_chinese_is_found_after_an_update() {

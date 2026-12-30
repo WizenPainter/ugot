@@ -108,14 +108,16 @@ async fn pass(shared: &Shared, account: &Account) -> Result<Option<Option<String
         // Another mail with an id that is known here, such as what a mailing list made of one's own. Anybody can write one who knows the id. It is a message
         // of its own then, or it would take the place of the first, or never be seen.
         if let Some((id, _)) = before { if !store.is_it(id, &m)? {
-            m.references.push(std::mem::replace(&mut m.message_id, mime::made_up(&raw)));
+            mime::rename(&mut m, mime::made_up(&raw));
             before = store.find_message(account.id, &m.message_id)?;
         } }
         // Mail to yourself is already here as sent mail, and has now arrived too.
         let new = if before.is_none_or(|(_, role)| role == Role::Sent) { store.ingest(&m)? } else { None };
         if let Some((id, _)) = before { if store.source(id)?.is_none() { store.set_attachments(id, &m.attachments)?; } }
         let row = new.or(store.find_message(account.id, &m.message_id)?.map(|(id, _)| id));
-        store.link_remote(account.id, &id, row)?;
+        // Opened is always the first one, as long as the server has it. A later one may be a forgery whose file has the same size.
+        let first_there = match row { Some(r) if new.is_none() => store.remote_of(r)?.iter().any(|n| listed.contains(n)), _ => false };
+        store.link_remote(account.id, &id, row.filter(|_| !first_there))?;
         if let Some(id) = new.filter(|_| !first) { store.announce(id)?; shared.check_brings(account.id); }
         if !first || shown.elapsed() > Duration::from_millis(500) { if first { shared.fetching(account.id, total - it.len(), total); } store.emit(Event::Changed); shown = Instant::now(); }
         if turn.wanted() { pop.quit().await; store.emit(Event::Changed); return Ok(None); }

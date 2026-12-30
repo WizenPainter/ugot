@@ -195,8 +195,9 @@ impl Worker<'_> {
                 let known = match envelope_id(&i) {
                     _ if i.flag("\\Draft") => Adopted::Elsewhere,
                     // Moved here or in a folder that was renamed: no need to download it again.
-                    Some(id) => self.store.adopt(self.account.id, &id, f, i.uid(), i.flag("\\Seen"), i.flag("\\Flagged"))?,
-                    None => Adopted::Unknown,
+                    Some(id) if !self.store.is_shared(self.account.id, &id)? => self.store.adopt(self.account.id, &id, f, i.uid(), i.flag("\\Seen"), i.flag("\\Flagged"))?,
+                    // Without an id, or several have it: then what is in it decides.
+                    _ => Adopted::Unknown,
                 };
                 if known != Adopted::Unknown { want.remove(&i.uid()); }
                 if known == Adopted::Elsewhere { self.own.skip.entry(f.id).or_default().insert(i.uid()); }
@@ -304,11 +305,16 @@ impl Worker<'_> {
         for f in &everywhere {
             if left.is_empty() { break; }
             let mut found: HashMap<String, u32> = HashMap::new();
-            let opened = if left.len() <= 5 {
+            // Where the id alone does not say which one it is, each has to be looked at.
+            let mut single = vec![];
+            for m in &left { if left.len() <= 5 || mime::is_made_up(&m.message_id) || self.store.is_shared(self.account.id, &m.message_id)? { single.push(m); } }
+            let mut opened = if left.len() <= 5 { Ok(()) } else { self.ids_since(imap, f, left.iter().map(|m| m.date).min().unwrap_or(0), &mut found).await };
+            for m in &single { found.remove(&m.message_id); }
+            if opened.is_ok() {
                 let mut r = Ok(());
-                for m in &left { match locate(imap, f, &m.message_id).await { Ok(Some(at)) => { found.insert(m.message_id.clone(), at.uid); } Ok(None) => {} Err(e) => { r = Err(e); break; } } }
-                r
-            } else { self.ids_since(imap, f, left.iter().map(|m| m.date).min().unwrap_or(0), &mut found).await };
+                for m in &single { match locate(imap, self.store, f, m.id, &m.message_id).await { Ok(Some(at)) => { found.insert(m.message_id.clone(), at.uid); } Ok(None) => {} Err(e) => { r = Err(e); break; } } }
+                opened = r;
+            }
             match opened {
                 Ok(()) => {}
                 // Nothing is given up while a folder cannot be read.
