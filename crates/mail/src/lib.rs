@@ -513,7 +513,9 @@ impl Engine {
         self.inner.shared.closing.store(true, SeqCst);
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while self.inner.shared.sending.load(SeqCst) != 0 && std::time::Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
-        runtime.shutdown_background();
+        // What is in the middle of a step finishes it, or it would still write when the next engine has begun. Only a name that is
+        // being looked up takes longer, and that writes nothing.
+        runtime.shutdown_timeout(Duration::from_millis(300));
     }
 }
 
@@ -576,3 +578,31 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 fn escape_html(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
+
+#[cfg(test)]
+mod over {
+    use super::*;
+    use ugot_core::{health::State, AuthKind, MemorySecrets, NewAccount, Security};
+
+    /// What an engine still writes after its end stands above what the next one has found out.
+    #[test]
+    fn an_engine_that_is_over_writes_nothing_more() {
+        let store = Store::open_in_memory().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let at = Endpoint::new("127.0.0.1", port, Security::None);
+        let a = store.save_account(NewAccount { email: "me@test.dev".into(), name: "Jay".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings::imap(at.clone(), at, "u") }).unwrap();
+        secrets.set(&a.secret_key(), "p").unwrap();
+        let mut late = 0;
+        for i in 0..400 {
+            let pace = health::Pace { retry: Duration::ZERO, longest: Duration::ZERO, ..Default::default() };
+            let e = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace, ..Services::default() }).unwrap();
+            std::thread::sleep(Duration::from_micros(500 + i * 37 % 5000));
+            e.shutdown();
+            store.update_health(a.id, |h| h.receiving.ok(1)).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            late += (store.health(a.id).receiving.state != State::Ok) as usize;
+        }
+        assert_eq!(late, 0, "of 400");
+    }
+}

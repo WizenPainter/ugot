@@ -591,6 +591,9 @@ fn a_hostile_server_cannot_flood_or_hang_us() {
             let (mut c, _) = l.accept().unwrap();
             let _ = c.write_all(greeting);
             for _ in 0..times { if c.write_all(&then).is_err() { break; } }
+            drop(c);
+            // The one for sending. A server that vanishes while it connects can leave it with a line that nobody answers.
+            let _ = l.accept();
         });
         let e = Fixture::endpoint(port);
         let started = Instant::now();
