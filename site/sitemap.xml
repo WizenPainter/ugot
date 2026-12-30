@@ -1,12 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-<url><loc>https://ugotmai.co/</loc><lastmod>2026-12-28</lastmod></url>
-<url><loc>https://ugotmai.co/superhuman-alternative</loc><lastmod>2026-12-26</lastmod></url>
-<url><loc>https://ugotmai.co/spark-alternative</loc><lastmod>2026-12-26</lastmod></url>
-<url><loc>https://ugotmai.co/mimestream-alternative</loc><lastmod>2026-12-26</lastmod></url>
-<url><loc>https://ugotmai.co/linux-email-client</loc><lastmod>2026-12-26</lastmod></url>
-<url><loc>https://ugotmai.co/outlook-alternative</loc><lastmod>2026-12-28</lastmod></url>
-<url><loc>https://ugotmai.co/proton-mail-client</loc><lastmod>2026-12-26</lastmod></url>
-<url><loc>https://ugotmai.co/privacy</loc><lastmod>2026-12-28</lastmod></url>
-<url><loc>https://ugotmai.co/support</loc><lastmod>2026-12-28</lastmod></url>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+<url><loc>https://ugotmai.co/</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/"/></url>
+<url><loc>https://ugotmai.co/best-email-client-mac</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/best-email-client-mac"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/mejores-clientes-de-correo-para-mac"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/best-email-client-mac"/></url>
+<url><loc>https://ugotmai.co/apple-mail-slow</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/gmail-check-mail-from-other-accounts</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/gmail-check-mail-from-other-accounts"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/gmail-consultar-correo-de-otras-cuentas"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/gmail-check-mail-from-other-accounts"/></url>
+<url><loc>https://ugotmai.co/open-source-email-client-mac</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/open-source-email-client-mac"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/cliente-de-correo-codigo-abierto-mac"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/open-source-email-client-mac"/></url>
+<url><loc>https://ugotmai.co/multiple-email-accounts-mac</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/flights-from-email-to-calendar</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/flights-from-email-to-calendar"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/vuelos-del-correo-al-calendario"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/flights-from-email-to-calendar"/></url>
+<url><loc>https://ugotmai.co/superhuman-alternative</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/spark-alternative</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/mimestream-alternative</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/outlook-alternative</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/thunderbird-alternative</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/linux-email-client</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/proton-mail-client</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/es/</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/"/></url>
+<url><loc>https://ugotmai.co/es/mejores-clientes-de-correo-para-mac</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/best-email-client-mac"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/mejores-clientes-de-correo-para-mac"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/best-email-client-mac"/></url>
+<url><loc>https://ugotmai.co/es/gmail-consultar-correo-de-otras-cuentas</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/gmail-check-mail-from-other-accounts"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/gmail-consultar-correo-de-otras-cuentas"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/gmail-check-mail-from-other-accounts"/></url>
+<url><loc>https://ugotmai.co/es/cliente-de-correo-codigo-abierto-mac</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/open-source-email-client-mac"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/cliente-de-correo-codigo-abierto-mac"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/open-source-email-client-mac"/></url>
+<url><loc>https://ugotmai.co/es/vuelos-del-correo-al-calendario</loc><lastmod>2026-12-29</lastmod><xhtml:link rel="alternate" hreflang="en" href="https://ugotmai.co/flights-from-email-to-calendar"/><xhtml:link rel="alternate" hreflang="es" href="https://ugotmai.co/es/vuelos-del-correo-al-calendario"/><xhtml:link rel="alternate" hreflang="x-default" href="https://ugotmai.co/flights-from-email-to-calendar"/></url>
+<url><loc>https://ugotmai.co/privacy</loc><lastmod>2026-12-29</lastmod></url>
+<url><loc>https://ugotmai.co/support</loc><lastmod>2026-12-29</lastmod></url>
 </urlset>

@@ -4,9 +4,9 @@
 
 # Ugot
 
-**Every inbox in one fast app, for Mac, Windows and Linux.**
+**Every inbox in one fast app.**
 
-Gmail, Outlook, iCloud, Yahoo, Proton Mail through its Bridge, and your own domains together, driven from the keyboard. Native, written in Rust, open source.
+Ugot is a free, open source email client for Mac, with Windows and Linux in beta, that puts Gmail, Outlook, iCloud and any IMAP account in one inbox and keeps your mail encrypted on your own computer.
 
 [ugotmai.co](https://ugotmai.co)
 
@@ -20,10 +20,28 @@ Gmail, Outlook, iCloud, Yahoo, Proton Mail through its Bridge, and your own doma
 - **One palette for everything.** `cmd-k` finds every command, all mail and all people. Every key can be changed, with ready sets for Superhuman and Gmail habits.
 - **An empty inbox.** Unsubscribe with `cmd-u`, see who sends the most, and archive everything older than a week at once.
 - **Send later in their time.** Type "tomorrow morning singapore time". Get a reminder if nobody replies.
+- **A calendar next to your mail.** The calendars of your Mac, Outlook and calendar servers (CalDAV), invitations answered from the mail, and flights added from a booking. On the Mac for now.
 - **Private.** An encrypted mailbox on your Mac, no account with us, no tracking of who reads your mail.
 - **AI if you want it.** Your own key or a model on your Mac. It answers questions, prepares changes you confirm, and writes drafts. It never sends.
 
 **[Download for Mac](https://github.com/WizenPainter/ugot/releases/latest/download/Ugot.dmg)** (macOS 13 or later, Apple silicon and Intel, notarized by Apple), or build it as below. It looks for a new version once a day and installs one when you click "Update". You can switch that off in Settings > General.
+
+## Is it for you?
+
+- **An open source alternative to Superhuman:** the same way of working from the keyboard, with a command palette, snooze, reminders, send later and ready-made Superhuman keys. It costs nothing and also opens accounts outside Gmail and Outlook. It has no phone app and no team features. [Compared in detail](https://ugotmai.co/superhuman-alternative)
+- **Gmail, Outlook and your own domain in one inbox:** yes, with groups of accounts if you want them apart. [How each one connects](https://ugotmai.co/multiple-email-accounts-mac)
+- **Better served elsewhere:** if you need a phone app, Google Calendar connected directly, or an app with many years behind it. [Nine email apps for Mac, by what you need](https://ugotmai.co/best-email-client-mac)
+
+| | Mac | Windows and Linux |
+| --- | --- | --- |
+| State | 0.1.9 | Beta, 0.1.3 |
+| Gmail | Sign in with Google, or an app password | App password |
+| Outlook, Hotmail, Microsoft 365 | Sign in with Microsoft | Sign in with Microsoft |
+| iCloud, Yahoo | App password | App password |
+| Your own domain | IMAP, POP or JMAP | IMAP, POP or JMAP |
+| Calendar and flights | Yes | Not yet |
+
+Google is still checking Ugot, so its sign-in shows a warning first and lets in a limited number of people.
 
 ## What is where
 
