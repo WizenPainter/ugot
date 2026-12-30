@@ -1,0 +1,55 @@
+name: Something is broken
+description: Ugot does something wrong, or does nothing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Please leave out addresses, message text and passwords.
+        A security problem? [Report it privately](https://github.com/WizenPainter/ugot/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: I pressed E on a message. It came back after a minute.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: The steps, if you know them. It also helps to know whether it happens every time.
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your system
+      options:
+        - Mac
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Ugot, and of your system
+      placeholder: Ugot 0.1.9, macOS 15.6
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Mail provider
+      multiple: true
+      options:
+        - Gmail or Google Workspace
+        - Outlook, Hotmail or Microsoft 365
+        - iCloud
+        - Proton
+        - Another provider or my own domain
+        - It has nothing to do with an account
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A picture helps. Check first that it shows nothing private.

@@ -239,6 +239,10 @@ iPhone app, cold outreach, and Outlook's Focused/Other split.
 
 A paid hosted version is planned, for what a sleeping Mac cannot do: sending later, reminders, and the same state on several devices. The app stays free and open source.
 
+## Contributing
+
+Reports, ideas, translations and code are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 [AGPL-3.0](LICENSE). Whoever changes Ugot and offers it to others, also as a service, shares the changes. Security: [SECURITY.md](SECURITY.md).
