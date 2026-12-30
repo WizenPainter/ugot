@@ -1,0 +1,42 @@
+# One test, many times: the walk of 16 mailboxes on Windows. Runs only when somebody pushes to the branch walk-windows, and keeps nothing but what it says.
+name: Walk on Windows
+on: { push: { branches: [walk-windows] } }
+permissions: { contents: read }
+env: { RUST: 1.100.1 }
+defaults: { run: { shell: bash } }
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_DEV_OPT_LEVEL: 1 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          rustup toolchain install $RUST --profile minimal
+          printf '%s\n' OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe "RUSTFLAGS=-C target-feature=+crt-static" >> $GITHUB_ENV
+      - run: |
+          cargo +$RUST test -p ugot-mail --test e2e --no-run --message-format json > built.json
+          mkdir walk; cp "$(python -c "import json; print([e['executable'] for e in map(json.loads, open('built.json', encoding='utf-8')) if e.get('executable') and e['target']['name'] == 'e2e'][-1])")" walk/e2e.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: walk, path: walk, retention-days: 3 }
+  walk:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3, 4, 5, 6] }
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      # At the same place as where it was built, so that it finds its server.
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: walk, path: walk }
+      - run: |
+          MSYS_NO_PATHCONV=1 netsh int ipv4 set dynamicport tcp start=10000 num=55000
+          (cd crates/mail/tests/fixture && npm ci --silent)
+      - run: |
+          bad=0
+          cd crates/mail; timeout 300 ../../walk/e2e.exe lines_without_another_end --ignored --nocapture || bad=1
+          for i in 1 2 3 4 5; do echo "== $i"; timeout 420 ../../walk/e2e.exe nothing_is_erased_that_nobody_chose --test-threads 1 --nocapture || bad=1; done; exit $bad

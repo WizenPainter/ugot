@@ -152,7 +152,10 @@ impl App {
         let port = self.store.account(self.account).ok().flatten().map_or(0, |a| a.settings.incoming.port);
         let (now, began, mut b) = (ugot_core::now_ms(), Instant::now(), [0; 80]);
         let greeting = TcpStream::connect(("127.0.0.1", port)).and_then(|mut s| { s.set_read_timeout(Some(Duration::from_secs(3)))?; s.read(&mut b) }).map(|n| String::from_utf8_lossy(&b[..n]).into_owned());
-        format!("a new line gets {greeting:?} after {:?}; gates: {}; it is {now}, receiving: {:?}; checks: {:?}", began.elapsed(), self.server.call(json!({ "op": "gates" })), self.store.health(self.account).receiving, self.engine.checks())
+        // What the system knows about the lines to that port: one that only Ugot believes in has no other end.
+        let lines = Command::new("netstat").arg("-an").output().map(|o| String::from_utf8_lossy(&o.stdout).lines()
+            .filter(|l| [':', '.'].iter().any(|c| l.contains(&format!("127.0.0.1{c}{port} "))) && !l.contains("TIME_WAIT")).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>());
+        format!("a new line gets {greeting:?} after {:?}; lines: {lines:?}; gates: {}; it is {now}, receiving: {:?}; checks: {:?}", began.elapsed(), self.server.call(json!({ "op": "gates" })), self.store.health(self.account).receiving, self.engine.checks())
     }
     fn status(&self) -> AccountStatus { self.store.account(self.account).unwrap().unwrap().status }
     fn view(&self, v: View) -> Vec<ThreadSummary> { self.store.threads(&ThreadQuery::new(v)).unwrap().threads }
@@ -3543,3 +3546,33 @@ mod review_walk;
 mod review_two;
 #[path = "review/three.rs"]
 mod review_three;
+
+/// Not a test of Ugot but of the system: how often somebody who connects while a server goes away and comes back holds a
+/// line that nobody else knows of. For walk.yml, with `--ignored --nocapture`.
+#[test]
+#[ignore = "says how the system behaves"]
+fn lines_without_another_end() {
+    use std::{io::{ErrorKind, Read}, net::TcpStream, sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}};
+    let server = Fixture::start(FULL, storage(&[]), "");
+    let (port, over) = (server.imap, AtomicBool::new(false));
+    let [made, refused, closed, greeted, silent] = std::array::from_fn(|_| AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for _ in 0..8 { s.spawn(|| while !over.load(SeqCst) {
+            let Ok(mut c) = TcpStream::connect(("127.0.0.1", port)) else { refused.fetch_add(1, SeqCst); std::thread::sleep(Duration::from_millis(5)); continue };
+            made.fetch_add(1, SeqCst);
+            c.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+            let how = match c.read(&mut [0; 80]) {
+                Ok(n) if n > 0 => &greeted,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => &silent,
+                _ => &closed,
+            };
+            how.fetch_add(1, SeqCst);
+        }); }
+        for _ in 0..400 {
+            for mode in ["down", "ok"] { server.call(json!({ "op": "gate", "what": "imap", "mode": mode })); std::thread::sleep(Duration::from_millis(25)); }
+        }
+        over.store(true, SeqCst);
+    });
+    let [made, refused, closed, greeted, silent] = [made, refused, closed, greeted, silent].map(|n| n.into_inner());
+    eprintln!("{made} lines made, {refused} refused; {greeted} greeted, {closed} closed, {silent} silent for 8 s");
+}
