@@ -18,10 +18,8 @@ const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.addr
 // In front of every server, so that it can break the way real ones do: gone, silent with the line still open, busy, or slow.
 const gates = {}
 const gate = async (name, port, busy) => {
-  const g = (gates[name] = { mode: 'ok', lines: new Set(), tries: 0, deaf: 0, late: 0 })
-  g.server = net.createServer((c) => {
-    g.tries++
-    c.on('error', () => {})
+  const g = (gates[name] = { mode: 'ok', lines: new Set(), tries: 0, deaf: 0, late: 0, slow: 0, again: 0 })
+  const take = (c) => {
     // Taken, but nobody will ever say anything.
     if (g.deaf > 0) { g.deaf--; return c.resume() }
     if (g.mode === 'busy') {
@@ -34,11 +32,24 @@ const gate = async (name, port, busy) => {
     g.lines.add(line)
     if (g.late) { s.pause(); setTimeout(() => s.resume(), g.late) }
     for (const [a, b] of [[c, s], [s, c]]) {
-      a.on('data', (d) => { line[a === c ? 'asked' : 'said'] += d.length; if (g.mode === 'slow') setTimeout(() => { if (!b.destroyed) b.write(d) }, 150); else if (g.mode !== 'hang') b.write(d) })
-      a.on('end', () => { if (g.mode !== 'hang') b.end() })
+      // Slow, and each piece as slow as it likes, but in their order.
+      const queue = []
+      const go = () => { while (queue.length && queue[0][0] <= Date.now()) queue.shift()[1](); if (queue.length) setTimeout(go, Math.ceil(queue[0][0] - Date.now())) }
+      const later = (f) => { if (!g.slow && !queue.length) return f(); queue.push([Math.max(queue.at(-1)?.[0] ?? 0, Date.now() + Math.random() * g.slow), f]); if (queue.length === 1) setTimeout(go, Math.ceil(queue[0][0] - Date.now())) }
+      a.on('data', (d) => { line[a === c ? 'asked' : 'said'] += d.length; if (g.mode === 'slow') setTimeout(() => { if (!b.destroyed) b.write(d) }, 150); else if (g.mode !== 'hang') later(() => { if (!b.destroyed) b.write(d) }) })
+      a.on('end', () => { if (g.mode !== 'hang') later(() => b.end()) })
       a.on('error', () => {})
-      a.on('close', () => { b.destroy(); g.lines.delete(line) })
+      a.on('close', () => { if (g.mode === 'down') b.destroy(); else later(() => b.destroy()); g.lines.delete(line) })
     }
+  }
+  g.server = net.createServer((c) => {
+    g.tries++
+    c.on('error', () => {})
+    // Windows does not take no for an answer: it tries to connect again every half second, for two seconds. Seen from here it waits, and gets through late.
+    if (g.mode !== 'down') return take(c)
+    c.pause()
+    let n = 0
+    const t = setInterval(() => { if (c.destroyed || g.mode !== 'down' || ++n === 4) clearInterval(t); else return; if (g.mode === 'down') c.destroy(); else if (!c.destroyed) { take(c); c.resume() } }, g.again)
   })
   g.port = await listen(g.server)
   return g.port
@@ -51,8 +62,8 @@ const setGate = async ({ what, mode }) => {
     g.mode = mode
     // What was swallowed is lost, so those lines can never work again.
     if (mode !== 'hang') for (const l of g.lines) if (mode !== 'ok' || was === 'hang') l.c.destroy()
-    if (mode === 'down' && was !== 'down') { g.server.close(); for (const l of g.lines) l.c.destroy() }
-    if (mode !== 'down' && was === 'down') await new Promise((r) => g.server.listen(g.port, '127.0.0.1', r))
+    if (mode === 'down' && was !== 'down') { if (!g.again) g.server.close(); for (const l of g.lines) l.c.destroy() }
+    if (mode !== 'down' && !g.server.listening) await new Promise((r) => g.server.listen(g.port, '127.0.0.1', r))
   }
 }
 
@@ -345,6 +356,7 @@ const ops = {
   tries: ({ what }) => gates[what].tries,
   // The next lines nobody answers, and how long every line waits for the first word.
   greet: ({ what, deaf = 0, late = 0 }) => { Object.assign(gates[what], { deaf, late }) },
+  line: ({ what, slow = 0, again = 0 }) => { Object.assign(gates[what], { slow, again }) },
   gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, open: [...g.lines].map((l) => ({ from: l.from, ms: Date.now() - l.at, asked: l.asked, said: l.said, through: l.s.readyState })), listening: g.server.listening }])),
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
   pause: ({ command, ms }) => { pause = [command, ms] },

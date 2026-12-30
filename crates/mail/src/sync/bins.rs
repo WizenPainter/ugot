@@ -81,12 +81,16 @@ impl Worker<'_> {
         self.changed = true;
         Ok(())
     }
-    /// Those without a known number. Only in a bin may one be found that is then erased. Anywhere else somebody has rescued it.
+    /// Those without a known number. Only in a bin, and nowhere else, may one be found that is then erased. Anywhere else somebody has rescued it.
     async fn find_again(&mut self, imap: &mut Imap, folders: &[Folder], bins: &[Folder], lost: Vec<DirtyMessage>, refilling: bool) -> Result<()> {
         if lost.is_empty() { return Ok(()); }
         let twins = imap.everywhere(bins, &lost.iter().map(|m| m.message_id.clone()).collect()).await?;
+        // Is it somewhere else as well, then another app may have filed the chosen one there, and this is only one like it. So both stay.
+        let single = |m: &DirtyMessage| !m.erasing && twins.get(&m.message_id).is_some_and(|v| v.len() == 1);
+        let (one, lost): (Vec<_>, Vec<_>) = lost.into_iter().partition(single);
+        let one = self.rescue(imap, folders, one).await?;
         let mut nowhere = vec![];
-        for m in lost {
+        for m in one.into_iter().chain(lost) {
             let from = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned();
             match twins.get(&m.message_id).map(Vec::as_slice) {
                 Some([(f, validity, uid)]) if !m.erasing => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }

@@ -18,11 +18,12 @@ pub async fn run(shared: Arc<Shared>) {
         for item in due.unwrap_or_else(|e| { log::warn!("outbox: {e}"); vec![] }) {
             shared.sending.fetch_add(1, SeqCst);
             let (shared, slots) = (shared.clone(), slots.clone());
-            tokio::spawn(async move {
+            let all = shared.clone();
+            all.tasks.keep(tokio::spawn(async move {
                 let _slot = slots.acquire().await;
                 crate::net::PATIENCE.scope(shared.services.pace.answer, deliver(&shared, item)).await;
                 shared.sending.fetch_sub(1, SeqCst);
-            });
+            }));
         }
         shared.sending.fetch_sub(1, SeqCst);
         let next = shared.store.next_send_at().ok().flatten().map_or(i64::MAX, |t| t - now_ms());

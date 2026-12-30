@@ -177,7 +177,7 @@ pub(crate) async fn watch(shared: Arc<Shared>) {
             let due = l.trouble.is_some() && l.state != State::SignIn && l.next_try.is_some_and(|t| t <= clock);
             // Otherwise the message itself is the try.
             if due && !shared.store.outgoing().is_ok_and(|o| o.iter().any(|o| o.account_id == id && o.tried && o.status != SendStatus::Failed)) {
-                tokio::spawn(crate::net::PATIENCE.scope(pace.answer, shared.clone().try_sending(id)));
+                shared.tasks.keep(tokio::spawn(crate::net::PATIENCE.scope(pace.answer, shared.clone().try_sending(id))));
             }
         }
         if net.is_some() { alarms(&shared, passed, &mut accounts, &mut messages); }

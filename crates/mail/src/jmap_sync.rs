@@ -481,11 +481,12 @@ impl Worker<'_> {
                 from = None;
                 continue;
             }
-            // A server never leaves a message without a mailbox, so if it has left the others meanwhile, this is refused and it stays in the bin.
+            // A server never leaves a message without a mailbox. And only as it was when Ugot looked, or it would be somewhere else than the person is told.
             let leaves: Map<String, Value> = there.iter().filter(|b| bins.contains(b) || from.as_deref() == Some(**b)).map(|b| (format!("mailboxIds/{}", b.replace('~', "~0").replace('/', "~1")), Value::Null)).collect();
             let stays: Vec<&str> = there.iter().copied().filter(|b| !bins.contains(b) && from.as_deref() != Some(*b)).collect();
             if !leaves.is_empty() {
-                let v = self.jmap.one("Email/set", json!({ "update": { copy: leaves } })).await?;
+                let [r] = self.jmap.call([("Email/set", json!({ "ifInState": e["state"], "update": { copy: leaves } }))]).await?;
+                let v = match r { Err(e) if e == "stateMismatch" => { last = t!("the mailbox is changing too fast to read").into(); continue } r => said(r)? };
                 if !v["updated"].as_object().is_some_and(|u| u.contains_key(copy)) {
                     if let Some(why) = v["notUpdated"][copy]["description"].as_str() { last = why.into(); }
                     continue;
@@ -513,7 +514,8 @@ impl Worker<'_> {
         let received = e["receivedAt"].as_str().and_then(mail_parser::DateTime::parse_rfc3339).map(|d| d.to_timestamp() * 1000);
         let (files, inline) = files(&e["attachments"]);
         let r = mime::read_described(&mime::Place { account_id: self.account.id, folder_id: 0, role: Role::Trash }, &source, received, files, inline);
-        Ok(mime::is_chosen(m, &known, &r))
+        // Without a Message-ID it has one made of all that is in it. The same one means that not a byte is different.
+        Ok(mime::is_chosen(m, &known, &r) || mime::is_made_up(&m.message_id) && r.message_id == m.message_id)
     }
 }
 

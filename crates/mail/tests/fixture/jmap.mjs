@@ -133,6 +133,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       const body = JSON.parse(Buffer.concat(chunks)), out = []
       for (const [name, args, id] of body.methodCalls) {
         o.calls.push(name)
+        tell(name, name === 'Email/set' ? { ifInState: args.ifInState, update: args.update, destroy: args.destroy } : name === 'Email/get' ? args.ids : '')
         // It hangs on the way, and gets here when a good deal has happened.
         while (o.hold === name) await new Promise((r) => setTimeout(r, 5))
         const extra = []
@@ -146,16 +147,24 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       say(200, { methodResponses: out, sessionState: '1' })
     })
   })
+  // All that was asked, and what else happened, with the state it met.
+  const story = []
+  const tell = (...what) => { story.push(`${Date.now() % 1e6} ${what.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')} at ${changes.length}`); if (story.length > 600) story.shift() }
   const byId = (id) => [...emails.values()].filter((e) => e.messageId === id)
   const box = (name) => boxes.find((b) => b.name === name)?.id
   const ops = {
     jmapTrail: () => trail,
+    jmapStory: () => story.splice(0),
+    jmapTell: ({ what }) => tell('--', what),
+    // Every copy with this in it, by what only the server calls it, and where it is.
+    jmapCopies: ({ has }) => [...emails.values()].filter((e) => blobs.get(e.blobId).toString('latin1').includes(has)).map((e) => [e.id, Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name).join()]),
     jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); Object.assign(o, { refuse: null, vanish: false, lose: false, between: null }) },
     jmapEverything: () => [...emails.values()].map((e) => [Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name), blobs.get(e.blobId).toString('latin1')]),
     // What another app does to one message, known by what is in it. Tells whether it was there.
-    jmapShift: ({ from, has, to, both }) => {
-      const e = [...emails.values()].find((e) => Object.keys(e.mailboxIds).join() === box(from) && blobs.get(e.blobId).toString('latin1').includes(has))
+    jmapShift: ({ id, from, has, to, both }) => {
+      const e = [...emails.values()].find((e) => (!id || e.id === id) && Object.keys(e.mailboxIds).join() === box(from) && blobs.get(e.blobId).toString('latin1').includes(has))
       if (!e || !box(to)) return false
+      tell('another app', e.id, from, to, both ? 'too' : 'instead')
       patch(e, both ? { [`mailboxIds/${box(to)}`]: true } : { mailboxIds: { [box(to)]: true } })
       return true
     },

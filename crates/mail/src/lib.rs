@@ -41,7 +41,7 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::{runtime::{Handle, Runtime}, sync::{broadcast::{error::RecvError, Receiver}, Notify}, task::JoinHandle};
+use tokio::{runtime::{Handle, Runtime}, sync::{broadcast::{error::RecvError, Receiver}, Notify}, task::{AbortHandle, JoinHandle}};
 
 pub use outbox::quote_head;
 pub use unsubscribe::Unsubscribed;
@@ -181,7 +181,37 @@ pub struct Refused { pub incoming: Option<Error>, pub outgoing: Option<Error>, p
 pub struct Engine { inner: Arc<Inner> }
 struct Inner { shared: Arc<Shared>, handle: Handle, runtime: Mutex<Option<Runtime>> }
 impl Drop for Inner {
-    fn drop(&mut self) { if let Some(r) = lock(&self.runtime).take() { r.shutdown_background(); } }
+    fn drop(&mut self) { if let Some(r) = lock(&self.runtime).take() { finish(&self.shared, r, Duration::ZERO); } }
+}
+/// Everything that runs has to end before the clock of the runtime stops. What is in the middle of a step finishes it, and would panic at its next pause.
+/// A step can take long, when the system asks the person about a password. Then it ends by itself, and nothing comes after it.
+fn finish(shared: &Arc<Shared>, runtime: Runtime, longest: Duration) {
+    if shared.tasks.end(longest) { return runtime.shutdown_background(); }
+    let shared = shared.clone();
+    std::thread::spawn(move || { while !shared.tasks.end(Duration::from_secs(1)) {} runtime.shutdown_background(); });
+}
+
+/// All that runs in the engine, and whether it is over.
+#[derive(Default)]
+struct Tasks(Mutex<(bool, Vec<AbortHandle>)>);
+impl Tasks {
+    fn keep<T>(&self, task: JoinHandle<T>) -> JoinHandle<T> {
+        let mut all = lock(&self.0);
+        if all.0 { task.abort(); }
+        all.1.retain(|t| !t.is_finished());
+        all.1.push(task.abort_handle());
+        task
+    }
+    /// Lets none begin another step. True once none is in one any more.
+    fn end(&self, longest: Duration) -> bool {
+        { let mut all = lock(&self.0); all.0 = true; for t in &all.1 { t.abort(); } }
+        let until = std::time::Instant::now() + longest;
+        loop {
+            if lock(&self.0).1.iter().all(|t| t.is_finished()) { return true }
+            if std::time::Instant::now() >= until { return false }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 struct Shared {
@@ -203,6 +233,7 @@ struct Shared {
     calendar_turns: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     sending: AtomicUsize,
     closing: AtomicBool,
+    tasks: Tasks,
 }
 
 struct Running { wake: Arc<sync::Wake>, task: JoinHandle<()> }
@@ -293,7 +324,7 @@ impl Shared {
     async fn start_worker(self: &Arc<Self>, id: i64) {
         self.stop_worker(id).await;
         let wake = Arc::new(sync::Wake::default());
-        let task = tokio::spawn(net::PATIENCE.scope(self.services.pace.answer, sync::run(self.clone(), id, wake.clone())));
+        let task = self.tasks.keep(tokio::spawn(net::PATIENCE.scope(self.services.pace.answer, sync::run(self.clone(), id, wake.clone()))));
         if let Some(old) = lock(&self.workers).insert(id, Running { wake, task }) { old.task.abort(); }
     }
 
@@ -328,22 +359,22 @@ impl Engine {
         let handle = runtime.handle().clone();
         let _in_runtime = handle.enter();
         let tokens = oauth::Tokens::new(&config, services.clone())?;
-        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false), tasks: Tasks::default() });
         shared.store.recover_outbox()?;
         // What was so when Ugot was last open is not known to be so now. What failed is still to be mended.
         for a in shared.store.accounts()? { shared.store.update_health(a.id, |h| { if h.receiving.trouble.is_none() { h.receiving.state = ugot_core::health::State::Connecting; } h.progress = None; })?; }
-        handle.spawn(listen(shared.clone(), shared.store.subscribe()));
-        handle.spawn(outbox::run(shared.clone()));
-        handle.spawn(wake_snoozed(shared.store.clone()));
-        handle.spawn(health::watch(shared.clone()));
-        handle.spawn(calendar::run(shared.clone()));
-        handle.spawn(flights::run(shared.clone()));
-        for a in shared.store.accounts()? { let s = shared.clone(); handle.spawn(async move { s.start_worker(a.id).await }); }
+        shared.tasks.keep(handle.spawn(listen(shared.clone(), shared.store.subscribe())));
+        shared.tasks.keep(handle.spawn(outbox::run(shared.clone())));
+        shared.tasks.keep(handle.spawn(wake_snoozed(shared.store.clone())));
+        shared.tasks.keep(handle.spawn(health::watch(shared.clone())));
+        shared.tasks.keep(handle.spawn(calendar::run(shared.clone())));
+        shared.tasks.keep(handle.spawn(flights::run(shared.clone())));
+        for a in shared.store.accounts()? { let s = shared.clone(); shared.tasks.keep(handle.spawn(async move { s.start_worker(a.id).await })); }
         drop(_in_runtime);
         Ok(Engine { inner: Arc::new(Inner { shared, handle, runtime: Mutex::new(Some(runtime)) }) })
     }
 
-    fn spawn<T: Send + 'static>(&self, f: impl Future<Output = Result<T>> + Send + 'static) -> Task<T> { Task { handle: self.inner.handle.spawn(f), keep: false } }
+    fn spawn<T: Send + 'static>(&self, f: impl Future<Output = Result<T>> + Send + 'static) -> Task<T> { Task { handle: self.inner.shared.tasks.keep(self.inner.handle.spawn(f)), keep: false } }
 
     pub async fn discover(&self, email: String) -> Result<Discovery> {
         let shared = self.inner.shared.clone();
@@ -455,7 +486,7 @@ impl Engine {
         shared.check_asked(id);
         if let Some(w) = lock(&shared.workers).get(&id) { w.wake.hurry(); w.wake.insist(); }
         let _ = shared.store.hurry_postponed(Some(id));
-        self.inner.handle.spawn(net::PATIENCE.scope(shared.services.pace.answer, shared.clone().try_sending(id)));
+        shared.tasks.keep(self.inner.handle.spawn(net::PATIENCE.scope(shared.services.pace.answer, shared.clone().try_sending(id))));
     }
 
     /// How the last [`Engine::check`] or [`Engine::sync_now`] of every account goes or went.
@@ -513,9 +544,8 @@ impl Engine {
         self.inner.shared.closing.store(true, SeqCst);
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while self.inner.shared.sending.load(SeqCst) != 0 && std::time::Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
-        // What is in the middle of a step finishes it, or it would still write when the next engine has begun. Only a name that is
-        // being looked up takes longer, and that writes nothing.
-        runtime.shutdown_timeout(Duration::from_millis(300));
+        // Or what is in the middle of a step would still write when the next engine has begun.
+        finish(&self.inner.shared, runtime, Duration::from_millis(300));
     }
 }
 
@@ -604,5 +634,37 @@ mod over {
             late += (store.health(a.id).receiving.state != State::Ok) as usize;
         }
         assert_eq!(late, 0, "of 400");
+    }
+
+    /// The password takes its time, as when the system asks the person whether Ugot may read it.
+    struct Slow(Duration, AtomicUsize);
+    impl SecretStore for Slow {
+        fn get(&self, _: &str) -> ugot_core::Result<Option<String>> { self.1.fetch_add(1, SeqCst); std::thread::sleep(self.0); self.1.fetch_add(1, SeqCst); Ok(Some("p".into())) }
+        fn set(&self, _: &str, _: &str) -> ugot_core::Result<()> { Ok(()) }
+        fn delete(&self, _: &str) -> ugot_core::Result<()> { Ok(()) }
+    }
+    /// What is in the middle of a step when the engine ends must not find its clock gone after that: it panicked there.
+    #[test]
+    fn an_engine_ends_before_its_clock() {
+        static FELL: AtomicUsize = AtomicUsize::new(0);
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| { if p.to_string().contains("being shutdown") { FELL.fetch_add(1, SeqCst); } before(p) }));
+        // Shorter and longer than the end waits, and by dropping it.
+        for (ms, dropped) in [(100, false), (600, false), (100, true)] {
+            let store = Store::open_in_memory().unwrap();
+            // Nobody answers there, so the next thing is a wait with an end.
+            let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = Endpoint::new("127.0.0.1", door.local_addr().unwrap().port(), Security::None);
+            let a = store.save_account(NewAccount { email: "me@test.dev".into(), name: "Jay".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings::imap(at.clone(), at, "u") }).unwrap();
+            let secrets = Arc::new(Slow(Duration::from_millis(ms), AtomicUsize::new(0)));
+            let e = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services::default()).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            while secrets.1.load(SeqCst) == 0 { assert!(std::time::Instant::now() < end, "it never asked for the password of {}", a.id); std::thread::sleep(Duration::from_millis(1)); }
+            let began = std::time::Instant::now();
+            if dropped { drop(e) } else { e.shutdown() }
+            assert!(began.elapsed() < Duration::from_millis(500), "it held up the person for {:?}", began.elapsed());
+            std::thread::sleep(Duration::from_millis(ms + 100));
+            assert_eq!((FELL.load(SeqCst), secrets.1.load(SeqCst)), (0, 2), "after {ms} ms, dropped: {dropped}");
+        }
     }
 }
