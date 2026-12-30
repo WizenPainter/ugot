@@ -32,8 +32,19 @@ const BATCH: usize = 25;
 const RECHECK: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
-pub struct Wake { notify: Notify, pub local: AtomicBool, asked: AtomicBool, insisted: AtomicBool, afresh: Notify }
+pub struct Wake { notify: Notify, pub local: AtomicBool, asked: AtomicBool, insisted: AtomicBool, afresh: Notify, awaited: AtomicBool, hurry: Notify }
+tokio::task_local! { static WAKE: Arc<Wake>; }
+/// Ends when a line that has not said anything yet is better given up for a new one: after a third of the usual patience,
+/// or after a twelfth if somebody pressed Refresh and is waiting. Some lines have no other end, as after a change of network,
+/// and nothing tells us so.
+pub(crate) async fn stuck() {
+    let (began, all) = (tokio::time::Instant::now(), crate::net::patience());
+    let asked = async { match WAKE.try_with(Arc::clone) { Ok(w) => while !w.awaited.load(SeqCst) { w.hurry.notified().await }, Err(_) => std::future::pending().await } };
+    tokio::select! { _ = asked => tokio::time::sleep_until(began + all / 12).await, _ = sleep(all / 3) => {} }
+}
 impl Wake {
+    /// Somebody waits for what comes of this, until the next look has worked.
+    pub fn hurry(&self) { self.awaited.store(true, SeqCst); self.hurry.notify_one(); }
     pub fn now(&self) { self.asked.store(true, SeqCst); self.notify.notify_one(); }
     /// Also after a refused sign-in, which [`Wake::now`] does not repeat.
     pub fn insist(&self) { self.insisted.store(true, SeqCst); self.now(); }
@@ -60,7 +71,7 @@ pub async fn run(shared: Arc<Shared>, account_id: i64, wake: Arc<Wake>) {
         shared.receiving_starts(account_id);
         shared.check_begins(account_id);
         // Dropped at any point, as when the account is removed: what is not finished is done again.
-        let (e, passes) = tokio::select! { r = stay(&shared, account.clone(), &wake) => r, _ = wake.afresh.notified() => { failures = 0; continue } };
+        let (e, passes) = tokio::select! { r = WAKE.scope(wake.clone(), stay(&shared, account.clone(), &wake)) => r, _ = wake.afresh.notified() => { failures = 0; continue } };
         let e = e.explained();
         log::info!("account {account_id}: {}", e.kind());
         if let Error::SignIn(m) = &e {
@@ -136,6 +147,7 @@ impl Worker<'_> {
             self.shared.check_begins(self.account.id);
             self.pass(&mut imap).await?;
             self.passes += 1;
+            self.wake.awaited.store(false, SeqCst);
             let notice = self.notice.clone().or_else(|| self.shared.cannot_send(self.account.id));
             self.store.set_account_status(self.account.id, AccountStatus::Ok, notice.as_deref())?;
             self.shared.received(self.account.id);

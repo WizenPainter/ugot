@@ -18,10 +18,12 @@ const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.addr
 // In front of every server, so that it can break the way real ones do: gone, silent with the line still open, busy, or slow.
 const gates = {}
 const gate = async (name, port, busy) => {
-  const g = (gates[name] = { mode: 'ok', lines: new Set(), tries: 0 })
+  const g = (gates[name] = { mode: 'ok', lines: new Set(), tries: 0, deaf: 0, late: 0 })
   g.server = net.createServer((c) => {
     g.tries++
     c.on('error', () => {})
+    // Taken, but nobody will ever say anything.
+    if (g.deaf > 0) { g.deaf--; return c.resume() }
     if (g.mode === 'busy') {
       const no = () => c.end(busy, () => setTimeout(() => c.destroy(), 100))
       // Over HTTP nobody listens before the question is asked.
@@ -30,6 +32,7 @@ const gate = async (name, port, busy) => {
     }
     const s = net.connect(port, '127.0.0.1'), line = { c, s }
     g.lines.add(line)
+    if (g.late) { s.pause(); setTimeout(() => s.resume(), g.late) }
     for (const [a, b] of [[c, s], [s, c]]) {
       a.on('data', (d) => { if (g.mode === 'slow') setTimeout(() => { if (!b.destroyed) b.write(d) }, 150); else if (g.mode !== 'hang') b.write(d) })
       a.on('end', () => { if (g.mode !== 'hang') b.end() })
@@ -340,6 +343,8 @@ const ops = {
   gate: setGate,
   cuts: () => cuts,
   tries: ({ what }) => gates[what].tries,
+  // The next lines nobody answers, and how long every line waits for the first word.
+  greet: ({ what, deaf = 0, late = 0 }) => { Object.assign(gates[what], { deaf, late }) },
   gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, listening: g.server.listening }])),
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
   pause: ({ command, ms }) => { pause = [command, ms] },

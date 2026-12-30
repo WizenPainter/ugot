@@ -443,6 +443,7 @@ impl Engine {
         for (id, w) in lock(&shared.workers).iter() {
             let l = shared.store.health(*id).receiving;
             if l.state == ugot_core::health::State::SignIn && l.trouble.is_some() { shared.check_refused(*id, l.state, l.detail.unwrap_or_default()) } else { shared.check_asked(*id) }
+            w.wake.hurry();
             w.wake.now();
         }
         let _ = shared.store.hurry_postponed(None);
@@ -452,7 +453,7 @@ impl Engine {
     pub fn check(&self, id: i64) {
         let shared = &self.inner.shared;
         shared.check_asked(id);
-        if let Some(w) = lock(&shared.workers).get(&id) { w.wake.insist(); }
+        if let Some(w) = lock(&shared.workers).get(&id) { w.wake.hurry(); w.wake.insist(); }
         let _ = shared.store.hurry_postponed(Some(id));
         self.inner.handle.spawn(net::PATIENCE.scope(shared.services.pace.answer, shared.clone().try_sending(id)));
     }

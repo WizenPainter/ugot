@@ -1858,6 +1858,48 @@ mod health {
         b.waits_in(State::Silent);
     }
 
+    /// The line is lost, and the next ones are met as `how` says.
+    fn lose(a: &Out, how: serde_json::Value) -> Instant {
+        a.server.call(how);
+        a.gate("imap", "hang"); a.gate("imap", "ok");
+        Instant::now()
+    }
+
+    #[test]
+    fn a_line_without_another_end_is_given_up() {
+        // Given up after 2 s, or half a second if somebody waits.
+        let a = imap(|p| p.answer = ms(6000));
+        let n = a.tries("imap");
+        let began = lose(&a, json!({ "op": "greet", "what": "imap", "deaf": 1 }));
+        a.until("another line", |a| a.tries("imap") == n + 2);
+        let took = began.elapsed();
+        assert!(took > ms(1900) && took < ms(5000), "{took:?}");
+        a.recovers();
+        assert!(a.store.incidents().is_empty(), "nobody has to know: {:?}", a.store.incidents());
+
+        let began = lose(&a, json!({ "op": "greet", "what": "imap", "deaf": 1 }));
+        a.until("the silent line", |a| a.tries("imap") == n + 3);
+        a.engine.check(a.account);
+        a.until("another line", |a| a.tries("imap") == n + 4);
+        assert!(began.elapsed() < ms(1900), "Refresh waited {:?}", began.elapsed());
+        over(&a);
+        assert_eq!(step(&a), Step::Done { but: None });
+    }
+
+    #[test]
+    fn a_server_that_is_always_slow_to_greet_is_still_reached() {
+        let a = imap(|p| p.answer = ms(6000));
+        let n = a.tries("imap");
+        lose(&a, json!({ "op": "greet", "what": "imap", "late": 2600 }));
+        a.until("the slow line", |a| a.tries("imap") == n + 1);
+        // However often somebody asks.
+        let end = Instant::now() + ms(2500);
+        while Instant::now() < end { a.engine.check(a.account); std::thread::sleep(ms(50)); }
+        over(&a);
+        a.recovers();
+        assert_eq!((step(&a), a.tries("imap")), (Step::Done { but: None }, n + 2));
+    }
+
     #[test]
     fn busy_is_not_the_same_as_gone_and_a_refused_login_is_not_repeated() {
         let a = imap(|_| ());
