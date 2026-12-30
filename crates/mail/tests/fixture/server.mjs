@@ -123,6 +123,7 @@ const asBridge = (line, open) => {
 let log = []
 let refuse = null // [command, answer, only in this folder]
 let pause = null // [command, ms]: does it at once and answers that much later, once
+let after = null // [command, next command, folder, mail]: the same before the second of two
 let before = null // [command, folder, mail]: another app puts it there just before the server hears this command, once
 const sockets = new Set()
 const front = net.createServer((c) => {
@@ -135,10 +136,14 @@ const front = net.createServer((c) => {
     const own = opt.bridge && lines.map((l) => asBridge(l, open)).find(Boolean)
     if (own) return c.write(own)
     if (before && lines.some((l) => new RegExp(`^\\S+ (?:${before[0]})`).test(l))) { const [, path, raw] = before; before = null; return ops.append({ path, raw }).then(() => s.write(d)) }
+    if (after && !after.near && lines.some((l) => l.endsWith(after.command))) after.near = true
+    else if (after?.near && lines.some((l) => l.endsWith(after.then))) { const { path, raw } = after; after = null; return ops.append({ path, raw }).then(() => s.write(d)) }
     if (pause && lines.some((l) => new RegExp(`^\\S+ (?:${pause[0]})`).test(l))) { const ms = pause[1]; pause = null; s.unpipe(c); s.pause(); setTimeout(() => s.pipe(c), ms); return s.write(d) }
     const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
     // The line drops when this is asked, before or after the server does it. With DOWN there is no other line until the gate opens.
     if (no && refuse[1].startsWith('CUT')) { const after = refuse[1].startsWith('CUT AFTER'), down = refuse[1].endsWith('DOWN'), cut = async () => { c.destroy(); if (down) { await setGate({ what: 'imap', mode: 'down' }); cuts += 1 } }; if (!refuse[1].endsWith('ALWAYS')) refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(cut, 100) } return cut() }
+    // Does it, and nobody ever hears that it is done.
+    if (no && refuse[1] === 'MUTE') { const tag = no.split(' ')[0]; refuse = null; s.unpipe(c); s.on('data', (d) => { if (!d.toString('latin1').split('\r\n').some((l) => l.startsWith(tag + ' '))) c.write(d) }); s.resume(); return s.write(d) }
     // An answer of its own.
     if (no && refuse[1].startsWith('* ')) return c.write(`${refuse[1]}\r\n${no.split(' ')[0]} OK FETCH\r\n`)
     no ? c.write(`${no.split(' ')[0]} ${refuse[1]}\r\n`) : s.write(d)
@@ -360,6 +365,7 @@ const ops = {
   gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, open: [...g.lines].map((l) => ({ from: l.from, ms: Date.now() - l.at, asked: l.asked, said: l.said, through: l.s.readyState })), listening: g.server.listening }])),
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
   pause: ({ command, ms }) => { pause = [command, ms] },
+  after: (a) => { after = { ...a } },
   before: ({ command, path, raw }) => { before = [command, path, raw] },
   cert: ({ name }) => { for (const t of encrypted) t.setSecureContext(cert(name)); smtp.updateSecureContext(cert(name)) },
   ...jmap.ops,

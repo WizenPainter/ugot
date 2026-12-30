@@ -2404,6 +2404,7 @@
  "Your margin": "Sua margem",
  "Your margin, rounded": "Sua margem, arredondada",
  "Your message to {who} was not delivered": "Sua mensagem para {who} não foi entregue",
+ "Your message “{subject}” was sent, but the copy could not be saved in Sent. Ugot keeps it and tries again.": "Sua mensagem “{subject}” foi enviada, mas não foi possível salvar a cópia em Enviados. O Ugot guarda a cópia e continua tentando.",
  "Your name": "Seu nome",
  "Your name, as others see it": "Seu nome, como os outros veem",
  "Your organization does not let Ugot in. Ask its administrator to allow Ugot at {name}.": "Sua organização não permite o Ugot. Peça ao administrador que permita o Ugot em {name}.",

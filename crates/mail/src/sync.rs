@@ -674,6 +674,11 @@ impl Worker<'_> {
             if (seen, flagged) != (m.seen, m.flagged) { self.store.set_server_flags(m.id, seen, flagged)?; self.changed = true; }
             here.push(m);
         }
+        // Some answers are short without a sign of it. What is said to be gone is asked for once more, by number.
+        for chunk in gone.chunks(500) {
+            let uids: Vec<u32> = chunk.iter().map(|m| m.uid).collect();
+            if imap.search(Cmd::new(format!("UID {}", uid_set(&uids)))).await?.iter().any(|u| uids.contains(u)) { return Err(Error::Server(t!("the folder could not be read completely").into())); }
+        }
         if self.own.labels { self.follow_labels(folder, &items, &here)?; }
         if folder.role == Role::Inbox && self.categorized.is_none_or(|t| t.elapsed() > RECHECK) {
             let now = gmail_categories(imap, &here.iter().map(|m| m.uid).collect::<Vec<_>>()).await?;

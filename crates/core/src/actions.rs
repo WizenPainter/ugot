@@ -255,10 +255,11 @@ impl Store {
         self.write().execute("DELETE FROM messages WHERE id = ? AND dirty = 0", [id])?;
         Ok(())
     }
-    /// Forget old trash and spam (locally only) and conversations with nothing left in them.
+    /// Forget what has been in the trash or among spam for a month (locally only) and conversations with nothing left in them.
+    /// Not with POP: no server has another copy of that.
     pub fn prune(&self) -> Result<()> {
         self.transact(|c| {
-            c.execute("DELETE FROM messages WHERE role IN ('trash', 'spam') AND dirty = 0 AND date < ?", [now_ms() - 30 * 86_400_000])?;
+            c.execute("DELETE FROM messages WHERE role IN ('trash', 'spam') AND dirty = 0 AND binned_at < ? AND account_id NOT IN (SELECT id FROM accounts WHERE json_extract(settings, '$.protocol') = 'pop')", [now_ms() - 30 * 86_400_000])?;
             c.execute("DELETE FROM blind WHERE sent_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id = blind.account_id AND m.message_id = blind.message_id)", [now_ms() - 30 * 86_400_000])?;
             c.execute("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id)", [])?;
             Ok(())
@@ -318,15 +319,37 @@ impl Store {
         outbox_rows(&self.write(), "UPDATE outbox SET status = 'sending' WHERE status = 'queued' AND send_at <= ? RETURNING id, json, message_id, send_at, status, error, planned", [now])
     }
     pub fn next_send_at(&self) -> Result<Option<i64>> { Ok(self.read().query_row("SELECT MIN(send_at) FROM outbox WHERE status = 'queued'", [], |r| r.get(0))?) }
-    pub fn sent(&self, id: i64) -> Result<()> {
-        self.transact(|c| {
+    pub fn sent(&self, id: i64) -> Result<()> { self.has_left(id, None).map(drop) }
+    /// The same, when Ugot itself has to put a copy in Sent. It is kept from the same moment on, so that nothing can come between. Returns its number.
+    pub fn sent_unfiled(&self, id: i64, raw: &[u8]) -> Result<Option<i64>> { self.has_left(id, Some(raw)) }
+    fn has_left(&self, id: i64, raw: Option<&[u8]>) -> Result<Option<i64>> {
+        let copy = self.transact(|c| {
             let row: Option<(String, String)> = c.query_row("DELETE FROM outbox WHERE id = ? RETURNING json, message_id", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-            if let Some((d, message_id)) = row { let d = serde_json::from_str(&d)?; crate::people::sent(c, &d, &message_id)?; crate::later::sent(c, &d, &message_id, now_ms())?; }
-            Ok(())
+            let Some((d, message_id)) = row else { return Ok(None) };
+            let d: Draft = serde_json::from_str(&d)?;
+            crate::people::sent(c, &d, &message_id)?;
+            crate::later::sent(c, &d, &message_id, now_ms())?;
+            let Some(raw) = raw else { return Ok(None) };
+            c.execute("INSERT INTO unfiled (account_id, message_id, subject, raw) VALUES (?, ?, ?, ?)", params![d.account_id, message_id, d.subject, raw])?;
+            Ok(Some(c.last_insert_rowid()))
         })?;
         self.emit(Event::Changed);
-        Ok(())
+        Ok(copy)
     }
+    /// What was sent and is not in Sent yet, oldest first.
+    pub fn unfiled(&self) -> Result<Vec<i64>> {
+        let c = self.read();
+        let mut s = c.prepare_cached("SELECT id FROM unfiled ORDER BY id")?;
+        let v = s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+    pub fn unfiled_copy(&self, id: i64) -> Result<Option<Unfiled>> {
+        Ok(self.write().query_row("SELECT account_id, message_id, subject, raw FROM unfiled WHERE id = ?", [id], |r| Ok(Unfiled { account_id: r.get(0)?, message_id: r.get(1)?, subject: r.get(2)?, raw: r.get(3)? })).optional()?)
+    }
+    /// It is in Sent now.
+    pub fn filed_copy(&self, id: i64) -> Result<()> { self.write().execute("DELETE FROM unfiled WHERE id = ?", [id])?; Ok(()) }
+    /// True the first time: then the person has to hear of it.
+    pub fn tell_unfiled(&self, id: i64) -> Result<bool> { Ok(self.write().execute("UPDATE unfiled SET told = 1 WHERE id = ? AND NOT told", [id])? > 0) }
     pub fn send_failed(&self, id: i64, error: &str) -> Result<()> {
         self.write().execute("UPDATE outbox SET status = 'failed', error = ? WHERE id = ?", params![error, id])?;
         self.emit(Event::Changed);

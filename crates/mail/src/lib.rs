@@ -225,6 +225,8 @@ struct Shared {
     turns: Mutex<HashMap<String, Arc<pop_sync::Turn>>>,
     /// Failed tries per message, and per account (negative) to reach its sending server.
     tries: Mutex<HashMap<i64, u32>>,
+    /// Copies for Sent that are being put there, or how often that has failed and when it is time again.
+    filing: Mutex<HashMap<i64, (u32, Option<std::time::Instant>)>>,
     probing: Mutex<HashSet<i64>>,
     checks: Mutex<HashMap<i64, check::Check>>,
     outbox: Notify,
@@ -359,7 +361,7 @@ impl Engine {
         let handle = runtime.handle().clone();
         let _in_runtime = handle.enter();
         let tokens = oauth::Tokens::new(&config, services.clone())?;
-        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false), tasks: Tasks::default() });
+        let shared = Arc::new(Shared { store, secrets, config, services, tokens, workers: Mutex::default(), schemes: Mutex::default(), turns: Mutex::default(), tries: Mutex::default(), filing: Mutex::default(), probing: Mutex::default(), checks: Mutex::default(), outbox: Notify::new(), calendars: Notify::new(), system_changed: Arc::default(), calendar_turns: Mutex::default(), sending: AtomicUsize::new(0), closing: AtomicBool::new(false), tasks: Tasks::default() });
         shared.store.recover_outbox()?;
         // What was so when Ugot was last open is not known to be so now. What failed is still to be mended.
         for a in shared.store.accounts()? { shared.store.update_health(a.id, |h| { if h.receiving.trouble.is_none() { h.receiving.state = ugot_core::health::State::Connecting; } h.progress = None; })?; }

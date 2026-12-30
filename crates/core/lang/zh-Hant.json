@@ -2329,6 +2329,7 @@
  "Your margin": "你的緩衝時間",
  "Your margin, rounded": "你的緩衝時間（已取整）",
  "Your message to {who} was not delivered": "你寄給 {who} 的郵件未送達",
+ "Your message “{subject}” was sent, but the copy could not be saved in Sent. Ugot keeps it and tries again.": "郵件「{subject}」已寄出，但副本無法儲存到「寄件備份」。Ugot 會保留副本並繼續重試。",
  "Your name": "你的姓名",
  "Your name, as others see it": "你的姓名（其他人看到的名稱）",
  "Your organization does not let Ugot in. Ask its administrator to allow Ugot at {name}.": "你的組織不允許 Ugot 存取。請讓管理員在 {name} 中允許 Ugot。",

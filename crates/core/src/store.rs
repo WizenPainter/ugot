@@ -4,7 +4,7 @@ use std::{path::Path, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::broadcast;
 
 /// Each step brings the database one version further. Never change one that has shipped.
-const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql"), include_str!("known.sql"), include_str!("flights.sql")];
+const STEPS: &[&str] = &[include_str!("schema.sql"), include_str!("remote.sql"), include_str!("groups.sql"), include_str!("tabs.sql"), include_str!("nested.sql"), include_str!("folders.sql"), include_str!("people.sql"), include_str!("daily.sql"), include_str!("later.sql"), include_str!("speed.sql"), include_str!("script.sql"), include_str!("kinds.sql"), include_str!("renumbered.sql"), include_str!("calendar.sql"), include_str!("known.sql"), include_str!("flights.sql"), include_str!("binned.sql"), include_str!("unfiled.sql")];
 
 /// For so long at least, and so many looks a minute or more apart that find nothing more, mail that is missing after a folder began anew is
 /// waited for. Proton Mail Bridge can take hours to fill its folders.
@@ -389,7 +389,7 @@ mod tests {
                 SELECT id, 1, id, 1, id, 'inbox', 1, 0, 0, '<' || id || '@x>', '[]', 'Hello', 'Ana', 'ana@people.dev', '[]', '[]', '[]', 1700000000000 + id, 'Hello', '[]', 'primary', 0 FROM threads;
             INSERT INTO bodies SELECT id, 'x', '' FROM messages;"#).unwrap(); crate::calendar::demo::fill(&s, true).unwrap(); }
         let c = Connection::open(&path).unwrap();
-        c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; DROP TABLE flight_mails; DROP TABLE trip_events; DROP TABLE trips; ALTER TABLE events DROP COLUMN sent; PRAGMA user_version = 14;", "07".repeat(32))).unwrap();
+        c.execute_batch(&format!("PRAGMA key = \"x'{}'\"; DROP TABLE unfiled; DROP TRIGGER messages_binned_new; DROP TRIGGER messages_binned_moved; DROP INDEX messages_binned; ALTER TABLE messages DROP COLUMN binned_at; DROP TABLE flight_mails; DROP TABLE trip_events; DROP TABLE trips; ALTER TABLE events DROP COLUMN sent; PRAGMA user_version = 14;", "07".repeat(32))).unwrap();
         let shape = |c: &Connection| -> Vec<String> { c.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY sql").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         assert_eq!(shape(&c), shape(&real));
         let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE 'fts%' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -498,6 +498,31 @@ mod tests {
         assert_eq!(groups::tree(&s.groups().unwrap(), &a).into_iter().map(|l| (l.depth, name(l.item))).collect::<Vec<_>>(),
             [(0, "Work"), (1, "b@x.dev"), (1, "d@x.dev"), (0, "Home-Garden"), (1, "c@x.dev"), (0, "a@x.dev")].map(|(d, n)| (d, n.to_string())));
         assert_eq!(s.read().query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+    /// Old mail that was in the trash before the update stays for a month from then on. An update that breaks off changes nothing, and is done the next time.
+    #[test]
+    fn the_trash_of_0_1_9_outlives_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("mail.db"), [7; 32]);
+        let old = || { let c = Connection::open(&path).unwrap(); c.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "07".repeat(32))).unwrap(); c };
+        old().execute_batch(&format!(r#"{} PRAGMA user_version = 16;
+            INSERT INTO accounts (email, provider, auth, settings) VALUES ('me@test.dev', 'imap', '"password"', '{{"imap":{{"host":"h","port":993,"security":"tls"}},"smtp":{{"host":"h","port":465,"security":"tls"}},"username":"me"}}');
+            INSERT INTO threads (account_id) VALUES (1);
+            INSERT INTO messages (account_id, thread_id, role, seen, flagged, message_id, refs, subject, from_name, from_email, reply_to, to_json, cc_json, date, snippet, attachments, category, category_by_server)
+                SELECT 1, 1, value, 0, 0, '<' || value || '@x>', '[]', value, '', 'ana@people.dev', '[]', '[]', '[]', 5, '', '[]', 'primary', 0 FROM json_each('["inbox", "trash", "spam"]');
+            INSERT INTO bodies SELECT id, 'text', '' FROM messages;
+            CREATE INDEX messages_binned ON messages(date);"#, STEPS[..16].concat())).unwrap();
+        // This index is in the way of a later part of the step.
+        assert!(Store::open(&path, &key).is_err());
+        assert_eq!(old().query_row("SELECT user_version, (SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'binned_at') FROM pragma_user_version", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap(), (16, 3, 0));
+        old().execute_batch("DROP INDEX messages_binned;").unwrap();
+        let s = Store::open(&path, &key).unwrap();
+        s.prune().unwrap();
+        let since = |id: i64| s.read().query_row("SELECT binned_at FROM messages WHERE id = ?", [id], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        assert!(since(1).is_none() && [2, 3].iter().all(|i| since(*i).is_some_and(|t| (now_ms() - t).abs() < 60_000)));
+        s.write().execute_batch("UPDATE messages SET binned_at = binned_at - 31 * 86400000").unwrap();
+        s.prune().unwrap();
+        assert_eq!(s.read().query_row("SELECT group_concat(role) FROM messages", [], |r| r.get::<_, String>(0)).unwrap(), "inbox");
     }
     #[test]
     fn mail_in_chinese_is_found_after_an_update() {

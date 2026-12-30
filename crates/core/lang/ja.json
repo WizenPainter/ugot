@@ -2329,6 +2329,7 @@
  "Your margin": "余裕",
  "Your margin, rounded": "余裕（端数を調整）",
  "Your message to {who} was not delivered": "{who}宛てのメールは配信されませんでした",
+ "Your message “{subject}” was sent, but the copy could not be saved in Sent. Ugot keeps it and tries again.": "メール「{subject}」は送信されましたが、コピーを「送信済み」に保存できませんでした。Ugotがコピーを保管し、再試行を続けます。",
  "Your name": "名前",
  "Your name, as others see it": "相手に表示される名前",
  "Your organization does not let Ugot in. Ask its administrator to allow Ugot at {name}.": "お使いの組織ではUgotが許可されていません。{name}でUgotを許可するよう管理者に依頼してください。",

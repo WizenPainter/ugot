@@ -237,6 +237,12 @@ impl Imap {
             }
         }
         self.select("INBOX").await?;
+        // Asked again right before, because something may have come meanwhile.
+        if !(self.has("X-GM-EXT-1") || label && self.gluon) {
+            let r = self.run(Cmd::new("STATUS ").string(path).raw(" (MESSAGES)")).await?;
+            let n = r.data.iter().find(|d| d[0].is("STATUS")).and_then(|d| d.get(2)).and_then(|l| { let l = l.list(); l.iter().position(|v| v.is("MESSAGES")).and_then(|i| l.get(i + 1)?.num()) });
+            if r.ok && n != Some(0) { return Ok(Some("there is mail in it that Ugot does not show".into())); }
+        }
         let r = self.send(Cmd::new("DELETE ").string(path)).await?;
         Ok(if r.ok || r.code("NONEXISTENT").is_some() { None } else { Some(r.text) })
     }

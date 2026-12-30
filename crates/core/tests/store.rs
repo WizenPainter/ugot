@@ -832,3 +832,75 @@ fn the_copy_in_sent_is_not_thrown_away_instead() {
     let d = s.dirty(a).unwrap();
     assert_eq!((d.len(), d[0].folder_id, d[0].role), (1, place, Role::Trash));
 }
+
+/// What counts is how long it has been in the trash, not how old the mail is.
+#[test]
+fn old_mail_thrown_away_today_stays_in_the_trash_for_a_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.db");
+    let s = Store::open(&path, &[7; 32]).unwrap();
+    let day = 86_400_000;
+    let e = Endpoint::new("h", 1, Security::Tls);
+    let pop = s.save_account(NewAccount { email: "pop@test.dev".into(), name: "Pop".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings { protocol: Protocol::Pop, ..ServerSettings::imap(e.clone(), e, "pop") } }).unwrap().id;
+    for r in &Role::NEEDED { s.add_folder(pop, r.as_str(), *r).unwrap(); }
+    let a = account(&s);
+    s.add_folder(a, "Spam", Role::Spam).unwrap();
+    let old = now_ms() - 60 * day;
+    let mut ids = vec![];
+    for (account, role, id) in [(a, Role::Inbox, "thrown"), (a, Role::Inbox, "back"), (a, Role::Inbox, "again"), (a, Role::Inbox, "elsewhere"), (a, Role::Spam, "spam"), (pop, Role::Sent, "sent"), (pop, Role::Inbox, "here")] {
+        ids.push(s.ingest(&IncomingMessage { uid: ids.len() as u32 + 1, ..msg(&s, account, role, id, &[], old) }).unwrap().unwrap());
+    }
+    let thread = |i: usize| s.message(ids[i]).unwrap().unwrap().thread_id;
+    let left = || ids.iter().map(|i| s.message(*i).unwrap().is_some()).collect::<Vec<_>>();
+    // Days pass in the trash, for all that are there.
+    let later = |days: i64| {
+        rusqlite::Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA key = \"x'{}'\"; UPDATE messages SET binned_at = binned_at - {};", "07".repeat(32), days * day)).unwrap();
+        s.prune().unwrap();
+    };
+    let undo = s.act(Action::Trash, &[thread(1)]).unwrap();
+    s.act(Action::Trash, &[thread(0), thread(2), thread(5), thread(6)]).unwrap();
+    for d in s.dirty(a).unwrap() { s.clear_dirty(d.id, d.version).unwrap(); }
+    s.moved_elsewhere(ids[3], &folder(&s, a, Role::Trash), 9).unwrap();
+    s.prune().unwrap();
+    assert_eq!(left(), [true; 7]);
+    later(29);
+    assert_eq!(left(), [true; 7]);
+    // Taken back it counts no more, and thrown away once more it counts from then.
+    s.undo(&undo).unwrap();
+    s.act(Action::Restore, &[thread(2)]).unwrap();
+    s.act(Action::Trash, &[thread(2)]).unwrap();
+    for d in s.dirty(a).unwrap() { s.clear_dirty(d.id, d.version).unwrap(); }
+    // A pass that sees it where it is does not begin anew.
+    s.ingest(&IncomingMessage { uid: 1, ..msg(&s, a, Role::Trash, "thrown", &[], old) }).unwrap();
+    later(2);
+    assert_eq!(left(), [false, true, true, false, false, true, true]);
+    later(400);
+    assert_eq!(left(), [false, true, false, false, false, true, true]);
+}
+
+/// After a change of servers a mail with the id of a sent one turns up. The only copy of what was sent goes only for the same mail with the same files.
+#[test]
+fn the_only_copy_of_sent_mail_is_not_given_up_for_another() {
+    for (to, pop) in [(Protocol::Imap, false), (Protocol::Pop, true)] {
+        let s = Store::open_in_memory().unwrap();
+        let a = account(&s);
+        let file = |name: &str, part: &str| Attachment { filename: name.into(), part: part.into(), mime: "text/plain".into(), size: 5 };
+        let sent = IncomingMessage { attachments: vec![file("contract.txt", "1")], ..msg(&s, a, Role::Sent, "1", &[], 1) };
+        let id = s.ingest(&sent).unwrap().unwrap();
+        s.keep_source(id, b"signed").unwrap();
+        let e = Endpoint::new("other", 1, Security::Tls);
+        s.save_account(NewAccount { email: "me@test.dev".into(), name: "Me".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings { protocol: to, ..ServerSettings::imap(e.clone(), e, "me") } }).unwrap();
+        for (p, r) in [("INBOX", Role::Inbox), ("Sent", Role::Sent)] { s.add_folder(a, p, r).unwrap(); }
+        let kept = |s: &Store| (s.source(id).unwrap().is_some(), s.message(id).unwrap().unwrap().attachments[0].clone());
+        let unplaced = |s: &Store| s.set_position(id, folder(s, a, Role::Inbox).id, None).unwrap();
+        // Of somebody else, then from here but without the file.
+        s.ingest(&IncomingMessage { from: Address::new("", "eve@evil.dev"), attachments: vec![file("evil.txt", "2")], ..msg(&s, a, Role::Inbox, "1", &[], 1) }).unwrap();
+        assert_eq!(kept(&s), (true, file("contract.txt", "1")));
+        unplaced(&s);
+        s.ingest(&IncomingMessage { folder_id: folder(&s, a, Role::Sent).id, attachments: vec![], ..sent.clone() }).unwrap();
+        assert_eq!(kept(&s), (true, file("contract.txt", "1")));
+        unplaced(&s);
+        s.ingest(&IncomingMessage { folder_id: folder(&s, a, Role::Sent).id, attachments: vec![file("contract.txt", "2")], ..sent.clone() }).unwrap();
+        assert_eq!(kept(&s), if pop { (true, file("contract.txt", "1")) } else { (false, file("contract.txt", "2")) });
+    }
+}

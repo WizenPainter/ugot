@@ -1,9 +1,9 @@
 //! Building outgoing messages and sending what is due.
 
 use crate::{escape_html, jmap_sync, mime, one_line, pop_sync, rich, smtp, sync, Error, Result, Shared};
-use ugot_core::{actions::valid_email, now_ms, Account, AuthKind, Message, OutboxItem, Protocol, Provider, ReplyMode, Role};
+use ugot_core::{actions::valid_email, now_ms, Account, AuthKind, Event, Message, OutboxItem, Protocol, Provider, ReplyMode, Role, Unfiled};
 use mail_builder::{headers::{address::Address, content_type::ContentType, message_id::MessageId}, mime::MimePart, MessageBuilder};
-use std::{sync::{atomic::Ordering::SeqCst, Arc}, time::Duration};
+use std::{sync::{atomic::Ordering::SeqCst, Arc}, time::{Duration, Instant}};
 use tokio::{sync::Semaphore, time::sleep};
 
 /// About a day of "later".
@@ -26,9 +26,10 @@ pub async fn run(shared: Arc<Shared>) {
             }));
         }
         shared.sending.fetch_sub(1, SeqCst);
+        let copy = file_due(&shared, &slots);
         let next = shared.store.next_send_at().ok().flatten().map_or(i64::MAX, |t| t - now_ms());
         // Not longer than this, because the clock can change and other processes can queue mail too.
-        let rest = Duration::from_millis(next.clamp(50, 20_000) as u64);
+        let rest = Duration::from_millis(next.clamp(50, 20_000) as u64).min(copy);
         tokio::select! { _ = sleep(rest) => {} _ = shared.outbox.notified() => {} }
     }
 }
@@ -54,17 +55,66 @@ async fn deliver(shared: &Arc<Shared>, item: OutboxItem) {
     crate::lock(&shared.tries).remove(&item.id);
     shared.can_send(account.id, true);
     let _ = shared.set_cannot_send(account.id, None);
-    if let Err(e) = shared.store.sent(item.id) { log::warn!("outbox: {e}"); }
-    // Google and Microsoft file sent mail themselves. A failure here must not look like a failed send.
-    if account.provider == Provider::Imap {
-        let filed = match account.settings.protocol {
-            Protocol::Imap => file_in_sent(shared, &account, &raw).await,
-            Protocol::Pop => pop_sync::file_sent(shared, &account, &raw),
-            Protocol::Jmap => Ok(()),
-        };
-        if let Err(e) = filed { log::warn!("account {}: no copy in Sent, {}", account.id, e.kind()); }
+    // Google and Microsoft file sent mail themselves, and with JMAP the server has done it. A failure here must not look like a failed send.
+    let ours = account.provider == Provider::Imap && account.settings.protocol != Protocol::Jmap;
+    match if ours { shared.store.sent_unfiled(item.id, &raw) } else { shared.store.sent(item.id).map(|()| None) } {
+        Ok(Some(copy)) => { crate::lock(&shared.filing).insert(copy, (0, None)); file(shared, copy).await }
+        Ok(None) => {}
+        Err(e) => log::warn!("outbox: {e}"),
     }
     shared.wake(account.id);
+}
+
+/// Puts the copies in Sent whose time has come, and tells how long the next has to wait. What is broken off by quitting is done over at the next start.
+fn file_due(shared: &Arc<Shared>, slots: &Arc<Semaphore>) -> Duration {
+    let mut next = Duration::from_secs(20);
+    if shared.closing.load(SeqCst) { return next; }
+    let mut filing = crate::lock(&shared.filing);
+    for id in shared.store.unfiled().unwrap_or_else(|e| { log::warn!("outbox: {e}"); vec![] }) {
+        let (tries, at) = *filing.entry(id).or_insert_with(|| (0, Some(Instant::now())));
+        let Some(at) = at else { continue };
+        let left = at.saturating_duration_since(Instant::now());
+        if !left.is_zero() { next = next.min(left); continue; }
+        filing.insert(id, (tries, None));
+        let (all, shared, slots) = (shared.clone(), shared.clone(), slots.clone());
+        all.tasks.keep(tokio::spawn(async move {
+            let _slot = slots.acquire().await;
+            crate::net::PATIENCE.scope(shared.services.pace.answer, file(&shared, id)).await;
+        }));
+    }
+    next
+}
+/// So often in vain, and the person hears that the copy is missing.
+const IN_VAIN: u32 = 3;
+/// One try. The message itself has left, whatever happens here.
+async fn file(shared: &Shared, id: i64) {
+    let r: Result<Option<i64>> = async {
+        let Some(c) = shared.store.unfiled_copy(id)? else { return Ok(None) };
+        let Some(account) = shared.store.account(c.account_id)? else { return Ok(None) };
+        match account.settings.protocol {
+            Protocol::Imap => file_in_sent(shared, &account, &c).await,
+            Protocol::Pop => pop_sync::file_sent(shared, &account, &c.raw),
+            // Sent before the account moved to such a server.
+            Protocol::Jmap => jmap_sync::file_sent(shared, &account, &c.raw).await,
+        }?;
+        shared.store.filed_copy(id)?;
+        Ok(Some(c.account_id))
+    }.await;
+    let mut filing = crate::lock(&shared.filing);
+    match r {
+        Ok(a) => { filing.remove(&id); drop(filing); if let Some(a) = a { shared.wake(a); } }
+        Err(e) => {
+            let n = filing.get(&id).map_or(0, |f| f.0) + 1;
+            filing.insert(id, (n, Some(Instant::now() + shared.services.pace.pause(n))));
+            drop(filing);
+            log::warn!("no copy in Sent yet, {}", e.kind());
+            if let Some(c) = (n >= IN_VAIN && shared.store.tell_unfiled(id).unwrap_or(false)).then(|| shared.store.unfiled_copy(id).ok().flatten()).flatten() {
+                let subject = one_line(&c.subject, 100);
+                shared.store.emit(Event::Refused { account_id: c.account_id, text: t!("Your message “{subject}” was sent, but the copy could not be saved in Sent. Ugot keeps it and tries again.") });
+            }
+            shared.outbox.notify_one();
+        }
+    }
 }
 
 /// An error comes with whether the server let us in at all.
@@ -88,10 +138,16 @@ async fn send(shared: &Shared, account: &Account, item: &OutboxItem) -> Result<V
     Ok(raw)
 }
 
-async fn file_in_sent(shared: &Shared, account: &Account, raw: &[u8]) -> Result<()> {
+async fn file_in_sent(shared: &Shared, account: &Account, c: &Unfiled) -> Result<()> {
     let Some(sent) = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent) else { return Err(Error::Server(t!("no Sent folder yet").into())) };
     let mut imap = shared.imap(account).await?;
-    imap.run(crate::imap::Cmd::new("APPEND ").string(&sent.path).raw(" (\\Seen) ").literal(raw)).await?.expect("Could not save to Sent")?;
+    // It may be there already: some servers do it themselves, and the answer to the last try may have got lost.
+    let there = match imap.everywhere(std::slice::from_ref(&sent), &[c.message_id.clone()].into()).await {
+        // A server that cannot search. Twice in Sent is better than not at all.
+        Err(Error::Server(_)) if !imap.lost => false,
+        r => !r?.is_empty(),
+    };
+    if !there { imap.run(crate::imap::Cmd::new("APPEND ").string(&sent.path).raw(" (\\Seen) ").literal(&c.raw)).await?.expect("Could not save to Sent")?; }
     let _ = imap.run(crate::imap::Cmd::new("LOGOUT")).await;
     Ok(())
 }

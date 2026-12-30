@@ -87,13 +87,14 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       // What another app does at the worst moment, after the look and before the erasing.
       if (a.destroy && o.between) { const [id, p] = o.between; o.between = null; for (const e of byId(id)) patch(e, p) }
       if (a.ifInState != null && a.ifInState !== `${changes.length}`) fail('stateMismatch')
+      const oldState = `${changes.length}`
       const [updated, notUpdated] = await each(a.update, (id, p) => { const e = emails.get(id) ?? fail('notFound'); if (o.refuse) fail('forbidden', o.refuse); patch(e, p); return null })
       const no = {}
       for (const id of a.destroy ?? []) if (o.refuse) no[id] = { type: 'forbidden', description: o.refuse }; else if (emails.delete(id)) changed('destroyed', id); else no[id] = { type: 'notFound' }
       // Done, but the answer gets lost.
       if ((a.update || a.destroy) && o.loseAll) throw 'vanish'
       if (a.destroy && o.vanish || a.update && o.lose) { o.vanish = o.lose = false; throw 'vanish' }
-      return { updated, notUpdated, destroyed: a.destroy?.filter((id) => !no[id]) ?? null, notDestroyed: Object.keys(no).length ? no : null }
+      return { oldState, newState: `${changes.length}`, updated, notUpdated, destroyed: a.destroy?.filter((id) => !no[id]) ?? null, notDestroyed: Object.keys(no).length ? no : null }
     },
     'Email/import': async (a) => { const [created, notCreated] = await each(a.emails, async (_k, v) => { const b = blobs.get(v.blobId) ?? fail('blobNotFound'); return { id: await add(b.toString('latin1'), v.mailboxIds, v.keywords, Date.now()) } }); return { created, notCreated } },
     'Identity/get': () => ({ list: [{ id: 'I1', email: me, name: 'Jay' }] }),

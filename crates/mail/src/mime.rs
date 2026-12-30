@@ -35,12 +35,14 @@ pub fn is_chosen(m: &DirtyMessage, known: &Message, r: &IncomingMessage) -> bool
 /// When the server got it.
 pub fn received(item: &Item) -> Option<i64> { item.get("INTERNALDATE").and_then(|v| internal_date(&v.text())) }
 
+/// For mail without an id, or with one that is taken.
+pub fn made_up(source: &[u8]) -> String { format!("<{}@ugot.local>", Sha256::digest(source).iter().take(16).map(|b| format!("{b:02x}")).collect::<String>()) }
+
 fn blank(place: &Place, source: &[u8]) -> IncomingMessage {
-    let hash: String = Sha256::digest(source).iter().take(16).map(|b| format!("{b:02x}")).collect();
     IncomingMessage {
         account_id: place.account_id, folder_id: place.folder_id, uid: 0, role: place.role, seen: false, flagged: false,
         // The same mail gives the same made-up id in every folder, so a move still finds it.
-        message_id: format!("<{hash}@ugot.local>"), references: vec![], subject: String::new(), from: Address::new("", "unknown"), reply_to: vec![], to: vec![], cc: vec![], bcc: vec![],
+        message_id: made_up(source), references: vec![], subject: String::new(), from: Address::new("", "unknown"), reply_to: vec![], to: vec![], cc: vec![], bcc: vec![],
         date: now_ms(), text: String::new(), html: String::new(), attachments: vec![], category: None, unsubscribe: None, list_id: false, bulk: false, extra: Default::default(),
     }
 }

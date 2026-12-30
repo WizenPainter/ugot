@@ -1,8 +1,11 @@
 //! Mail on servers that name messages themselves instead of numbering them per folder.
 
 use crate::*;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
+
+/// Nothing there has another copy of mail that was sent, and what came may be gone from the server any time.
+pub(crate) fn is_pop(c: &Connection, account: i64) -> Result<bool> { Ok(c.query_row("SELECT json_extract(settings, '$.protocol') = 'pop' FROM accounts WHERE id = ?", [account], |r| r.get(0))?) }
 
 impl Store {
     /// Every name known for this account, with the message it stands for if that is still here.
@@ -32,6 +35,16 @@ impl Store {
     /// A stored message by its Message-ID.
     pub fn find_message(&self, account_id: i64, message_id: &str) -> Result<Option<(i64, Role)>> {
         Ok(self.write().query_row("SELECT id, role FROM messages WHERE account_id = ? AND message_id = ?", params![account_id, message_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    /// Whether what came over POP is this message. Its time is that of its arrival, which one that was sent from here does not have.
+    /// The files count where they are known by the names that POP gives them.
+    pub fn is_it(&self, id: i64, m: &IncomingMessage) -> Result<bool> {
+        let c = self.write();
+        let (subject, from, text, files): (String, String, String, bool) = c.query_row("SELECT m.subject, m.from_email, b.text, EXISTS (SELECT 1 FROM remote r WHERE r.message_id = m.id) OR EXISTS (SELECT 1 FROM sources s WHERE s.message_id = m.id)
+            FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        use crate::threads::alike;
+        Ok(from == m.from.email.to_lowercase() && alike(&subject, &m.subject) && alike(&text, &m.text) && (!files || crate::threads::same_files(&c, id, m)?))
     }
 
     /// The names by which this message's attachments can be fetched.

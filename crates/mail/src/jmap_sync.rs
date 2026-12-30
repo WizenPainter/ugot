@@ -24,7 +24,7 @@ fn number(remote_id: &str) -> u32 { let h = Sha256::digest(remote_id); u32::from
 /// Returns only when the connection is lost.
 pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &mut usize) -> Result<std::convert::Infallible> {
     let jmap = shared.jmap(account).await?;
-    let mut w = Worker { shared, store: &shared.store, account, days: shared.config.sync_days, wake, jmap: &jmap, folders: vec![], own: vec![], tried: HashSet::new(), again: false, changed: false, notice: None, state_key: format!("jmap_state:{}", account.id) };
+    let mut w = Worker { shared, store: &shared.store, account, days: shared.config.sync_days, wake, jmap: &jmap, folders: vec![], own: vec![], tried: HashSet::new(), again: false, changed: false, notice: None, state_key: format!("jmap_state:{}", account.id), own_key: format!("jmap_own:{}", account.id) };
     w.folders().await?;
     let mut events: Option<Events> = None;
     let mut tried: Option<Instant> = None;
@@ -49,7 +49,7 @@ pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &m
     }
 }
 
-struct Worker<'a> { shared: &'a Shared, store: &'a Store, account: &'a Account, days: u32, wake: &'a Wake, jmap: &'a Jmap, folders: Vec<Folder>, own: Vec<Folder>, tried: HashSet<String>, again: bool, changed: bool, notice: Option<String>, state_key: String }
+struct Worker<'a> { shared: &'a Shared, store: &'a Store, account: &'a Account, days: u32, wake: &'a Wake, jmap: &'a Jmap, folders: Vec<Folder>, own: Vec<Folder>, tried: HashSet<String>, again: bool, changed: bool, notice: Option<String>, state_key: String, own_key: String }
 
 /// Where a message is and how it is marked, as the server has it.
 struct Seen { id: String, role: Option<Role>, seen: bool, flagged: bool, draft: bool, /// The mailboxes of the user it is in.
@@ -57,6 +57,13 @@ struct Seen { id: String, role: Option<Role>, seen: bool, flagged: bool, draft: 
 
 fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect() }
 fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server(t!("the server gave an incomplete answer").into())) }
+/// What Ugot itself has changed since its last look, or it would take that for the doing of another app.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Since { /// The state of that look. After the next one all of this is over.
+    look: String, /// Up to here there was nothing but Ugot's own changes.
+    ours: String, /// Messages that Ugot has moved, and the state right after. It was where Ugot put it then, whatever others did to other mail before.
+    moved: Vec<(String, String)> }
+
 fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(t!("the server could not do this: {e}"))) }
 
 impl Worker<'_> {
@@ -373,6 +380,7 @@ impl Worker<'_> {
                 }
             }
             self.moved(&chunk.iter().map(|x| x.2.id).collect::<Vec<_>>())?;
+            self.answered(&v, chunk.iter().filter(|x| x.4).map(|x| x.0.as_str()))?;
             for (why, all) in back { self.put_back(&why, &all)?; }
             for (why, n) in refused { self.notice = Some(crate::sync::not_accepted(&why, n)); }
         }
@@ -396,6 +404,30 @@ impl Worker<'_> {
         Err(Error::Server(t!("the mailbox is changing too fast to read").into()))
     }
 
+    fn since(&self) -> Result<Option<Since>> {
+        let look: Option<String> = self.store.setting(&self.state_key)?.flatten();
+        let Some(look) = look else { return Ok(None) };
+        Ok(Some(self.store.setting::<Since>(&self.own_key)?.filter(|s| s.look == look).unwrap_or_else(|| Since { ours: look.clone(), look, moved: vec![] })))
+    }
+    /// The answer to a change is known here and all that follows from it: these were moved, if the server says so.
+    fn answered<'b>(&self, v: &Value, moves: impl Iterator<Item = &'b str>) -> Result<()> {
+        let (Some(mut s), Some(old), Some(new)) = (self.since()?, v["oldState"].as_str(), v["newState"].as_str()) else { return Ok(()) };
+        if s.ours == old { s.ours = new.into(); }
+        for id in moves { if v["updated"].as_object().is_some_and(|u| u.contains_key(id)) { s.moved.retain(|m| m.0 != id); s.moved.push((id.into(), new.into())); } }
+        Ok(self.store.set_setting(&self.own_key, &s)?)
+    }
+    /// All that was changed after this state. `None` if the server cannot say, and then it may be any.
+    async fn touched(&self, since: &str) -> Result<Option<HashSet<String>>> {
+        let (mut all, mut state) = (HashSet::new(), since.to_string());
+        loop {
+            let [v] = self.jmap.call([("Email/changes", json!({ "sinceState": state, "maxChanges": self.jmap.max_get }))]).await?;
+            let Ok(v) = v else { return Ok(None) };
+            for k in ["created", "updated", "destroyed"] { all.extend(strings(&v[k])); }
+            if v["hasMoreChanges"] != true { return Ok(Some(all)); }
+            match v["newState"].as_str() { Some(next) if next != state => state = next.into(), _ => return Ok(None) }
+        }
+    }
+
     /// Before these are moved, so that this is known if the answer never comes.
     fn moving(&self, all: Vec<(i64, u32, Option<i64>)>) -> Result<()> {
         let mut c = self.store.copying(self.account.id);
@@ -415,20 +447,20 @@ impl Worker<'_> {
         let binned = |m: &DirtyMessage| self.folders.iter().any(|f| Some(f.id) == m.folder_id && matches!(f.role, Role::Trash | Role::Spam));
         c.all.extend(dirty.iter().filter(|m| m.role == Role::Gone && !binned(m)).filter_map(|m| Some((m.id, m.uid?, None))));
         if c.all.is_empty() { return Ok(HashMap::new()); }
-        let mut touched: Option<HashSet<String>> = Some(HashSet::new());
-        let mut state: Option<String> = self.store.setting(&self.state_key)?.flatten();
-        while let Some(all) = &mut touched {
-            let Some(since) = state.take() else { touched = None; break };
-            let [v] = self.jmap.call([("Email/changes", json!({ "sinceState": since, "maxChanges": self.jmap.max_get }))]).await?;
-            // Then any of them may have been.
-            let Ok(v) = v else { touched = None; break };
-            for k in ["created", "updated", "destroyed"] { all.extend(strings(&v[k])); }
-            if v["hasMoreChanges"] != true { break; }
-            if v["newState"] == since.as_str() { touched = None; break; }
-            state = v["newState"].as_str().map(String::from);
-        }
+        let since = self.since()?;
+        let touched = match &since { Some(s) => self.touched(&s.ours).await?, None => None };
+        let mut later: HashMap<&str, Option<HashSet<String>>> = HashMap::new();
         let mut rows: HashMap<String, i64> = HashMap::new();
-        for (row, n, _) in &c.all { if let Some(id) = self.store.remote_of(*row)?.into_iter().find(|id| number(id) == *n) { if touched.as_ref().is_none_or(|t| t.contains(&id)) { rows.insert(id, *row); } } }
+        for (row, n, _) in &c.all {
+            let Some(id) = self.store.remote_of(*row)?.into_iter().find(|id| number(id) == *n) else { continue };
+            if touched.as_ref().is_some_and(|t| !t.contains(&id)) { continue; }
+            // Others have changed something meanwhile, but perhaps not this one since Ugot moved it.
+            if let Some((_, state)) = since.iter().flat_map(|s| &s.moved).find(|m| m.0 == id) {
+                if !later.contains_key(state.as_str()) { later.insert(state, self.touched(state).await?); }
+                if later[state.as_str()].as_ref().is_some_and(|t| !t.contains(&id)) { continue; }
+            }
+            rows.insert(id, *row);
+        }
         let ids: Vec<&String> = rows.keys().collect();
         let mut out = HashMap::new();
         for chunk in ids.chunks(self.jmap.max_get) {
@@ -458,7 +490,7 @@ impl Worker<'_> {
                     self.store.erasing(&[m.id], true)?;
                     let v = self.jmap.erase(binned).await?;
                     let why = v.as_ref().map(|v| v["notDestroyed"][copy].clone()).unwrap_or_default();
-                    if v.is_some_and(|v| strings(&v["destroyed"]).iter().any(|d| d == copy)) || why["type"] == "notFound" { self.store.unlink_remote(self.account.id, copy)?; self.store.purged(m.id)?; return Ok(()); }
+                    if v.as_ref().is_some_and(|v| strings(&v["destroyed"]).iter().any(|d| d == copy)) || why["type"] == "notFound" { self.store.unlink_remote(self.account.id, copy)?; self.store.purged(m.id)?; return v.map_or(Ok(()), |v| self.answered(&v, [].into_iter())); }
                     self.store.erasing(&[m.id], false)?;
                     if why.is_null() { continue; }
                     return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]);
@@ -474,9 +506,13 @@ impl Worker<'_> {
                 self.moved(&[m.id])?;
                 match r {
                     Err(e) if e == "stateMismatch" => continue,
-                    r => { let v = said(r)?; if !v["updated"].as_object().is_some_and(|u| u.contains_key(copy)) { let why = &v["notUpdated"][copy]; return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]); } }
+                    r => {
+                        let v = said(r)?;
+                        if !v["updated"].as_object().is_some_and(|u| u.contains_key(copy)) { let why = &v["notUpdated"][copy]; return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]); }
+                        self.store.set_position(m.id, trash.id, Some(number(copy)))?;
+                        self.answered(&v, [copy].into_iter())?;
+                    }
                 }
-                self.store.set_position(m.id, trash.id, Some(number(copy)))?;
                 // Found there again, another app has put it back.
                 from = None;
                 continue;
@@ -592,6 +628,16 @@ pub async fn send(shared: &Shared, account: &Account, to: &[String], raw: &[u8])
     // One that was there before is not ours to delete, nor one that somebody has touched since. If other mail comes in between, once more.
     if let Some(id) = v["created"]["m"]["id"].as_str() { for _ in 0..3 { match jmap.own_draft(id, &start).await { Ok(Some(draft)) => if !matches!(jmap.erase(draft).await, Ok(None)) { break }, _ => break } } }
     Err(refused)
+}
+
+/// Puts a copy of sent mail in Sent. A server that has it already says so.
+pub async fn file_sent(shared: &Shared, account: &Account, raw: &[u8]) -> Result<()> {
+    let sent = shared.store.folders(account.id)?.into_iter().find(|f| f.role == Role::Sent).ok_or_else(|| Error::Server(t!("no Sent folder yet").into()))?.path;
+    let jmap = shared.jmap(account).await?;
+    let blob = jmap.upload(raw).await?;
+    let v = jmap.one("Email/import", json!({ "emails": { "m": { "blobId": blob, "mailboxIds": { sent: true }, "keywords": { "$seen": true } } } })).await?;
+    let done = v["created"]["m"]["id"].is_string() || v["notCreated"]["m"]["existingId"].is_string();
+    done.then_some(()).ok_or_else(|| Error::Server(t!("The server refused the message").into()))
 }
 
 /// Signs in and looks whether this address may send.

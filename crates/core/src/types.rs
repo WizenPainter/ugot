@@ -363,6 +363,10 @@ impl Default for Draft {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutgoingFile { pub filename: String, pub mime: String, pub data: Vec<u8> }
 
+/// The whole message, sent already, that waits to be put in Sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfiled { pub account_id: i64, pub message_id: String, pub subject: String, pub raw: Vec<u8> }
+
 #[derive(Debug, Clone)]
 pub struct OutboxItem {
     pub id: i64,

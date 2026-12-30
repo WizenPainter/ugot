@@ -102,9 +102,15 @@ async fn pass(shared: &Shared, account: &Account) -> Result<Option<Option<String
             Err(Error::Server(_)) => { left_out += 1; continue }
             Err(e) => return Err(e),
         };
-        let m = mime::read_whole(&place, &raw);
+        let mut m = mime::read_whole(&place, &raw);
         if first && m.date < since { store.link_remote(account.id, &id, None)?; continue; }
-        let before = store.find_message(account.id, &m.message_id)?;
+        let mut before = store.find_message(account.id, &m.message_id)?;
+        // Another mail with an id that is known here, such as what a mailing list made of one's own. Anybody can write one who knows the id. It is a message
+        // of its own then, or it would take the place of the first, or never be seen.
+        if let Some((id, _)) = before { if !store.is_it(id, &m)? {
+            m.references.push(std::mem::replace(&mut m.message_id, mime::made_up(&raw)));
+            before = store.find_message(account.id, &m.message_id)?;
+        } }
         // Mail to yourself is already here as sent mail, and has now arrived too.
         let new = if before.is_none_or(|(_, role)| role == Role::Sent) { store.ingest(&m)? } else { None };
         if let Some((id, _)) = before { if store.source(id)?.is_none() { store.set_attachments(id, &m.attachments)?; } }
@@ -136,7 +142,9 @@ pub async fn source(shared: &Shared, account: &Account, message_id: i64) -> Resu
 /// Sent mail has no other home than here.
 pub fn file_sent(shared: &Shared, account: &Account, raw: &[u8]) -> Result<()> {
     let m = IncomingMessage { seen: true, ..mime::read_whole(&place(shared, account.id, Role::Sent)?, raw) };
-    if let Some(id) = shared.store.ingest(&m)? { if !m.attachments.is_empty() { shared.store.keep_source(id, raw)?; } }
+    let id = match shared.store.ingest(&m)? { Some(id) => Some(id), None => shared.store.find_message(account.id, &m.message_id)?.map(|(id, _)| id) };
+    // Also when the last try broke off right before this.
+    if let Some(id) = id.filter(|_| !m.attachments.is_empty()) { shared.store.keep_source(id, raw)?; }
     shared.store.emit(Event::Changed);
     Ok(())
 }

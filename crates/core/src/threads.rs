@@ -62,6 +62,12 @@ fn is_same(c: &Connection, id: i64, m: &IncomingMessage) -> Result<bool> {
     let (subject, from, date, text): (String, String, i64, String) = c.query_row("SELECT m.subject, m.from_email, m.date, b.text FROM messages m JOIN bodies b ON b.message_id = m.id WHERE m.id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     Ok(date == m.date && from == m.from.email.to_lowercase() && alike(&subject, &m.subject) && alike(&text, &m.text))
 }
+/// The same files, by name.
+pub(crate) fn same_files(c: &Connection, id: i64, m: &IncomingMessage) -> Result<bool> {
+    let ours: String = c.query_row("SELECT attachments FROM messages WHERE id = ?", [id], |r| r.get(0))?;
+    let ours: Vec<Attachment> = serde_json::from_str(&ours)?;
+    Ok(ours.iter().map(|a| &a.filename).eq(m.attachments.iter().map(|a| &a.filename)))
+}
 /// But for spaces and line ends, which a server may write in its own way.
 pub fn alike(a: &str, b: &str) -> bool { a.split_whitespace().eq(b.split_whitespace()) }
 
@@ -109,13 +115,14 @@ impl Store {
                 if placed && (role == Role::Inbox && m.role != Role::Inbox || role == Role::Sent && matches!(m.role, Role::Archive | Role::Folder)) { return Ok(None); }
                 // On its way to a bin, and this is the copy that stays, such as the one in Sent.
                 if placed && dirty != 0 && matches!(role, Role::Trash | Role::Spam) && matches!(m.role, Role::Sent | Role::Archive | Role::Folder) { return Ok(None); }
-                // Each protocol names attachments its own way, so after a change of servers the new names count.
-                if !placed {
+                // Two can have one id, such as what a mailing list sends to somebody who gets it directly as well.
+                let sure = is_same(c, id, m)?;
+                // Each protocol names attachments its own way, so after a change of servers the new names count. But what may be the only copy
+                // of sent mail goes only for the same mail with the same files.
+                if !placed && (!c.query_row("SELECT EXISTS (SELECT 1 FROM sources WHERE message_id = ?)", [id], |r| r.get(0))? || sure && same_files(c, id, m)? && !crate::remote::is_pop(c, m.account_id)?) {
                     c.execute("UPDATE messages SET attachments = ? WHERE id = ?", params![serde_json::to_string(&m.attachments)?, id])?;
                     c.execute("DELETE FROM sources WHERE message_id = ?", [id])?;
                 }
-                // Two can have one id, such as what a mailing list sends to somebody who gets it directly as well.
-                let sure = is_same(c, id, m)?;
                 c.execute(&format!("UPDATE messages SET {} WHERE id = ?", if sure { "traced = CASE WHEN erasing THEN 2 ELSE 0 END" } else { crate::actions::FOUND }), [id])?;
                 if dirty != 0 {
                     c.execute("UPDATE messages SET folder_id = ?, uid = ? WHERE id = ?", params![m.folder_id, m.uid, id])?;

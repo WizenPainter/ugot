@@ -1075,6 +1075,44 @@ fn pop_files_sent_mail_here_with_its_attachments() {
     a.until("its arrival", |a| a.find("To myself").is_some());
 }
 
+/// Whoever knows the Message-ID of a mail can send another with the same. It takes nothing from the first, sent or received, and is seen itself.
+#[test]
+fn pop_another_mail_with_a_known_id_replaces_nothing() {
+    let file = |id: &str, from: &str, subject: &str, name: &str, data: &str| format!("Message-ID: {id}\r\nFrom: {from}\r\nTo: me@test.dev\r\nSubject: {subject}\r\nDate: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n{subject}\r\n--B\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename={name}\r\n\r\n{data}\r\n--B--\r\n", date(0.0));
+    let a = App::pop(Fixture::pop(&[]));
+    let add = |id: &str, raw: String| { a.server.call(json!({ "op": "popAdd", "id": id, "raw": raw })); a.again(); };
+    let plans = file("<n1@x>", "ana@people.dev", "Plans", "plans.txt", "ours");
+    add("n1", plans.clone());
+    a.send(Draft { attachments: vec![OutgoingFile { filename: "contract.txt".into(), mime: "text/plain".into(), data: b"signed".to_vec() }], ..draft("x@people.dev", "Contract", "x") });
+    a.until("the sent copy", |a| a.subjects(View::Sent) == ["Contract"]);
+    let sent = a.messages(a.view(View::Sent)[0].id).remove(0);
+    add("evil", file(&sent.message_id, "eve@evil.dev", "Changed", "evil.txt", "evil"));
+    add("evil2", file("<n1@x>", "eve@evil.dev", "Other", "evil.txt", "evil"));
+    // The same once more under another name of the server is not there twice.
+    add("n1b", plans);
+    let get = |id: i64| { let m = a.store.message(id).unwrap().unwrap(); (m.subject, m.role, m.attachments[0].filename.clone(), String::from_utf8(block_on(a.engine.attachment(id, m.attachments[0].part.clone())).unwrap()).unwrap()) };
+    let all = |a: &App| { let mut v: Vec<i64> = [View::Inbox, View::Sent].iter().flat_map(|v| a.view(*v)).flat_map(|t| a.messages(t.id)).map(|m| m.id).collect(); v.sort(); v.dedup(); v };
+    let mut got: Vec<_> = all(&a).into_iter().map(get).collect();
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    let is = |s: &str, r, f: &str, d: &str| (s.to_string(), r, f.to_string(), d.to_string());
+    assert_eq!(got, [is("Changed", Role::Inbox, "evil.txt", "evil"), is("Contract", Role::Sent, "contract.txt", "signed"), is("Other", Role::Inbox, "evil.txt", "evil"), is("Plans", Role::Inbox, "plans.txt", "ours")]);
+}
+
+/// Sent, and then Ugot was closed before the copy was in Sent. At the next chance it gets there, with POP as with JMAP, and nothing is sent.
+#[test]
+fn pop_and_jmap_catch_up_on_a_copy_for_sent() {
+    for a in [App::pop(Fixture::pop(&usual())), App::jmap(Fixture::jmap(&usual()))] {
+        let id = a.store.enqueue(&Draft { account_id: a.account, ..draft("x@people.dev", "Offer", "x") }, now_ms() + 3_600_000).unwrap();
+        let raw = format!("Message-ID: {}\r\nFrom: me@test.dev\r\nTo: x@people.dev\r\nSubject: Offer\r\nDate: {}\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nHello\r\n--B\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=a.txt\r\n\r\nfile\r\n--B--\r\n", a.store.outbox().unwrap()[0].message_id, date(0.0));
+        assert!(a.store.sent_unfiled(id, raw.as_bytes()).unwrap().is_some());
+        a.store.emit(Event::Outbox);
+        a.until("the copy", |a| a.store.unfiled().unwrap().is_empty() && a.subjects(View::Sent) == ["Offer"]);
+        let m = a.messages(a.view(View::Sent)[0].id).remove(0);
+        assert_eq!(block_on(a.engine.attachment(m.id, m.attachments[0].part.clone())).unwrap(), b"file");
+        assert!(a.server.received().is_empty() && a.store.outbox().unwrap().is_empty());
+    }
+}
+
 #[test]
 fn pop_sign_in_is_encrypted_and_explained() {
     let s = Fixture::pop(&usual());
@@ -1794,13 +1832,17 @@ mod health {
         let net = net.clone();
         Pace { poll: ms(300), retry: ms(150), longest: ms(600), rejected: ms(60_000), grace: ms(10_000), answer: ms(500), tick: ms(40), alarm: ms(700), send_alarm: ms(700), network: Arc::new(move || Some(net.load(SeqCst)).filter(|n| *n > 0).map(|n| n.to_string())) }
     }
-    fn out(server: Fixture, settings: ServerSettings, change: impl Fn(&mut Pace)) -> Out {
+    fn out(server: Fixture, settings: ServerSettings, change: impl Fn(&mut Pace)) -> Out { let s = server.services(); with(server, settings, s, change) }
+    /// Neither Google nor Microsoft, which put sent mail in Sent themselves.
+    fn elsewhere(s: &Fixture) -> Services { let mut o = s.services(); for p in [&mut o.google, &mut o.microsoft] { (p.imap, p.smtp) = (Fixture::endpoint(1), Fixture::endpoint(1)); } o }
+    fn host() -> Out { let s = Fixture::start(FULL, storage(&usual()), ""); let (set, all) = (s.settings(), elsewhere(&s)); with(s, set, all, |_| ()) }
+    fn with(server: Fixture, settings: ServerSettings, services: Services, change: impl Fn(&mut Pace)) -> Out {
         let net: Net = Arc::new(AtomicUsize::new(1));
         let mut pace = quick(&net);
         change(&mut pace);
         let (store, secrets) = (Store::open_in_memory().unwrap(), Arc::new(MemorySecrets::default()));
         let events = Mutex::new(store.subscribe());
-        let engine = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace, ..server.services() }).unwrap();
+        let engine = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace, ..services }).unwrap();
         let account = block_on(engine.add_account(login("testpass", settings))).unwrap().id;
         let o = Out { a: App { engine, store, secrets, account, server: server.into() }, net, events };
         o.until("the first sync", |a| a.get().state == State::Ok);
@@ -2064,6 +2106,45 @@ mod health {
         assert_eq!(alerts, ["A message was not sent"; 2]);
     }
 
+    /// The server takes the message, but not the copy for Sent. The copy waits, also over a restart, the person hears of it once, and nothing is sent again.
+    #[test]
+    fn a_copy_that_does_not_get_into_sent_is_kept_until_it_does() {
+        let a = host();
+        let mut events = a.store.subscribe();
+        a.server.call(json!({ "op": "refuse", "command": "APPEND", "answer": "NO [OVERQUOTA] Full" }));
+        a.send(draft("x@people.dev", "Offer", "x"));
+        let mut told = vec![];
+        let end = Instant::now() + Duration::from_secs(12);
+        while told.is_empty() { assert!(Instant::now() < end, "nobody was told"); told = refusals(|| events.try_recv().ok()); std::thread::sleep(Duration::from_millis(20)); }
+        assert!(told.len() == 1 && told[0].contains("“Offer” was sent") && a.store.outbox().unwrap().is_empty(), "{told:?}");
+        // It is no reason to wait with quitting.
+        let began = Instant::now();
+        a.engine.shutdown();
+        assert!(began.elapsed() < Duration::from_millis(900), "{:?}", began.elapsed());
+        assert_eq!((a.server.received().len(), a.store.unfiled().unwrap().len(), a.server.ids("Sent").len()), (1, 1, 0));
+        a.server.call(json!({ "op": "refuse" }));
+        let engine = Engine::start_with(a.store.clone(), a.secrets.clone(), Config::default(), elsewhere(&a.server)).unwrap();
+        a.until("the copy", |a| a.server.ids("Sent").len() == 1 && a.store.unfiled().unwrap().is_empty() && a.subjects(View::Sent) == ["Offer"]);
+        assert_eq!((a.server.received().len(), refusals(|| events.try_recv().ok()).len()), (1, 0));
+        engine.shutdown();
+    }
+    /// The server has saved the copy, but quitting comes before its answer. It is looked for, and not saved twice.
+    #[test]
+    fn a_copy_whose_answer_got_lost_is_in_sent_once() {
+        let a = host();
+        a.server.call(json!({ "op": "refuse", "command": "APPEND", "answer": "MUTE" }));
+        a.send(draft("x@people.dev", "Offer", "x"));
+        a.until("the copy", |a| a.server.ids("Sent").len() == 1);
+        assert!(a.store.outbox().unwrap().is_empty());
+        let began = Instant::now();
+        a.engine.shutdown();
+        assert!(began.elapsed() < Duration::from_millis(5900), "{:?}", began.elapsed());
+        assert_eq!(a.store.unfiled().unwrap().len(), 1);
+        let engine = Engine::start_with(a.store.clone(), a.secrets.clone(), Config::default(), elsewhere(&a.server)).unwrap();
+        a.until("it to be found", |a| a.store.unfiled().unwrap().is_empty());
+        assert_eq!((a.server.ids("Sent").len(), a.server.received().len()), (1, 1));
+        engine.shutdown();
+    }
     #[test]
     fn sending_heals_without_a_message() {
         let a = imap(|_| ());
@@ -3660,6 +3741,84 @@ fn found_by_its_id_in_the_bin_it_must_not_be_elsewhere_too() {
     assert_eq!((a.server.ids("Archive").len(), a.server.ids("Trash").len(), told.len()), (1, 1, 1), "{told:?}");
     assert!(told[0].contains("“Archive” and stays there"), "{told:?}");
 }
+/// Deleted for good, but the server has just moved it into the other bin, as it does when it carries out a move of Ugot's late. It was reported gone, and came
+/// back there. What may be another one stays, and the person hears of it.
+#[test]
+fn what_turned_up_in_the_other_bin_is_not_taken_for_gone() {
+    let raw = ana("p1", "Lunch", 1.0).raw();
+    let mut wrong = vec![];
+    for (what, lost, twin, left, told) in [("moved", false, false, 0, 0), ("moved beside another", false, true, 2, 1), ("erased beside another", true, true, 1, 1)] {
+        let a = App::new(Fixture::start(FULL, with_folders(&[], json!({ "Spam": {} })), ""));
+        a.server.call(json!({ "op": "append", "path": "INBOX", "raw": raw }));
+        a.again();
+        a.store.act(Action::Trash, &[a.id("Lunch")]).unwrap();
+        a.settled("the bin");
+        let mut events = a.store.subscribe();
+        let all = a.store.discarded(View::Trash, None, None).unwrap().0;
+        if lost {
+            a.server.call(json!({ "op": "refuse", "path": "Trash", "command": "UID EXPUNGE", "answer": "CUT AFTER DOWN" }));
+            a.store.purge(&all).unwrap();
+            a.until("the line to drop", |a| a.server.call(json!({ "op": "cuts" })) != 0);
+        } else {
+            a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+            a.store.purge(&all).unwrap();
+            assert_eq!(a.server.call(json!({ "op": "shift", "path": "Trash", "has": "<p1@x>", "to": "Spam" })), true);
+        }
+        if twin { a.server.call(json!({ "op": "append", "path": "Spam", "raw": raw })); }
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        a.engine.sync_now();
+        a.settled("the end");
+        a.again();
+        let is = (a.server.ids("Trash").len() + a.server.ids("Spam").len(), refusals(|| events.try_recv().ok()).len(), a.view(View::Spam).len());
+        if is != (left, told, left.min(1)) { wrong.push(format!("{what}: left, told and shown {is:?}")); }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+/// Gmail. The label that this was found under is gone, so nobody knows where it is, and it is deleted for good. That cannot be done, and the person hears of it.
+#[test]
+fn gmail_a_deletion_that_cannot_be_done_is_told() {
+    let a = gmail(&usual(), &[]);
+    let t = a.id("Invoice");
+    a.store.act(Action::Trash, &[t]).unwrap();
+    a.settled("the bin");
+    let mut events = a.store.subscribe();
+    a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+    let bin = a.store.folders(a.account).unwrap().into_iter().find(|f| f.role == Role::Trash).unwrap().id;
+    a.store.forget_folder(bin).unwrap();
+    assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, Some(&[t])).unwrap().0).unwrap(), 1);
+    a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+    a.engine.sync_now();
+    a.settled("the end");
+    let told = refusals(|| events.try_recv().ok());
+    assert_eq!((a.server.ids("[Gmail]/Trash").len(), told.len()), (1, 1), "{told:?}");
+}
+/// Mail comes into an empty folder at the very moment when it is deleted.
+#[test]
+fn a_folder_that_was_empty_a_moment_ago_is_not_deleted() {
+    let a = App::new(Fixture::start(FULL, with_folders(&usual(), json!({ "Travel": { "messages": [] } })), ""));
+    let mut events = a.store.subscribe();
+    a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+    a.store.delete_folder(a.own("Travel")).unwrap();
+    // The first look has found it empty, and Ugot goes to the inbox to delete it from there.
+    a.server.call(json!({ "op": "after", "command": "SELECT \"Travel\"", "then": "SELECT \"INBOX\"", "path": "Travel", "raw": ana("t1", "Ticket", 1.0).raw() }));
+    a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+    a.engine.sync_now();
+    a.until("an end", |a| a.store.folder_changes(a.account).unwrap().is_empty());
+    assert_eq!((a.server.ids("Travel"), refusals(|| events.try_recv().ok()).len()), (vec!["<t1@x>".to_string()], 1));
+}
+/// The server lists only some of a folder and says that this was all. The rest is not gone.
+#[test]
+fn an_answer_that_is_too_short_makes_no_mail_disappear() {
+    let a = start(FULL, &usual());
+    let before = a.subjects(View::Inbox);
+    a.server.call(json!({ "op": "refuse", "path": "INBOX", "command": "UID FETCH \\S+ \\(UID FLAGS\\)", "answer": "* 1 FETCH (UID 1 FLAGS (\\Seen))" }));
+    a.server.log();
+    let looks = std::cell::Cell::new(0);
+    a.until("two looks", |a| { a.engine.check(a.account); looks.set(looks.get() + a.server.log().iter().filter(|l| l.contains("(UID FLAGS)")).count()); looks.get() >= 2 });
+    a.server.call(json!({ "op": "refuse" }));
+    a.until("the account to be well", |a| { a.engine.check(a.account); a.status() == AccountStatus::Ok && a.store.health(a.account).receiving.trouble.is_none() });
+    assert_eq!(a.subjects(View::Inbox), before);
+}
 /// Without a Message-ID Ugot makes one of all that is in the mail. What the server calls it is certain, so it can be deleted for good like any other, also once it has been moved.
 #[test]
 fn jmap_a_mail_without_an_id_is_deleted_for_good() {
@@ -3686,9 +3845,9 @@ fn jmap_a_mail_without_an_id_is_deleted_for_good() {
 fn jmap_of_two_exactly_alike_the_one_another_app_filed_stays() {
     // Whether Ugot's archiving gets there, and which of the two the other app takes: the one Ugot goes by, or the other.
     for (reached, own) in [(true, false), (false, false), (false, true)] {
-        let a = App::jmap(Fixture::jmap(&[ana("p1", "Lunch", 1.0)]));
-        a.server.call(json!({ "op": "jmapAdd", "raw": ana("p1", "Lunch", 1.0).raw() }));
-        a.again();
+        // Made once: a second later it would have another date, and then they are not alike.
+        let (a, raw) = (App::jmap(Fixture::jmap(&[])), ana("p1", "Lunch", 1.0).raw());
+        for _ in 0..2 { a.server.call(json!({ "op": "jmapAdd", "raw": raw })); a.again(); }
         a.server.call(json!({ "op": "jmapBox", "box": { "id": "Pa", "name": "Archive", "role": "archive" } }));
         a.again();
         let copies = || -> Vec<(String, String)> { serde_json::from_value(a.server.call(json!({ "op": "jmapCopies", "has": "<p1@x>" }))).unwrap() };
@@ -3716,6 +3875,37 @@ fn jmap_of_two_exactly_alike_the_one_another_app_filed_stays() {
         // What was chosen goes, unless that is the one that was filed. Then both stay, and the person hears of it.
         assert_eq!((after.len(), refusals(|| events.try_recv().ok()).len()), if own { (2, 1) } else { (1, 0) }, "{what}");
     }
+}
+/// Ugot archives or marks a mail, and the line drops before it has looked again. That was its own doing, so deleting for good works the first time, also
+/// when other mail came in between. If another app has moved this one since, it stays.
+#[test]
+fn jmap_its_own_change_is_no_reason_for_doubt() {
+    let mut wrong = vec![];
+    for (act, other, moved) in [(Action::Archive, false, false), (Action::MarkRead, false, false), (Action::Archive, true, false), (Action::Archive, false, true), (Action::Archive, true, true), (Action::MarkRead, false, true)] {
+        let a = App::jmap(Fixture::jmap(&[ana("p1", "Lunch", 1.0)]));
+        a.server.call(json!({ "op": "jmapBox", "box": { "id": "Pa", "name": "Archive", "role": "archive" } }));
+        a.again();
+        let mut events = a.store.subscribe();
+        let place = if act == Action::Archive { "Archive" } else { "Inbox" };
+        a.server.call(json!({ "op": "jmapSet", "set": { "hold": "Email/changes" } }));
+        let t = a.id("Lunch");
+        if other { a.server.call(json!({ "op": "jmapAdd", "raw": ana("p2", "Other", 1.0).raw() })); }
+        a.store.act(act, &[t]).unwrap();
+        a.until("the answer", |a| a.clean());
+        a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "down" }));
+        a.server.call(json!({ "op": "jmapSet", "set": { "hold": null } }));
+        // Away and back again: only that somebody was there can be seen.
+        if moved { for (from, to) in [(place, "Work"), ("Work", place)] { assert_eq!(a.server.call(json!({ "op": "jmapShift", "from": from, "has": "<p1@x>", "to": to })), true); } }
+        a.store.act(Action::Trash, &[t]).unwrap();
+        assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, Some(&[t])).unwrap().0).unwrap(), 1);
+        a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "ok" }));
+        a.engine.sync_now();
+        a.settled("the end");
+        let left = a.server.call(json!({ "op": "jmapCopies", "has": "<p1@x>" })).as_array().unwrap().len();
+        let told = refusals(|| events.try_recv().ok());
+        if (left, told.len()) != (moved as usize, moved as usize) { wrong.push(format!("{act:?}, other mail: {other}, moved: {moved}: {left} left, told {told:?}")); }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 /// The way back to the inbox never got there. While Ugot asks what became of it, the mail is deleted for good, and another app rescues it to that very place.
 #[test]

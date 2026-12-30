@@ -100,7 +100,21 @@ impl Worker<'_> {
             }
         }
         for m in self.rescue(imap, folders, nowhere).await? {
-            if m.erasing && !refilling { self.store.purged(m.id)?; self.changed = true; } else if refilling { self.missing.remove(&m.id); } else { self.given_up(&m)?; }
+            if m.erasing && !refilling { self.vanished(imap, bins, vec![m]).await?; } else if refilling { self.missing.remove(&m.id); } else { self.given_up(&m)?; }
+        }
+        Ok(())
+    }
+    /// Not where they were, and in no folder outside the bins. A move of Ugot's own that the server carried out late may have brought one into another bin. Alone
+    /// there, and with no erasure ever sent, it is looked at once more and erased only if all of it is the same. After an erasure the chosen one is
+    /// probably gone and this another, so it stays, and the person is told.
+    async fn vanished(&mut self, imap: &mut Imap, bins: &[Folder], all: Vec<DirtyMessage>) -> Result<()> {
+        let found = imap.everywhere(bins, &all.iter().map(|m| m.message_id.clone()).collect()).await?;
+        for m in all {
+            match found.get(&m.message_id).map(Vec::as_slice) {
+                None | Some([]) => { self.store.purged(m.id)?; self.changed = true; }
+                Some([(f, validity, uid)]) if !m.erasing && !m.doubtful => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
+                Some([(f, ..), ..]) => { let bin = bins.iter().find(|b| b.id == *f).cloned().expect("only bins were asked"); self.unsure(&bin, [&(0, m)])?; }
+            }
         }
         Ok(())
     }
@@ -166,7 +180,8 @@ impl Worker<'_> {
                 There::Other => unsure.push(p),
             }
         }
-        for m in self.rescue(imap, folders, absent).await? { self.store.purged(m.id)?; self.changed = true; }
+        let absent = self.rescue(imap, folders, absent).await?;
+        self.vanished(imap, bins, absent).await?;
         self.unsure(bin, unsure)?;
         if let Some(why) = refused { self.put_back(&why, bin, kept)?; }
         Ok(())
