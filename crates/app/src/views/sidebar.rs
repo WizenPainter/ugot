@@ -74,7 +74,7 @@ impl Ugot {
             .child(v_flex().flex_none().items_center().gap_2().px_3().pb_3().children(below)
                 .child(if rail { compose.tooltip(with(t!("New message"), 0, key_label(Cmd::Compose))).accessibility_label(t!("New message")) } else { compose.w_full().label(t!("New message")).tooltip(with(t!("New message"), 0, key_label(Cmd::Compose))) }))
             // Folders and accounts scroll together: in a small window the accounts would have no room of their own.
-            .child(v_flex().id("sidebar-body").flex_1().min_h_0().overflow_y_scroll()
+            .child(v_flex().id("sidebar-body").test_support().flex_1().min_h_0().overflow_y_scroll()
                 .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Carried>, _, _| this.drag_area(e.bounds)))
                 .child(v_flex().flex_none().px_3().gap(px(1.)).children(places.into_iter().map(|(p, label, icon, n)| {
                     row(ElementId::Name(label.into()), label, p == place).child(Icon::new(icon).small().flex_none())

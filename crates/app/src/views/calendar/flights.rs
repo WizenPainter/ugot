@@ -452,7 +452,7 @@ impl Ugot {
         Step { title: t!("At the airport").into(), placeholder: t!("18:45, or 2 h before…").into(), entries, typed: Some(Rc::new(move |text| {
             let clock = edit::time(text).filter(|_| text.contains([':', '.', 'h', 'm']) || text.trim().len() > 2).map(|m| { let day = spot(&z, at).0; let t = moment(&z, day, m); ((at - if t > at { moment(&z, day - 1, m) } else { t }) / MIN) as i32 });
             match read_minutes(text).filter(|_| !text.contains(':')).or(clock).filter(|m| (0..=1440).contains(m)) { Some(m) => vec![line(m)], None => vec![Entry::text(t!("Not a time I understand yet"))] }
-        })), ..Default::default() }
+        })), exact: true, ..Default::default() }
     }
 
     // ------------------------------------------------------------ drawing

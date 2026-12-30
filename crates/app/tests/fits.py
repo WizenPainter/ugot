@@ -63,7 +63,10 @@ def check(find, picture, width, covered=False):
             # Below the window buttons and, in the list, the tabs that scroll sideways.
             down = 125 if i == "list-column" else 60
             # The box to tick a message is ten from the edge.
-            for x in (c["x"] + 3, c["x"] + c["width"] - 10): strip(i, x, 6, c["y"] + down, c["height"] - down - 10)
+            for x in (c["x"] + 3, c["x"] + c["width"] - 10):
+                was = len(bad); strip(i, x, 6, c["y"] + down, c["height"] - down - 10)
+                # On Windows the scroll bar of a letter stands in the margin. Whatever runs over crosses what is left of the bar too.
+                if len(bad) > was and sys.platform == "win32" and i == "side-column" and x > c["x"] + 3: del bad[was:]; strip(i, x - 13, 5, c["y"] + down, c["height"] - down - 10)
     for i in COLUMNS:
         for c in boxes[i]:
             for x in (c["x"] - 16, c["x"] + c["width"] + 6): strip(i, x, 10, c["y"], c["height"])

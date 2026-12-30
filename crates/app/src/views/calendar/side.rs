@@ -160,7 +160,7 @@ impl Ugot {
         let name = self.cal.calendars.iter().find(|k| k.id == calendar).map_or(String::new(), |k| k.name.clone());
         if usual::alerts(&self.store, calendar, all_day) != has { entries.push(Entry::new(t!("Settings"), t!("Begin every new event in {name} with these alerts"), move |this, _, cx| { let r = usual::set_alerts(&this.store, calendar, all_day, &has); this.check(r, cx); cx.notify() }).words("usual default")) }
         Step { title: t!("Alerts").into(), placeholder: if all_day { t!("2 days 18:00, 1 week 9:00…") } else { t!("25 min, 3 hours, 2 days…") }.into(), entries, note: if k.alerts { "" } else { t!("This calendar keeps one alert for each event.") }.into(),
-            typed: Some(Rc::new(move |text| match edit::before(text, all_day).filter(|m| k.late || *m >= 0) { Some(m) => vec![add(m)], None => vec![Entry::text(t!("Not a time before it that I understand"))] })), ..Default::default() }
+            typed: Some(Rc::new(move |text| match edit::before(text, all_day).filter(|m| k.late || *m >= 0) { Some(m) => vec![add(m)], None => vec![Entry::text(t!("Not a time before it that I understand"))] })), exact: true, ..Default::default() }
     }
     fn calendar_step(&self, p: &Panel) -> Step {
         let now = p.draft.calendar_id;

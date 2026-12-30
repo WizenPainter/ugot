@@ -230,7 +230,8 @@ impl Settings {
         let id = |what: &str| SharedString::from(format!("{what}-{}", r.id));
         let recording = k.recording.as_ref().filter(|x| x.row.as_ref().is_some_and(|x| x.id == r.id));
         let pressing = |x: &Recording| div().flex_none().px_2().rounded_md().border_1().border_color(c.primary).text_xs().line_height(px(20.)).child(if x.strokes.is_empty() { t!("Press keys, esc to cancel").to_string() } else { format!("{} …", keys::pretty(&x.strokes.join(" "))) });
-        let mut line = h_flex().min_h(px(30.)).gap_1().child(div().flex_1().min_w_0().truncate().child(r.shown()));
+        // Backspace, Del, # and Ctrl+Backspace leave no room for a name beside them.
+        let mut line = h_flex().min_h(px(30.)).py(px(3.)).flex_wrap().justify_end().gap_1().child(div().flex_1().min_w(px(80.)).truncate().child(r.shown()));
         for key in keys::of(&r.id) {
             if let Some(x) = recording.filter(|x| x.instead_of.as_ref() == Some(&key)) { line = line.child(pressing(x)); continue }
             let (row, old, shown) = (r.clone(), key.clone(), keys::pretty(&key));

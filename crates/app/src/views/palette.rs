@@ -71,6 +71,8 @@ pub struct Step {
     pub typed: Option<Typed>,
     /// What is typed is read by `typed` alone, not looked for in `entries`.
     pub only_typed: bool,
+    /// What `typed` understands comes before what matches, or "1 min" and Enter would choose "10 minutes before".
+    pub exact: bool,
     /// Below the list, for as long as the step is there.
     pub note: SharedString,
     /// Lines from the mailbox, last, a moment later: the store, whose mail, and how to show it.
@@ -165,7 +167,13 @@ impl Palette {
         let text = self.text(cx);
         let Some((step, _)) = self.levels.last() else { return };
         let mut lines = if step.only_typed && !text.is_empty() { vec![] } else { self.matching(step, &text) };
-        if let (Some(f), false) = (&step.typed, text.is_empty()) { lines.extend(f(&text)) }
+        if let (Some(f), false) = (&step.typed, text.is_empty()) {
+            let new = f(&text);
+            if step.exact && new.iter().any(|e| !matches!(e.then, Then::Nothing)) {
+                lines.retain(|l| !new.iter().any(|e| e.label == l.label));
+                lines.splice(0..0, new);
+            } else { lines.extend(new) }
+        }
         // What the mailbox said about the last words stays until it answers about these.
         let old = if step.find.is_some() && text.chars().count() > 1 { self.lines.split_off(self.sure.min(self.lines.len())) } else { vec![] };
         self.sure = lines.len();
@@ -377,6 +385,21 @@ mod tests {
         write(&p, "jonas", cx);
         choose(&p, "Write to", cx);
         v.read_with(cx, |v, _| assert!(v.composer.is_some()));
+    }
+    #[gpui_kit::test]
+    fn what_is_understood_comes_before_what_looks_like_it(cx: &mut TestAppContext) {
+        let (v, cx) = start(cx);
+        let line = |l: &str| Entry::new("", l.to_string(), |_, _, _| {});
+        for (exact, first) in [(true, "1 minute before"), (false, "10 minutes before")] {
+            let p = v.update_in(cx, |this, window, cx| {
+                let s = Step { entries: vec![line("10 minutes before"), line("15 minutes before")], exact, typed: Some(Rc::new(move |t| match t { "1 min" => vec![line("1 minute before")], "10 min" => vec![line("10 minutes before")], _ => vec![Entry::text("not that")] })), ..Default::default() };
+                let (me, store) = (cx.weak_entity(), this.store.clone());
+                cx.new(|cx| Palette::new(s, me, store, window, cx))
+            });
+            assert_eq!(write(&p, "1 min", cx)[0], first);
+            assert_eq!(write(&p, "10 min", cx).iter().filter(|l| *l == "10 minutes before").count(), if exact { 1 } else { 2 });
+            assert_eq!(write(&p, "minutes", cx), ["10 minutes before", "15 minutes before", "not that"]);
+        }
     }
     #[gpui_kit::test]
     fn acts_on_what_it_showed_or_not_at_all(cx: &mut TestAppContext) {

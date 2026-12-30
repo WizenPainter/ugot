@@ -118,7 +118,8 @@ try:
     press("id:event-end-zone"); do("type london", "frame 4", "key enter", "frame 5"); check("and of a third one for the end", lambda: "London" in label("id:event-end-zone")); shot("flight")
     do("key escape", "key escape", "frame 3")
 
-    # Repeating.
+    # Repeating. The flight has scrolled the day to where it is.
+    morning()
     do(f"click {at(1, 16)}", "frame 3", "type Choir", "frame 3"); press("id:event-repeats"); shot("repeat")
     press("id:repeat-2"); check("every week", lambda: "week" in label("id:event-repeats").lower() and there("id:repeat-next")); press("id:repeat-every-more"); press("id:weekday-4"); shot("repeat-week")
     check("every second week on two days", lambda: "2 weeks" in label("id:event-repeats") and "Fri" in label("id:event-repeats") + label("id:repeat-next"))

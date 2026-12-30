@@ -199,6 +199,8 @@ try:
     b = box("id:weeks"); w, h = b["width"] / 7, b["height"] / 6
     e = events("Weekly plan")[one("Weekly plan")]
     check("the month has the week in it", lambda: any("Trade fair" in l for l in events("Trade fair")) and find("role:columnheader")["count"] == 7)
+    # A day shows only its first few, and west or east of here the call falls on another one.
+    if events("Call Ken"): choose("Call Ken"); do("key backspace", "wait 300", "frame 5", "key escape", "frame 3"); check("deleted in the month", lambda: not events("Call Ken"))
     e = events("Contract, second draft")[one("Contract, second draft")]; x, y = e["x"] + 30, e["y"] + 8
     do(f"down {x:.0f} {y:.0f}", f"move {x - w / 2:.0f} {y:.0f}", f"move {x - w:.0f} {y:.0f}", "frame 4"); shot("month-held")
     do(f"up {x - w:.0f} {y:.0f}", "frame 5"); check("a day earlier at the same hour", lambda: has("Contract, second draft", "Thu", "10:00–11:30"))
@@ -237,8 +239,8 @@ try:
     do("key g", "key i", "wait 300", "frame 4", "key c", "wait 300", "frame 4", "type jonas", "wait 400", "frame 4", "key enter", "wait 300", "frame 4", "key cmd-shift-t", "wait 400", "frame 5", "key j", "wait 300", "frame 4"); morning()
     slots = lambda: [e["label"] for e in find("role:label within=calendar-pane")["elements"] if re.search(r"\d\d:\d\d–\d\d:\d\d for Jonas", e["label"] or "")]
     check("the calendar is beside the message", lambda: find("id:offer-card")["count"] == 1 and find("id:side-column")["count"] == 1)
-    # Their night may be over when the day begins here.
-    b = box("id:hours"); do(f'scroll {b["x"] + 200:.0f} {b["y"] + 200:.0f} 0 3000', "frame 3"); check("their night is shaded", lambda: seen("Night for Jonas")); morning()
+    # Depending on where this runs their night is over before the day begins here, or begins in the afternoon.
+    b = box("id:hours"); do(f'scroll {b["x"] + 200:.0f} {b["y"] + 200:.0f} 0 3000', "frame 3"); early = seen("Night for Jonas"); morning(); check("their night is shaded", lambda: early or seen("Night for Jonas"))
     do(f"drag {at(4, 13)} to {at(4, 14.4)}", "frame 4"); check("a free time is drawn", lambda: len(slots()) == 1 and f"{day(4)} 13:00–14:30" in slots()[0])
     do(f"click {at(5, 9.2)}", "frame 4"); check("a click takes an hour", lambda: len(slots()) == 2 and any("09:00–10:00" in l for l in slots())); shot("offer")
     do(f"click {at(5, 9.2)}", "frame 4"); check("and another one takes it away", lambda: len(slots()) == 1)

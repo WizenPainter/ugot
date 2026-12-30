@@ -161,8 +161,11 @@ def mails():
         check("still nothing ran", not any("RAN" in x["title"] + "".join(f["title"] for f in x["frames"]) for x in a.page()))
         open_mail("long letter"); top = a.shot("long-top"); check("the top of a long letter", has(top, (0, 80, 255)) > 1000)
         a.do("scroll 900 500 0 -400", "wait 800", "frame 3"); im = a.shot("long-wheel"); check("the wheel scrolls it", has(im, (0, 80, 255)) == 0)
-        for _ in range(14): a.do("key space", "wait 250")
-        a.do("wait 800"); im = a.shot("long-end"); check("Space goes to the end", has(im, (255, 80, 0)) > 1000)
+        # The lower the window, the more often.
+        for _ in range(40):
+            a.do("key space", "wait 250"); im = a.shot("long-end")
+            if has(im, (255, 80, 0)) > 1000: break
+        check("Space goes to the end", has(im, (255, 80, 0)) > 1000)
         a.do("scroll 900 500 0 90000", "wait 1200", "frame 3")
         # A Wayland program may only copy after a real key.
         set_clip("before")
@@ -211,10 +214,10 @@ def calendars():
     """Which calendars are offered where the system has none of its own."""
     a = App("--test-server", UGOT_TEST_PHONE="1"); a.do("wait 2500", "frame 3")
     a.command("add calendar"); a.do("wait 500", "frame 4"); a.shot("add-calendar")
-    all = [e["label"] or "" for e in a.do("find role:button within=add-calendar")["elements"]]
-    check(f"nothing is said of a Mac ({all})", all and not any(w in l for l in all for w in ("Mac", "macOS")))
-    check("a calendar server, a link and a file", all and all(any(l.startswith(w) for l in all) for w in ("iCloud and others", "A link", "A file")))
-    google = next((l for l in all if "Google Calendar" in l), None)
+    names = [e["label"] or "" for e in a.do("find role:button within=add-calendar")["elements"]]
+    check(f"nothing is said of a Mac ({names})", names and not any(w in l for l in names for w in ("Mac", "macOS")))
+    check("a calendar server, a link and a file", all(any(l.startswith(w) for l in names) for w in ("iCloud and others", "A link", "A file")))
+    google = next((l for l in names if "Google Calendar" in l), None)
     if check("Google Calendar by its address", google):
         a.do(f'click label:"{google}"', "wait 300", "frame 4"); a.shot("google-link"); check("and where that is", a.seen("Open Google Calendar") and a.seen("Address of the calendar"))
         a.do("click id:add-back", "frame 3", "click id:add-link", "frame 4"); check("not with another link", not a.seen("Open Google Calendar"))

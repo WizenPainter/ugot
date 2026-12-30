@@ -71,15 +71,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-2025]
-        what: [--test calendar, --lib --test e2e --test flights --test server]
-        # One test of e2e.rs alone has 16 mailboxes at work. With more beside it, servers answer too late on these computers.
+        what: [--test calendar, --lib --test e2e --test flights --test server, '--test e2e nothing_is_erased_that_nobody_chose']
+        # The last one has 16 mailboxes at work and counts what is done in time, so it is alone and not built as slow as the rest.
         include:
           - { what: --test calendar, threads: 4 }
-          - { what: --lib --test e2e --test flights --test server, threads: 2 }
+          - { what: --lib --test e2e --test flights --test server, threads: 2, skip: '--skip nothing_is_erased_that_nobody_chose' }
+          - { what: '--test e2e nothing_is_erased_that_nobody_chose', threads: 1, fast: 1 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
-    env: { CARGO_PROFILE_DEV_DEBUG: 0 }
+    env: { CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_DEV_OPT_LEVEL: '${{ matrix.fast || 0 }}' }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -91,7 +92,7 @@ jobs:
           [ $RUNNER_OS != Windows ] || MSYS_NO_PATHCONV=1 netsh int ipv4 set dynamicport tcp start=10000 num=55000
           (cd crates/mail/tests/fixture && npm ci --silent)
       - name: Mail against a server
-        run: cargo +$RUST test --no-fail-fast -p ugot-mail ${{ matrix.what }} -- --test-threads ${{ matrix.threads }}
+        run: cargo +$RUST test --no-fail-fast -p ugot-mail ${{ matrix.what }} -- --test-threads ${{ matrix.threads }} ${{ matrix.skip }}
 
   linux-window:
     needs: linux
