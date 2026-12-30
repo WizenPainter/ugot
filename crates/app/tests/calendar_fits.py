@@ -5,8 +5,8 @@ import json, os, re, subprocess, sys, time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 failed = 0
-# Window, size of the text, language, theme.
-for size, text, lang, theme in (("1320x840", 100, "en", "dark"), ("760x480", 100, "de", "light"), ("760x480", 130, "de", "dark"), ("1100x700", 130, "ja", "light")):
+# Window, size of the text, language, theme. The second is what a laptop of 1366 by 768 leaves.
+for size, text, lang, theme in (("1320x840", 100, "en", "dark"), ("1366x688", 100, "es", "light"), ("760x480", 100, "de", "light"), ("760x480", 130, "de", "dark"), ("1100x700", 130, "ja", "light")):
     wide, tall = map(int, size.split("x"))
     app = subprocess.Popen([os.environ.get("UGOT_TEST_APP", ROOT + "/target/app/debug/ugot"), "--demo", "calendar"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                            env={**os.environ, "UGOT_TEST_REGION": "de-DE", "UGOT_TEST_LANG": lang, "UGOT_TEST_THEME": theme, "UGOT_TEST_SIZE": str(text), "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": size})

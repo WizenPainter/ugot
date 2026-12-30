@@ -1,5 +1,5 @@
 """What is different on Windows and Linux, in the real window: the drawn page, the keys, the clipboard, files, one Ugot at a time.
-systems.py demo|mail|signin|real [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real`, UGOT_RELEASE the one to install.
+systems.py demo|mail|signin|calendars|closed|real|installed [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real` and `installed`, UGOT_RELEASE the one to install.
 Needs Node with the packages of crates/mail/tests/fixture, and Pillow. On Linux it runs inside a Wayland session."""
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from email.utils import formatdate
@@ -17,7 +17,7 @@ class App:
     def __init__(self, *args, **env):
         self.said = []
         self.p = subprocess.Popen([APP, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
-                                  env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": "1320x840", "UGOT_TEST_SAVE": OUT, "UGOT_TEST_PAGE": "1", **env})
+                                  env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": os.environ.get("UGOT_SIZE") or "1320x840", "UGOT_TEST_SAVE": OUT, "UGOT_TEST_PAGE": "1", **env})
         threading.Thread(target=lambda: [self.said.append(l.rstrip()) for l in self.p.stderr], daemon=True).start()
     def do(self, *lines, ok=True):
         for l in lines:
@@ -97,7 +97,7 @@ def demo():
 def browser():
     """Links open here instead of in a browser."""
     opened = os.path.join(OUT, "opened")
-    if WIN: return opened, {}
+    if WIN: return opened, {"UGOT_TEST_BROWSER": opened}
     fake = os.path.join(OUT, "bin"); os.makedirs(fake, exist_ok=True)
     for n in ["xdg-open", "gio", "gnome-open", "kde-open", "wslview"]:
         with open(f"{fake}/{n}", "w") as f: f.write(f'#!/bin/sh\necho "$@" >> "{opened}"\n')
@@ -105,15 +105,22 @@ def browser():
     return opened, {"PATH": fake + ":" + os.environ["PATH"]}
 
 def signin():
-    """As far as Microsoft's own page: Ugot opens it, listens for the answer, and says what came back. Nothing is sent to Microsoft."""
+    """As far as the page of Microsoft and of Google: Ugot opens it, listens for the answer, and says what came back. Nothing is sent to either."""
     opened, env = browser()
     a = App("--test-server", **env); a.do("wait 2500", "frame 3"); a.shot("first")
-    a.do('click label:"Outlook"', "wait 500"); a.shot("microsoft"); a.do('click label:"Sign in with Microsoft"', "wait 1500", "frame 3"); a.shot("waiting")
-    if check("the browser opens", lambda: os.path.exists(opened), 5):
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(open(opened).read().split()[-1]).query)
-        check("with its own address to come back to", q["redirect_uri"][0].startswith("http://localhost:") and "code_challenge" in q)
-        r = urllib.request.urlopen(q["redirect_uri"][0] + "?" + urllib.parse.urlencode({"error": "access_denied", "error_description": "No thanks", "state": q["state"][0]})).read().decode()
-        check(f"the browser gets an answer ({len(r)})", len(r) > 20); a.do("wait 800", "frame 3"); a.shot("denied")
+    for tile, who, back in (("Outlook", "Microsoft", "http://localhost:"), ("Google", "Google", "http://127.0.0.1:")):
+        if os.path.exists(opened): os.remove(opened)
+        a.do(f'click label:"{tile}"', "wait 500"); a.shot(who.lower())
+        # A build has it only with Google's secret, for which the test build has a made-up one.
+        if not check(f"signing in with {who} is offered", a.seen(f"Sign in with {who}")): a.do("key escape", "frame 3"); continue
+        a.do(f'click label:"Sign in with {who}"', "wait 1500", "frame 3"); a.shot(who.lower() + "-waiting")
+        if check(f"the browser opens for {who}", lambda: os.path.exists(opened) and open(opened).read().strip(), 5):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(open(opened).read().split()[-1]).query)
+            check("with its own address to come back to", q["redirect_uri"][0].startswith(back) and "code_challenge" in q)
+            r = urllib.request.urlopen(q["redirect_uri"][0] + "?" + urllib.parse.urlencode({"error": "access_denied", "error_description": "No thanks", "state": q["state"][0]})).read().decode()
+            check(f"the browser gets an answer ({len(r)})", len(r) > 20); a.do("wait 800", "frame 3"); a.shot(who.lower() + "-denied")
+            check("and Ugot says so", any("cancelled" in (e["label"] or "") for e in a.do("find role:alert")["elements"]))
+        a.do("key escape", "wait 300", "frame 3")
     a.end()
 
 EVIL = """<html><head><meta http-equiv="refresh" content="0;url={u}/refresh"><link rel="stylesheet" href="{u}/link"><link rel="preload" as="image" href="{u}/preload"><link rel="dns-prefetch" href="{u}"><link rel="preconnect" href="{u}/pre"><base href="{u}/base/"><style>@import url({u}/import);@font-face{{font-family:x;src:url({u}/font)}}body{{font-family:x;background:url({u}/background)}}</style><title>quiet</title></head>
@@ -191,11 +198,53 @@ def mails():
         srv.ask("append", path="INBOX", raw=mail("new", "Ana <ana@people.dev>", "Just in <b>now</b>", 0)["raw"]); a.do("key escape", "key escape", "key g i")
         check("new mail comes by itself", lambda: a.do("frame 1") and a.do('find text:"Just in"', ok=False).get("count", 0) > 0 or "new" in srv.ids("INBOX"), 15); a.do("wait 1500", "frame 1"); screen("notified"); a.shot("new-mail")
         if WIN:
-            ps = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('co.ugotmai.app') | % { $_.Content.InnerText }"
-            told = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, encoding="utf-8", errors="replace").stdout
+            told = toasts()
             check(f"Windows has the notification ({told.strip()[:200]!r})", "Ana" in told)
         a.command("shrink"); a.do("wait 300"); a.shot("mail-rail")
     finally: a.end(); srv.end()
+
+def toasts():
+    """What Windows has told the user, as its list of notifications keeps it."""
+    ps = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('co.ugotmai.app') | % { $_.Content.InnerText }"
+    return subprocess.run(["powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + ps], capture_output=True, encoding="utf-8", errors="replace").stdout
+def calendars():
+    """Which calendars are offered where the system has none of its own."""
+    a = App("--test-server", UGOT_TEST_PHONE="1"); a.do("wait 2500", "frame 3")
+    a.command("add calendar"); a.do("wait 500", "frame 4"); a.shot("add-calendar")
+    all = [e["label"] or "" for e in a.do("find role:button within=add-calendar")["elements"]]
+    check(f"nothing is said of a Mac ({all})", all and not any(w in l for l in all for w in ("Mac", "macOS")))
+    check("a calendar server, a link and a file", all and all(any(l.startswith(w) for l in all) for w in ("iCloud and others", "A link", "A file")))
+    google = next((l for l in all if "Google Calendar" in l), None)
+    if check("Google Calendar by its address", google):
+        a.do(f'click label:"{google}"', "wait 300", "frame 4"); a.shot("google-link"); check("and where that is", a.seen("Open Google Calendar") and a.seen("Address of the calendar"))
+        a.do("click id:add-back", "frame 3", "click id:add-link", "frame 4"); check("not with another link", not a.seen("Open Google Calendar"))
+    a.end()
+def closed():
+    """The window is closed, and mail and the alerts of events are still told, if the user wants that."""
+    srv = Server([mail("old", "Bo <bo@people.dev>", "Plain words", 5)]); a = App("--test-server", str(srv.ports["imap"]), str(srv.ports["smtp"]))
+    try:
+        a.do("wait 5000", "frame 3", "key ctrl-,", "wait 400", "frame 3", 'click role:tab label:"Mail"', "wait 300", "frame 3")
+        stay = 'label:"Keep getting mail after the window is closed"'
+        for _ in range(30):
+            e = a.do("find " + stay)["elements"]
+            if e and e[0]["bounds"]["y"] + e[0]["bounds"]["height"] < 760: break
+            a.do("scroll 800 500 0 -120", "frame 2")
+        a.do("click " + stay, "wait 300", "frame 3"); a.shot("stay"); check("the switch is on", a.do("find " + stay)["elements"][0].get("checked")); a.do("key escape", "wait 300", "frame 3")
+        a.command("add calendar"); a.do("wait 300", "click id:add-own", "wait 300", "frame 4", "type Studio", "frame 2", "key enter", "wait 500", "frame 4", "key escape", "frame 2", "key t", "wait 300", "frame 3")
+        begins = time.localtime(time.time() + 210)
+        a.do("key c", "wait 200", "frame 3", f'type "Handover {time.strftime("%H:%M", begins)} 30m"', "wait 200", "frame 3", "key ctrl-enter", "wait 400", "frame 4")
+        a.do("click id:event-alerts", "wait 200", "frame 4", 'type "1 min"', "frame 4", "key enter", "wait 200", "frame 4"); a.shot("alert"); check("an event with an alert", a.do("find id:alert-off-1")["count"] == 1)
+        a.do("click id:event-save", "wait 500", "frame 4", "key escape", "key escape", "frame 3"); a.shot("event")
+        # Nothing answers the driver once there is no window.
+        a.p.stdin.write("key ctrl-w\n"); a.p.stdin.flush(); time.sleep(5); screen("no-window")
+        check("closed, it goes on", a.p.poll() is None)
+        srv.ask("append", path="INBOX", raw=mail("shut", "Ana <ana@people.dev>", "While it was closed", 0)["raw"])
+        check("new mail is told", lambda: "While it was closed" in toasts(), 40)
+        check("the event is told before it begins", lambda: "Handover" in toasts(), 240); screen("alerted")
+        check("and it still goes on", a.p.poll() is None)
+    finally:
+        a.p.kill(); srv.end()
+        with open(f"{SHOTS}/closed.log", "w", encoding="utf-8") as f: f.write("\n".join(a.said))
 
 def screen(n):
     """What is really on the screen, by the system's own means."""
@@ -242,8 +291,10 @@ def real():
     a.do('click label:"Message"'); write("one"); press("enter"); write("two"); press("ctrl+a", "ctrl+shift+7" if WIN else "ctrl+shift+ampersand"); a.do("wait 400"); a.shot("real-list")
     set_clip("x"); press("ctrl+a", "ctrl+c"); a.do("wait 500"); got = clip().replace("\r", ""); check(f"a numbered list with Ctrl+Shift+7 ({got!r})", got.startswith("1. one\n2. two"))
     press("escape"); a.end()
-    exe = os.environ.get("UGOT_RELEASE")
-    if not exe: return
+    if os.environ.get("UGOT_RELEASE"): installed()
+def installed():
+    """The program itself, without the driver."""
+    exe = os.environ["UGOT_RELEASE"]
     home = tempfile.mkdtemp(prefix="ugot-home-")
     env = {**os.environ, "HOME": home, "XDG_DATA_HOME": home + "/data", "XDG_CONFIG_HOME": home + "/config"} if not WIN else dict(os.environ)
     data = os.path.join(os.environ["LOCALAPPDATA"], "Ugot") if WIN else home + "/data/Ugot"
@@ -265,7 +316,7 @@ def real():
     press("ctrl+q"); time.sleep(3); check("Ctrl+Q", again.poll() is not None)
     if again.poll() is None: again.kill()
 
-{"demo": demo, "mail": mails, "real": real, "signin": signin}[CASE]()
+{"demo": demo, "mail": mails, "real": real, "signin": signin, "calendars": calendars, "closed": closed, "installed": installed}[CASE]()
 shutil.rmtree(OUT, ignore_errors=True)
 if keyboard: keyboard.kill()
 sys.exit(1 if failed else 0)

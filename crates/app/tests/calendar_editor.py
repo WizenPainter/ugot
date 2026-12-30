@@ -45,7 +45,7 @@ panel = lambda: there("id:event-panel")
 today = datetime.now()
 monday = today - timedelta(days=today.weekday())
 date = lambda n: monday + timedelta(days=7 + n)
-day = lambda n: date(n).strftime("%a %-d %b")
+day = lambda n: f"{(d := date(n)):%a} {d.day} {d:%b}"  # Windows has no %-d
 number = lambda n: (date(n).date() - datetime(1970, 1, 1).date()).days
 def month_day(n):
     """Of the small month that is open."""
@@ -82,7 +82,7 @@ try:
     check("it stands among the whole days", lambda: there("id:held-day")); shot("several-days")
     press("id:end-day"); do("key left", "key left", "key left", "frame 3", "key enter", "frame 4"); check("the end before the start is said", lambda: there("id:event-wrong")); shot("wrong")
     press("id:event-save"); check("and not saved", lambda: panel() and not events("Tasting"))
-    press("id:end-day"); do('type "' + date(3).strftime("%-d %b") + '"', "frame 3"); shot("month-typed"); do("key enter", "frame 4"); check("a day can be typed", lambda: day(3) in label("id:end-day") and not there("id:event-wrong"))
+    press("id:end-day"); do('type "' + f"{date(3).day} {date(3):%b}" + '"', "frame 3"); shot("month-typed"); do("key enter", "frame 4"); check("a day can be typed", lambda: day(3) in label("id:end-day") and not there("id:event-wrong"))
     press("id:start-day"); do(f'type "30.2.{today.year + 1}"', "frame 3", "key enter", "frame 3"); check("a day that does not exist is not taken", lambda: there("id:day-picker") and there("id:day-unread")); shot("no-day")
     press("id:event-save"); check("and holds the event", lambda: panel() and there("id:day-odd") and "30.2." in label("id:start-day") and not events("Tasting")); shot("no-day-held")
     press("id:start-day"); do("key cmd-a", f'type "{date(1).strftime("%d.%m.%Y")}"', "frame 3"); check("a day is typed over it", lambda: there("id:day-picker") and not there("id:day-unread"))

@@ -44,7 +44,7 @@ one = lambda title: next(iter(events(title)), "")
 has = lambda title, *words: (l := one(title)) != "" and all(w in l for w in words)
 today = datetime.now()
 monday = today - timedelta(days=today.weekday())
-day = lambda n: (monday + timedelta(days=7 + n)).strftime("%a %-d %b")
+day = lambda n: f"{(d := monday + timedelta(days=7 + n)):%a} {d.day} {d:%b}"  # Windows has no %-d
 try:
     time.sleep(1); do("frame 3", "key g", "key c", "frame 4")
     check("G then C opens the week", lambda: seen("Weekly plan") or len(events("Weekly plan")) == 1)

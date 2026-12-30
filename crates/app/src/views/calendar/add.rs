@@ -30,6 +30,8 @@ pub(super) struct Add {
     address: Entity<InputState>, user: Entity<InputState>, password: Entity<InputState>, link: Entity<InputState>,
     server: Option<(CalendarServer, Option<i64>)>,
     url: String,
+    /// The link is to one of Google's calendars, which has it in its settings.
+    google: bool,
     /// What is being done right now. Dropping it stops it.
     work: Option<Task<()>>,
     trouble: Option<SharedString>,
@@ -43,7 +45,7 @@ impl Ugot {
         let me = cx.weak_entity();
         let view = cx.new(|cx| {
             let mut field = |hint: &'static str, hidden: bool| cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(hidden));
-            let mut add = Add { address: field(t!("you@icloud.com"), false), user: field("", false), password: field("", true), link: field("https://… .ics", false), me, page: Page::Choices, server: None, url: String::new(), work: None, trouble: None, refocus: false, _subs: vec![] };
+            let mut add = Add { address: field(t!("you@icloud.com"), false), user: field("", false), password: field("", true), link: field("https://… .ics", false), me, page: Page::Choices, server: None, url: String::new(), google: false, work: None, trouble: None, refocus: false, _subs: vec![] };
             add._subs = [&add.address, &add.user, &add.password, &add.link].map(|f| cx.subscribe_in(f, window, |this: &mut Add, _, e: &InputEvent, window, cx| if let InputEvent::PressEnter { .. } = e { match this.page { Page::Address => this.look(window, cx), Page::Password => this.enter(window, cx), Page::Link => this.follow(window, cx), _ => {} } })).into();
             add
         });
@@ -190,13 +192,15 @@ impl Add {
             let Some(e) = &engine else { continue };
             if matches!(a.provider, Provider::Google | Provider::Microsoft) {
                 let (origin, name) = if a.provider == Provider::Google { (Origin::Google, "Google") } else { (Origin::Microsoft, "Outlook") };
-                if e.can_connect_calendar(a.provider) && new(origin, Some(id)) { all.push(self.choice(("add-account", id as usize), IconName::AtSign, email, t!("{name}, with a sign-in of its own in the browser"), cx, move |this, window, cx| this.sign_in(id, window, cx))) }
+                if e.can_connect_calendar(a.provider) && new(origin, Some(id)) { all.push(self.choice(("add-account", id as usize), IconName::AtSign, email.clone(), t!("{name}, with a sign-in of its own in the browser"), cx, move |this, window, cx| this.sign_in(id, window, cx))) }
+                // Until Google has approved the direct way. On a Mac its calendars come through those of the Mac.
+                else if cfg!(not(target_os = "macos")) && origin == Origin::Google && !e.can_connect_calendar(a.provider) { all.push(self.choice(("add-google", id as usize), IconName::AtSign, email, t!("Google Calendar, to look at only, by its secret address"), cx, |this, _, cx| { this.google = true; this.go(Page::Link, cx) })) }
             } else if let Some(s) = e.calendar_server_of(id).ok().flatten().filter(|_| new(Origin::CalDav, Some(id))) {
                 all.push(self.choice(("add-account", id as usize), IconName::AtSign, email.clone(), t!("The calendars that belong to this account"), cx, move |this, window, cx| this.of_account(id, email.clone(), s.clone(), window, cx)));
             }
         }
         all.push(self.choice("add-server", IconName::Globe, t!("iCloud and others"), t!("Fastmail, Nextcloud, or any calendar server"), cx, |this, _, cx| this.go(Page::Address, cx)));
-        all.push(self.choice("add-link", IconName::Link, t!("A link"), t!("A calendar somebody shares, to look at only"), cx, |this, _, cx| this.go(Page::Link, cx)));
+        all.push(self.choice("add-link", IconName::Link, t!("A link"), t!("A calendar somebody shares, to look at only"), cx, |this, _, cx| { this.google = false; this.go(Page::Link, cx) }));
         all.push(self.choice("add-file", IconName::File, t!("A file"), t!("An .ics file. Dropping it on the window works too."), cx, |this, window, cx| this.choose_file(window, cx)));
         all.push(self.choice("add-own", IconName::Plus, t!("A new, empty one"), t!("Kept on this computer"), cx, |this, window, cx| { let me = this.me.clone(); window.defer(cx, move |window, cx| { window.close_dialog(cx); let _ = me.update(cx, |m, cx| m.new_calendar(window, cx)); }) }));
         all
@@ -230,7 +234,10 @@ impl Render for Add {
                     .when(!help.is_empty(), |d| d.child(h_flex().child(Button::new("add-help").small().outline().label(t!("How to get the password")).on_click(move |_, _, cx| crate::views::connect::browse(&help, cx)))))
                     .child(self.field("add-user", t!("Name or email address"), &self.user, false, cx)).child(self.field("add-password", if apple { t!("App-specific password") } else { t!("Password") }, &self.password, true, cx)).child(self.buttons(Some((t!("Add"), Self::enter)), cx))
             }
-            Page::Link => v_flex().gap_4().child(small(t!("Such a link often ends in .ics. Whoever has it can see the calendar, so Ugot keeps it with your passwords.").into())).child(self.field("add-link-field", t!("Address of the calendar"), &self.link, false, cx)).child(self.buttons(Some((t!("Add"), Self::follow)), cx)),
+            Page::Link => v_flex().gap_4()
+                .when(self.google, |d| d.child(small(t!("In Google Calendar in the browser, open the settings of your calendar and copy “Secret address in iCal format”. Changes made there come here, but here you can only look.").into()))
+                    .child(h_flex().child(Button::new("add-google-page").small().outline().label(t!("Open Google Calendar")).on_click(|_, _, cx| crate::views::connect::browse("https://calendar.google.com/calendar/r/settings", cx)))))
+                .child(small(t!("Such a link often ends in .ics. Whoever has it can see the calendar, so Ugot keeps it with your passwords.").into())).child(self.field("add-link-field", t!("Address of the calendar"), &self.link, false, cx)).child(self.buttons(Some((t!("Add"), Self::follow)), cx)),
             Page::Browser => {
                 let url = self.url.clone();
                 v_flex().gap_4().child(small(t!("Allow Ugot to see your calendars in the browser. The permission for your mail stays as it is. This page continues by itself.").into())).child(h_flex().child(Button::new("add-again").small().ghost().label(t!("Open the page again")).on_click(move |_, _, cx| crate::views::connect::browse(&url, cx)))).child(self.buttons(None, cx))

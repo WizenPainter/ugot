@@ -10,7 +10,12 @@ PARTS = ["sidebar", "list-column", "side-column"]
 SCROLLS = ["sidebar-body", "files", "settings-body", "chat"]
 COLUMNS = ["connect-page", "phone-page"]
 def pixels(png):
-    """The picture as rows of bytes, four for each pixel. macOS writes the plain format."""
+    """The picture as rows of bytes, four for each pixel. macOS writes the plain format; elsewhere Pillow reads it."""
+    if sys.platform != "darwin":
+        from PIL import Image
+        with Image.open(png) as i: i = i.convert("RGB")
+        b, n = i.tobytes(), i.width * 3
+        return [b[at:at + n] for at in range(0, len(b), n)], 3, i.width
     with tempfile.TemporaryDirectory() as d:
         subprocess.run(["sips", "-s", "format", "bmp", png, "--out", d + "/a.bmp"], check=True, capture_output=True)
         b = open(d + "/a.bmp", "rb").read()

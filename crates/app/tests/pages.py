@@ -1,6 +1,6 @@
 """Whether everything fits on every page of the app, with the demo mail, in one language and as it is hardest: the smallest width with the largest text.
 A server of one's own is in server.py, the phone in phone.py.
-Build first: ./check.sh build --features driver.   Usage: pages.py [PICTURE_DIR] [LANGUAGE] [light|dark] [wide] [reading|adding|trouble]. The window stays hidden unless UGOT_TEST_SEE is set."""
+Build first: ./check.sh build --features driver.   Usage: pages.py [PICTURE_DIR] [LANGUAGE] [light|dark] [wide|laptop] [reading|adding|trouble]. The window stays hidden unless UGOT_TEST_SEE is set."""
 import json, os, subprocess, sys, tempfile
 import fits
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
@@ -8,7 +8,9 @@ DIR = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else tempfile.mkdtemp()
 LANG = sys.argv[2] if len(sys.argv) > 2 else "en"
 THEME = sys.argv[3] if len(sys.argv) > 3 else "light"
 WIDE = "wide" in sys.argv[4:]
-WIDTH, NAME = 1320 if WIDE else 980, f"{LANG}-{THEME}" + ("-wide" if WIDE else "")
+# What a laptop of 1366 by 768 leaves between the title of the window and the taskbar.
+LAPTOP = "laptop" in sys.argv[4:]
+WIDTH, HEIGHT, NAME = 1366 if LAPTOP else 1320 if WIDE else 980, 688 if LAPTOP else 980, f"{LANG}-{THEME}" + ("-laptop" if LAPTOP else "-wide" if WIDE else "")
 words = json.load(open(f"{ROOT}/crates/core/lang/{LANG}.json", encoding="utf8")) if LANG != "en" else {}
 if LANG == "es": words.update(json.load(open(f"{ROOT}/crates/core/lang/es-ES.json", encoding="utf8")))
 def t(s, **k):
@@ -20,8 +22,8 @@ app, wrong, known, missed = None, [], [], []
 STATUS = ("27", "52")
 def start(*what):
     global app
-    app = subprocess.Popen([os.environ.get("UGOT_TEST_APP", ROOT + "/target/app/debug/ugot"), "--demo", *what], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "UGOT_TEST_NIGHT": "1", "GPUI_KIT_DRIVER_SIZE": f"{WIDTH}x980",
-        **({} if "UGOT_TEST_SEE" in os.environ else {"UGOT_TEST_HIDDEN": "1"}), "UGOT_TEST_NO_BRIDGE": "1", "UGOT_TEST_LANG": LANG, "UGOT_TEST_THEME": THEME, "UGOT_TEST_SIZE": "100" if WIDE else "130"})
+    app = subprocess.Popen([os.environ.get("UGOT_TEST_APP", ROOT + "/target/app/debug/ugot"), "--demo", *what], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "UGOT_TEST_NIGHT": "1", "GPUI_KIT_DRIVER_SIZE": f"{WIDTH}x{HEIGHT}",
+        **({} if "UGOT_TEST_SEE" in os.environ else {"UGOT_TEST_HIDDEN": "1"}), "UGOT_TEST_NO_BRIDGE": "1", "UGOT_TEST_LANG": LANG, "UGOT_TEST_THEME": THEME, "UGOT_TEST_SIZE": "100" if WIDE or LAPTOP else "130"})
     do("wait 1500", "frame 3")
 def end(): do("quit"); app.wait(10)
 def ask(line):
@@ -40,7 +42,7 @@ def shot(n, again=False):
     for _ in range(40):
         if not elements("id:toast-text"): break
         do("wait 300", "frame 2")
-    if n[:2] not in OVER: do(f"move {WIDTH - 3} 977")  # or a tooltip is in the picture
+    if n[:2] not in OVER: do(f"move {WIDTH - 3} {HEIGHT - 3}")  # or a tooltip is in the picture
     do("wait 250", "frame 3", f"screenshot {path}")
     bad = fits.check(elements, path, WIDTH, n[:2] in OVER)
     # The page may have changed between the picture and the measuring.
@@ -76,8 +78,8 @@ def reading():
         b = row("scope-account", i)
         # With the next event and the calendar below it, the last ones have to be scrolled to.
         if (over := b["y"] + b["height"] - 620) > 0: do(f"scroll 90 500 0 {-over}", "frame 3"); b = row("scope-account", i)
-        do(f"click {b['x'] + b['width'] - 32 * (1 if WIDE else 1.3)} {b['y'] + b['height'] / 2}", "frame 2")
-    shot("03-sidebar"); do("scroll 90 700 0 -900", "frame 3"); shot("04-sidebar-below"); do("scroll 90 700 0 2000")
+        do(f"click {b['x'] + b['width'] - 32 * (1 if WIDE or LAPTOP else 1.3)} {b['y'] + b['height'] / 2}", "frame 2")
+    shot("03-sidebar"); do(f"scroll 90 {min(700, HEIGHT - 60)} 0 -900", "frame 3"); shot("04-sidebar-below"); do(f"scroll 90 {min(700, HEIGHT - 60)} 0 2000")
     do("key cmd-\\"); shot("05-rail"); do("key cmd-\\")
     # The list
     click("All accounts"); do("key tab", "frame 3"); shot("06-tab"); do("key shift-tab", "key shift-j", "key shift-j"); shot("07-selected"); do("key cmd-a"); shot("08-all"); do("key escape")
