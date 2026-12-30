@@ -134,7 +134,7 @@ jobs:
           mkdir -p shots; export UGOT_APP=$PWD/target/app/debug/ugot UGOT_RELEASE=$(command -v ugot); bad=0
           # Node 18 on Ubuntu has it only on request.
           [ "$(node -p 'process.versions.node.split(`.`)[0]')" -ge 19 ] || export NODE_OPTIONS=--experimental-global-webcrypto
-          for c in demo mail signin real; do mkdir -p shots/$c; echo "== $c"; crates/app/tests/session.sh shots/$c python3 crates/app/tests/systems.py $c shots/$c || bad=1; done
+          for c in demo mail signin quitting real; do mkdir -p shots/$c; echo "== $c"; crates/app/tests/session.sh shots/$c python3 crates/app/tests/systems.py $c shots/$c || bad=1; done
           echo "== a sharp screen"; mkdir -p shots/sharp; UGOT_SCREEN=2880x1800 UGOT_SCALE=1.6 crates/app/tests/session.sh shots/sharp python3 crates/app/tests/systems.py demo shots/sharp || bad=1
           echo "== locked keyring"; mkdir -p shots/locked shots/none; UGOT_NO_KEYRING=1 crates/app/tests/session.sh shots/locked || bad=1
           rm -f /usr/share/dbus-1/services/org.freedesktop.secrets.service /usr/share/dbus-1/services/org.gnome.keyring.service
@@ -260,7 +260,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: mail, systems: 'first demo mail signin calendars closed real', tests: 'list|keys|onboarding imap|onboarding pop|onboarding jmap|onboarding google' }
+          - { name: mail, systems: 'first demo mail signin calendars closed quitting real', tests: 'list|keys|onboarding imap|onboarding pop|onboarding jmap|onboarding google' }
           - { name: calendar, tests: 'calendar_view|calendar_editor|calendar_daily|calendar_club' }
           - { name: fits, tests: 'calendar_fits|meetings' }
           - { name: sharing, tests: 'sharing|status|sidebar|palette' }

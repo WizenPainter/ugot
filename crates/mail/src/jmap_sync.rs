@@ -33,6 +33,7 @@ pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &m
         if events.is_none() && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) { events = jmap.listen().await; tried = Some(Instant::now()); }
         w.pass().await?;
         *passes += 1;
+        wake.served();
         shared.store.prune()?;
         shared.store.set_account_status(account.id, AccountStatus::Ok, w.notice.as_deref())?;
         shared.received(account.id);

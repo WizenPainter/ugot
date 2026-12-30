@@ -37,10 +37,16 @@ tokio::task_local! { static WAKE: Arc<Wake>; }
 /// Ends when a line that has not said anything yet is better given up for a new one: after a third of the usual patience,
 /// or after a twelfth if somebody pressed Refresh and is waiting. Some lines have no other end, as after a change of network,
 /// and nothing tells us so.
-pub(crate) async fn stuck() {
+async fn stuck() {
     let (began, all) = (tokio::time::Instant::now(), crate::net::patience());
     let asked = async { match WAKE.try_with(Arc::clone) { Ok(w) => while !w.awaited.load(SeqCst) { w.hurry.notified().await }, Err(_) => std::future::pending().await } };
     tokio::select! { _ = asked => tokio::time::sleep_until(began + all / 12).await, _ = sleep(all / 3) => {} }
+}
+/// Everything up to the sign-in, tried twice at most. A line that stays silent is given up once, long before the server has to
+/// answer. The second gets all the time there is, so that one who is always slow is still reached.
+pub(crate) async fn reach<T>(first: impl std::future::Future<Output = Result<T>>, second: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::select! { r = first => return r, _ = stuck() => {} }
+    second.await
 }
 impl Wake {
     /// Somebody waits for what comes of this, until the next look has worked.
@@ -50,6 +56,7 @@ impl Wake {
     pub fn insist(&self) { self.insisted.store(true, SeqCst); self.now(); }
     /// Drop the connection, which may be dead, and try again at once.
     pub fn renew(&self) { self.afresh.notify_one(); }
+    pub(crate) fn served(&self) { self.awaited.store(false, SeqCst); }
     pub fn local_change(&self) { self.local.store(true, SeqCst); self.notify.notify_one(); }
     pub async fn notified(&self) { self.notify.notified().await; }
     /// Whether [`Wake::now`] was called since the last time.
@@ -147,7 +154,7 @@ impl Worker<'_> {
             self.shared.check_begins(self.account.id);
             self.pass(&mut imap).await?;
             self.passes += 1;
-            self.wake.awaited.store(false, SeqCst);
+            self.wake.served();
             let notice = self.notice.clone().or_else(|| self.shared.cannot_send(self.account.id));
             self.store.set_account_status(self.account.id, AccountStatus::Ok, notice.as_deref())?;
             self.shared.received(self.account.id);

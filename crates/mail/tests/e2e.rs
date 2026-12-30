@@ -148,14 +148,15 @@ impl App {
     }
     /// Whether it is Ugot that waits, or the server that does not answer, not even to somebody new.
     fn stuck(&self) -> String {
-        use std::{io::Read, net::TcpStream};
-        let port = self.store.account(self.account).ok().flatten().map_or(0, |a| a.settings.incoming.port);
+        use std::{io::{Read, Write}, net::TcpStream};
+        let (port, jmap) = self.store.account(self.account).ok().flatten().map_or((0, false), |a| (a.settings.incoming.port, a.settings.protocol == Protocol::Jmap));
         let (now, began, mut b) = (ugot_core::now_ms(), Instant::now(), [0; 80]);
-        let greeting = TcpStream::connect(("127.0.0.1", port)).and_then(|mut s| { s.set_read_timeout(Some(Duration::from_secs(3)))?; s.read(&mut b) }).map(|n| String::from_utf8_lossy(&b[..n]).into_owned());
+        let greeting = TcpStream::connect(("127.0.0.1", port)).and_then(|mut s| { s.set_read_timeout(Some(Duration::from_secs(3)))?; if jmap { s.write_all(b"GET /.well-known/jmap HTTP/1.1\r\nHost: a\r\n\r\n")?; } s.read(&mut b) }).map(|n| String::from_utf8_lossy(&b[..n]).into_owned());
+        let trail = if jmap { self.server.call(json!({ "op": "jmapTrail" })).to_string() } else { String::new() };
         // What the system knows about the lines to that port: one that only Ugot believes in has no other end.
         let lines = Command::new("netstat").arg("-an").output().map(|o| String::from_utf8_lossy(&o.stdout).lines()
             .filter(|l| [':', '.'].iter().any(|c| l.contains(&format!("127.0.0.1{c}{port} "))) && !l.contains("TIME_WAIT")).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>());
-        format!("a new line gets {greeting:?} after {:?}; lines: {lines:?}; gates: {}; it is {now}, receiving: {:?}; checks: {:?}", began.elapsed(), self.server.call(json!({ "op": "gates" })), self.store.health(self.account).receiving, self.engine.checks())
+        format!("a new line gets {greeting:?} after {:?}; lines: {lines:?}; gates: {}; it is {now}, receiving: {:?}; checks: {:?}", began.elapsed(), self.server.call(json!({ "op": "gates" })), self.store.health(self.account).receiving, self.engine.checks()) + &if jmap { format!("; the last questions: {trail}") } else { trail }
     }
     fn status(&self) -> AccountStatus { self.store.account(self.account).unwrap().unwrap().status }
     fn view(&self, v: View) -> Vec<ThreadSummary> { self.store.threads(&ThreadQuery::new(v)).unwrap().threads }
@@ -540,6 +541,27 @@ fn shutdown_waits_for_a_message_on_its_way() {
     assert_eq!(a.store.outbox().unwrap().len(), 1);
     a.engine.shutdown();
     assert!(a.store.outbox().unwrap().is_empty());
+}
+
+/// Ugot does not wait for ever. What was cut off may have left, so it is never sent again by itself.
+#[test]
+fn a_message_cut_off_by_quitting_is_not_sent_twice() {
+    let a = start(FULL, &[]);
+    a.server.call(json!({ "op": "smtp", "mode": "slow", "ms": 9000 }));
+    a.send(draft("x@people.dev", "Slow", "x"));
+    a.until("the upload", |a| a.server.received().len() == 1);
+    let began = Instant::now();
+    a.engine.shutdown();
+    assert!(began.elapsed() > Duration::from_millis(4500) && began.elapsed() < Duration::from_millis(5500), "{:?}", began.elapsed());
+    a.server.call(json!({ "op": "smtp", "mode": "" }));
+    let engine = Engine::start_with(a.store.clone(), a.secrets.clone(), Config::default(), a.server.services()).unwrap();
+    let o = a.store.outbox().unwrap().remove(0);
+    assert!(o.status == SendStatus::Failed && o.error.unwrap().starts_with("Interrupted while sending"));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((a.server.received().len(), a.store.outbox().unwrap().len()), (1, 1));
+    let began = Instant::now();
+    engine.shutdown();
+    assert!(began.elapsed() < Duration::from_millis(500), "nothing was on its way: {:?}", began.elapsed());
 }
 
 /// Before a restart for an update. Mail written meanwhile stays until sending goes on.
@@ -1446,6 +1468,8 @@ impl App {
     /// Everything is read once more, from the inbox to the last folder.
     fn again(&self) {
         let before = self.store.health(self.account).receiving.ok_at;
+        // A whole look at a server on this computer can fit into the millisecond of the last one, and then nobody could tell them apart.
+        while Some(now_ms()) <= before { std::thread::sleep(Duration::from_millis(1)); }
         self.engine.check(self.account);
         self.until("another look", |a| { let l = a.store.health(a.account).receiving; l.trouble.is_some() || l.state == ugot_core::health::State::Ok && l.ok_at > before });
     }
@@ -1884,6 +1908,34 @@ mod health {
         assert!(began.elapsed() < ms(1900), "Refresh waited {:?}", began.elapsed());
         over(&a);
         assert_eq!(step(&a), Step::Done { but: None });
+    }
+
+    #[test]
+    fn pop_and_sending_give_up_a_silent_line_too() {
+        let patient = |p: &mut Pace| p.answer = ms(6000);
+        let s = Fixture::pop(&usual());
+        let set = s.pop_settings();
+        let p = out(s, set, |c| { patient(c); c.poll = ms(60_000) });
+        let n = p.tries("pop");
+        p.server.call(json!({ "op": "greet", "what": "pop", "deaf": 1 }));
+        let began = Instant::now();
+        p.engine.check(p.account);
+        over(&p);
+        assert_eq!((step(&p), p.tries("pop")), (Step::Done { but: None }, n + 2));
+        assert!(began.elapsed() < ms(1900), "Refresh waited {:?}", began.elapsed());
+
+        let a = imap(patient);
+        let n = a.tries("smtp");
+        a.server.call(json!({ "op": "greet", "what": "smtp", "deaf": 1 }));
+        a.send(draft("x@people.dev", "Once", "x"));
+        a.until("it to be sent", |a| a.store.outbox().unwrap().is_empty());
+        assert_eq!((a.server.received().len(), a.tries("smtp")), (1, n + 2), "one message over the second line");
+        // Always slow, longer than the first line is given.
+        a.server.call(json!({ "op": "greet", "what": "smtp", "late": 2600 }));
+        a.send(draft("x@people.dev", "Slowly", "x"));
+        a.until("it to be sent", |a| a.store.outbox().unwrap().is_empty());
+        std::thread::sleep(ms(500));
+        assert_eq!((a.server.received().len(), a.put().trouble), (2, None), "nobody has to know");
     }
 
     #[test]
@@ -3304,11 +3356,13 @@ mod walk {
     fn nothing_is_erased_that_nobody_chose() {
         let from = number("UGOT_FROM").unwrap_or(0);
         let seeds: Vec<u64> = match number("UGOT_SEED") { Some(s) => vec![s], None => (from..=from + number("UGOT_SEEDS").unwrap_or(SEEDS)).chain(ONCE_WRONG).collect() };
+        // One kind alone, with everybody at it.
+        let only = number("UGOT_KIND").map(|k| k as usize % KINDS.len());
         // Seed 0 is the fixed one, and one alone is walked too with every kind of server.
         let work: Vec<Vec<u64>> = (0..KINDS.len()).map(|k| seeds.iter().copied().filter(|s| seeds.len() == 1 || *s == 0 || *s % KINDS.len() as u64 == k as u64).collect()).collect();
         let (next, sum, bad) = (Mutex::new([0usize; KINDS.len()]), Mutex::new([(); KINDS.len()].map(|()| Tally::default())), Mutex::new(vec![]));
         std::thread::scope(|s| for worker in 0..16 { let (next, sum, bad, work) = (&next, &sum, &bad, &work); s.spawn(move || {
-            let kind = worker % KINDS.len();
+            let kind = only.unwrap_or(worker % KINDS.len());
             let server = Arc::new(server(kind));
             loop {
                 let n = { let mut n = next.lock().unwrap(); n[kind] += 1; n[kind] - 1 };
@@ -3323,7 +3377,7 @@ mod walk {
         let (sum, bad) = (sum.into_inner().unwrap(), bad.into_inner().unwrap());
         for (k, t) in sum.iter().enumerate() { eprintln!("{}: {} walks, {} chosen, {} of them erased, {} still there; told: {:?}", KINDS[k], work[k].len(), t.asked, t.erased, t.told, t.why); }
         assert!(bad.is_empty(), "{} of {} walks went wrong: {:?}\n{}", bad.len(), work.iter().map(Vec::len).sum::<usize>(), bad.iter().map(|b| b.lines().next().unwrap().chars().take(160).collect::<String>()).collect::<Vec<_>>(), bad[..bad.len().min(20)].join("\n"));
-        for t in &sum { assert!(seeds.len() < 100 || t.erased * 3 > t.asked, "it does not erase what was chosen"); }
+        for (k, t) in sum.iter().enumerate() { assert!(seeds.len() < 100 || only.is_some_and(|o| o != k) || t.erased * 3 > t.asked, "it does not erase what was chosen"); }
     }
     const SEEDS: u64 = 500;
     /// These found something once, so they are in every run.

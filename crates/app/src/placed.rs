@@ -115,7 +115,7 @@ impl Ugot {
                     let open = "/usr/bin/open".to_string();
                     reopen(&own.app, std::process::id(), &open, &args).map(drop).map_err(|e| { if let Some(e) = &engine { e.go_on_sending() } e.to_string() })
                 });
-                match start { Ok(()) => cx.quit(), Err(e) => { this.placed = Some(Placed { busy: false, ..p }); this.say(e, None, true, cx) } }
+                match start { Ok(()) => crate::quit::quit(cx), Err(e) => { this.placed = Some(Placed { busy: false, ..p }); this.say(e, None, true, cx) } }
             });
         }).detach();
     }

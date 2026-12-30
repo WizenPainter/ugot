@@ -511,10 +511,8 @@ impl Engine {
     pub fn shutdown(&self) {
         let Some(runtime) = lock(&self.inner.runtime).take() else { return };
         self.inner.shared.closing.store(true, SeqCst);
-        for _ in 0..250 {
-            if self.inner.shared.sending.load(SeqCst) == 0 { break; }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while self.inner.shared.sending.load(SeqCst) != 0 && std::time::Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
         runtime.shutdown_background();
     }
 }

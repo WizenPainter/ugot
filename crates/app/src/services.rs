@@ -70,6 +70,7 @@ impl Services {
     }
     /// Also picks up a new Google registration.
     pub fn restart_engine(&mut self) -> Result<(), String> {
+        crate::quit::follow(None);
         if let Some(e) = self.engine.take() { e.shutdown() }
         if self.demo { return Ok(()) }
         #[allow(unused_mut)]
@@ -78,6 +79,7 @@ impl Services {
         #[cfg(feature = "driver")]
         if let Ok(p) = std::env::var("UGOT_TEST_PAGES") { config.pages = p.split(',').filter_map(|p| p.parse().ok()).collect() }
         self.engine = Some(Engine::start_with(self.store.clone(), self.secrets.clone(), config, places()).map_err(|e| e.to_string())?);
+        crate::quit::follow(self.engine.clone());
         Ok(())
     }
     /// What Google knows Ugot as: the user's own registration, else the one that comes with Ugot. Without either, Gmail needs an app password.

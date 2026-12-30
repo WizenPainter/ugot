@@ -30,11 +30,11 @@ const gate = async (name, port, busy) => {
       if (busy.startsWith('HTTP')) c.once('data', no); else no()
       return c.resume()
     }
-    const s = net.connect(port, '127.0.0.1'), line = { c, s }
+    const s = net.connect(port, '127.0.0.1'), line = { c, s, at: Date.now(), from: c.remotePort, asked: 0, said: 0 }
     g.lines.add(line)
     if (g.late) { s.pause(); setTimeout(() => s.resume(), g.late) }
     for (const [a, b] of [[c, s], [s, c]]) {
-      a.on('data', (d) => { if (g.mode === 'slow') setTimeout(() => { if (!b.destroyed) b.write(d) }, 150); else if (g.mode !== 'hang') b.write(d) })
+      a.on('data', (d) => { line[a === c ? 'asked' : 'said'] += d.length; if (g.mode === 'slow') setTimeout(() => { if (!b.destroyed) b.write(d) }, 150); else if (g.mode !== 'hang') b.write(d) })
       a.on('end', () => { if (g.mode !== 'hang') b.end() })
       a.on('error', () => {})
       a.on('close', () => { b.destroy(); g.lines.delete(line) })
@@ -196,7 +196,7 @@ await jmap.ready
 const jmapPort = await gate('jmap', await listen(jmap.server), 'HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')
 
 const received = []
-let smtpMode = opt.smtp ?? ''
+let smtpMode = opt.smtp ?? '', slow = 800
 const smtp = new SMTPServer({
   authOptional: false, allowInsecureAuth: true, authMethods: ['PLAIN', 'LOGIN', 'XOAUTH2'], size: 5_000_000,
   ...cert('self'), disabledCommands: smtpMode === 'starttls' ? [] : ['STARTTLS'],
@@ -208,7 +208,7 @@ const smtp = new SMTPServer({
     s.on('end', () => {
       if (smtpMode === 'vanish') return session.vanish()
       received.push({ from: session.envelope.mailFrom.address, to: session.envelope.rcptTo.map((r) => r.address), raw: Buffer.concat(chunks).toString('latin1') })
-      setTimeout(cb, smtpMode === 'slow' ? 800 : 0)
+      setTimeout(cb, smtpMode === 'slow' ? slow : 0)
     })
   },
   onConnect: (session, cb) => { session.vanish = () => { for (const c of smtp.connections) c._socket.destroy() }; cb() },
@@ -345,7 +345,7 @@ const ops = {
   tries: ({ what }) => gates[what].tries,
   // The next lines nobody answers, and how long every line waits for the first word.
   greet: ({ what, deaf = 0, late = 0 }) => { Object.assign(gates[what], { deaf, late }) },
-  gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, listening: g.server.listening }])),
+  gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, open: [...g.lines].map((l) => ({ from: l.from, ms: Date.now() - l.at, asked: l.asked, said: l.said, through: l.s.readyState })), listening: g.server.listening }])),
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
   pause: ({ command, ms }) => { pause = [command, ms] },
   before: ({ command, path, raw }) => { before = [command, path, raw] },
@@ -359,7 +359,7 @@ const ops = {
   cards: () => cards,
   asked: () => asked,
   received: () => Promise.all(received.map(async (r) => { const p = await simpleParser(Buffer.from(r.raw, 'latin1')); return { ...r, subject: p.subject, text: p.text, html: p.html, inReplyTo: p.inReplyTo, references: [p.references ?? []].flat(), files: p.attachments.map((a) => ({ name: a.filename, type: a.contentType, data: a.content.toString('latin1') })) } })),
-  smtp: ({ mode }) => { smtpMode = mode },
+  smtp: ({ mode, ms = 800 }) => { smtpMode = mode; slow = ms },
   tokens: (o) => { Object.assign(tokens, o.set ?? {}); return tokens },
 }
 Object.assign(ports, { imap: imapPort, smtp: smtpPort, web: webPort, imaps: await encrypt(imapPort), smtps: await encrypt(smtpPort), pop: popPort, pops: await encrypt(popPort), jmap: jmapPort, jmaps: await encrypt(jmapPort) })

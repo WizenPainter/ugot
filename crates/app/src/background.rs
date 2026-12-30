@@ -48,7 +48,7 @@ fn closed(store: Store, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         let more = cx.update(|cx| {
             if !cx.windows().is_empty() { return false }
-            if !stays(&store) && (began.elapsed() > PATIENCE || !leaving(&store)) { cx.quit(); return false }
+            if !stays(&store) && (began.elapsed() > PATIENCE || !leaving(&store)) { crate::quit::quit(cx); return false }
             let (now, prefs) = (chrono::Local::now(), Prefs::load(&store));
             let minute = now.hour() * 60 + now.minute();
             let _ = store.wake_snoozed(now_ms());

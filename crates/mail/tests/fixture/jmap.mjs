@@ -8,6 +8,8 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
   const emails = new Map(), blobs = new Map(), streams = new Set(), changes = []
   const o = { token: null, submit: 'ok', canSend: true, patches: true, push: true, floor: 0, requests: [], calls: [], sent: [], maxGet: 10 }
   let next = 1
+  // The last questions: when, what, and how long until the answer or the end of the line. Null while neither has come.
+  const trail = []
   const blob = (data) => { const id = `B${next++}`; blobs.set(id, data); return id }
   const changed = (kind, id) => { changes.push({ kind, id }); for (const s of streams) s.write(`event: state\ndata: ${JSON.stringify({ '@type': 'StateChange', changed: { A1: { Email: `${changes.length}` } } })}\n\n`) }
   const add = async (raw, mailboxIds = { Pi: true }, keywords = {}, receivedAt) => {
@@ -113,6 +115,9 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
     req.on('end', async () => {
       const url = new URL(req.url, `http://${req.headers.host}`), auth = req.headers.authorization
       o.requests.push([req.method, url.pathname, auth ? auth.split(' ')[0] : ''])
+      const t = { at: Date.now(), what: `${req.method} ${url.pathname}`, from: req.socket.remotePort, answered: null, closed: null }
+      trail.push(t); if (trail.length > 20) trail.shift()
+      res.on('finish', () => { t.answered = Date.now() - t.at }); res.on('close', () => { t.closed = Date.now() - t.at })
       const say = (status, v, type = 'application/json') => { res.writeHead(status, { 'content-type': type }); res.end(Buffer.isBuffer(v) ? v : JSON.stringify(v)) }
       if (url.pathname === '/.well-known/jmap') { res.writeHead(307, { location: '/jmap/session' }); return res.end() }
       if (url.pathname === '/lost') { res.writeHead(307, { location: 'http://127.0.0.1:1/jmap' }); return res.end() }
@@ -140,6 +145,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
   const byId = (id) => [...emails.values()].filter((e) => e.messageId === id)
   const box = (name) => boxes.find((b) => b.name === name)?.id
   const ops = {
+    jmapTrail: () => trail,
     jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); Object.assign(o, { refuse: null, vanish: false, lose: false, between: null }) },
     jmapEverything: () => [...emails.values()].map((e) => [Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name), blobs.get(e.blobId).toString('latin1')]),
     // What another app does to one message, known by what is in it. Tells whether it was there.

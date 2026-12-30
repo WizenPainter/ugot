@@ -346,7 +346,7 @@ impl Ugot {
                     std::mem::forget(f);
                     Ok(())
                 });
-                match start { Ok(()) => cx.quit(), Err(e) => { this.update = Some(Update::Ready(v)); this.say(e, None, true, cx) } }
+                match start { Ok(()) => crate::quit::quit(cx), Err(e) => { this.update = Some(Update::Ready(v)); this.say(e, None, true, cx) } }
             });
         }).detach();
     }

@@ -22,7 +22,8 @@ impl Smtp {
     }
 
     /// Everything up to the sign-in, encrypted as `ep` asks.
-    pub async fn reach(ep: &Endpoint) -> Result<Self> {
+    pub async fn reach(ep: &Endpoint) -> Result<Self> { crate::sync::reach(Self::reached(ep), Self::reached(ep)).await }
+    async fn reached(ep: &Endpoint) -> Result<Self> {
         let mut c = Self { conn: Conn::open(ep).await?, features: vec![] };
         c.answer().await?.ok(t!("The server is not taking mail"))?;
         c.hello().await?;

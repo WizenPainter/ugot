@@ -204,12 +204,8 @@ impl Imap {
         Ok(c)
     }
 
-    /// Everything up to the sign-in, encrypted as `ep` asks. A line that stays silent is given up once, long before the server
-    /// has to answer. The second gets all the time there is, so that one who is always slow is still reached.
-    pub async fn reach(ep: &Endpoint) -> Result<Self> {
-        tokio::select! { r = Self::reached(ep) => return r, _ = crate::sync::stuck() => {} }
-        Self::reached(ep).await
-    }
+    /// Everything up to the sign-in, encrypted as `ep` asks.
+    pub async fn reach(ep: &Endpoint) -> Result<Self> { crate::sync::reach(Self::reached(ep), Self::reached(ep)).await }
     async fn reached(ep: &Endpoint) -> Result<Self> {
         let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: None, current: None, validity: None, gluon: false, lost: false };
         let greeting = match c.response().await? {

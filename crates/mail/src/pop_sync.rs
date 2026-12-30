@@ -47,6 +47,7 @@ pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &m
         // Between two parts of a long pass, whoever waits for an attachment gets a turn.
         let notice = loop { if let Some(notice) = pass(shared, account).await? { break notice; } };
         *passes += 1;
+        wake.served();
         shared.store.prune()?;
         shared.store.set_account_status(account.id, AccountStatus::Ok, notice.clone().or_else(|| shared.cannot_send(account.id)).as_deref())?;
         shared.received(account.id);

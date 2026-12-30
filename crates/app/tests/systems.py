@@ -1,5 +1,5 @@
 """What is different on Windows and Linux, in the real window: the drawn page, the keys, the clipboard, files, one Ugot at a time.
-systems.py first|demo|mail|signin|calendars|closed|real|installed [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real` and `installed`, UGOT_RELEASE the one to install.
+systems.py first|demo|mail|signin|calendars|closed|quitting|real|installed [SCREENSHOT_DIR]. UGOT_APP is the program, built with --features driver; for `real` and `installed`, UGOT_RELEASE the one to install.
 Needs Node with the packages of crates/mail/tests/fixture, and Pillow. On Linux it runs inside a Wayland session."""
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from email.utils import formatdate
@@ -262,6 +262,31 @@ def closed():
         a.p.kill(); srv.end()
         with open(f"{SHOTS}/closed.log", "w", encoding="utf-8") as f: f.write("\n".join(a.said))
 
+def quitting():
+    """Quit waits for a message that is being sent, and for nothing else. Also on the Mac."""
+    mod = "cmd" if sys.platform == "darwin" else "ctrl"
+    def start():
+        srv = Server([mail("old", "Bo <bo@people.dev>", "Plain words", 5)]); a = App("--test-server", str(srv.ports["imap"]), str(srv.ports["smtp"])); a.do("wait 2500", "frame 3"); return srv, a
+    def gone(a, longest, picture=None):
+        t = time.time(); a.p.stdin.write(f"key {mod}-q\n"); a.p.stdin.flush()
+        # The window has to be gone while it still sends.
+        if picture and mod == "ctrl": time.sleep(1.2); screen(picture)
+        try: a.p.wait(longest)
+        except subprocess.TimeoutExpired: pass
+        return time.time() - t
+    def finish(srv, a):
+        if a.p.poll() is None: a.p.kill()
+        srv.end()
+        with open(f"{SHOTS}/quitting.log", "a", encoding="utf-8") as f: f.write("\n".join(a.said) + "\n----\n")
+    srv, a = start(); t = gone(a, 10); check(f"with nothing on its way it quits at once ({t:.1f} s)", a.p.poll() is not None and t < 2); finish(srv, a)
+    for ms, least, most, what in ((2500, 1, 5, "it waits for the message"), (60000, 4, 8, "but not for ever")):
+        srv, a = start(); srv.ask("smtp", mode="slow", ms=ms)
+        a.do("key c", "wait 400", "frame 3", "type jonas@weber.example", "frame 2", "key enter", "frame 2", "key tab", "frame 2", "type Hello", "frame 2", f"key {mod}-enter", "wait 300", "frame 3")
+        check("the server has the message", lambda: len(srv.ask("received")) == 1, 25)
+        t = gone(a, 15, f"quitting-{ms}"); check(f"{what} ({t:.1f} s)", a.p.poll() is not None and least < t < most)
+        time.sleep(0.5); check("sent once", len(srv.ask("received")) == 1)
+        if ms < 5000: check("and it is in Sent", len(srv.ask("list", path="Sent")) == 1)
+        finish(srv, a)
 def screen(n):
     """What is really on the screen, by the system's own means."""
     f = f"{SHOTS}/{n}.png"
@@ -332,7 +357,7 @@ def installed():
     press("ctrl+q"); time.sleep(3); check("Ctrl+Q", again.poll() is not None)
     if again.poll() is None: again.kill()
 
-{"first": first, "demo": demo, "mail": mails, "real": real, "signin": signin, "calendars": calendars, "closed": closed, "installed": installed}[CASE]()
+{"first": first, "demo": demo, "mail": mails, "real": real, "signin": signin, "calendars": calendars, "closed": closed, "quitting": quitting, "installed": installed}[CASE]()
 shutil.rmtree(OUT, ignore_errors=True)
 if keyboard: keyboard.kill()
 sys.exit(1 if failed else 0)

@@ -17,7 +17,8 @@ impl Pop {
     }
 
     /// Everything up to the sign-in, encrypted as `ep` asks.
-    pub async fn reach(ep: &Endpoint) -> Result<Self> {
+    pub async fn reach(ep: &Endpoint) -> Result<Self> { crate::sync::reach(Self::reached(ep), Self::reached(ep)).await }
+    async fn reached(ep: &Endpoint) -> Result<Self> {
         let mut c = Self { conn: Conn::open(ep).await?, caps: HashSet::new() };
         c.answer().await.map_err(|e| if let Error::Server(m) = e { Error::Busy(t!("the server is not taking connections: {m}")) } else { e })?;
         if ep.security == Security::StartTls {
