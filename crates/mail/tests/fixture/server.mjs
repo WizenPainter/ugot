@@ -82,6 +82,27 @@ const imap = hoodiecrow({
   storage: opt.storage,
   users: Object.fromEntries(['testuser', 'me@test.dev'].map((u) => [u, { password: 'testpass', xoauth2: { accessToken: 'testtoken', sessionTimeout: 3600_000 } }])),
 })
+// Every copy has a name of its own here, which no client ever sees. It keeps it wherever it is moved, and Ugot's copy of it has the same one, because that
+// is a move in two steps. A copy that another app makes is one more, with a new name.
+let named = 0
+const places = new Map(), died = new Map()
+// All that was asked, and what became of every copy, from the first moment on. What went wrong once and never again can still be explained with that.
+let story = []
+const tell = (what) => { story.push(`${Date.now() % 1e6} ${what}`) }
+const text = (m) => m.raw.toString().match(/mark\d+x/)?.[0] ?? ''
+const note = (m, box) => { m.own ??= `c${++named}`; const at = `${box.path}|${box.uidvalidity}|${m.uid}`; if (places.get(at) !== m.own) tell(`   ${m.own} ${text(m)} is now ${at}`); places.set(at, m.own) }
+imap.messageHandlers.push((_s, m, box) => { note(m, box); if (opt.gmail) setImmediate(() => asGmail(m, box)) })
+imap.copyHandlers.push((_s, from, copy) => { copy.own = from.own })
+imap.on('expunge', (box, all) => { for (const m of all) { died.set(m.own, box.path); tell(`   ${m.own} ${text(m)} has left ${box.path} ${m.uid}`) } })
+const boxes = () => Object.values(imap.folderCache).filter((f) => f.messages)
+const renamed = (box) => { for (const m of box.messages) note(m, box) }
+// In Gmail a message is there once. In a bin it is nowhere else, and out of it always in All Mail too, whatever else shows it.
+const asGmail = (m, box) => {
+  const bin = (p) => /(Trash|Spam)$/.test(p), all = imap.getMailbox('[Gmail]/All Mail')
+  if (!box.messages.includes(m)) return
+  for (const b of boxes()) if (bin(box.path) ? b !== box : bin(b.path) || b === all && box === all) b.messages = b.messages.filter((x) => x === m || x.own !== m.own)
+  if (!bin(box.path) && !all.messages.some((x) => x.own === m.own)) imap.copyMessage(all, m)
+}
 // With the address, or another test's server can get the same port there.
 const realPort = await new Promise((r) => imap.listen(0, '127.0.0.1', () => r((imap.server ?? imap).address().port)))
 
@@ -126,12 +147,15 @@ let pause = null // [command, ms]: does it at once and answers that much later, 
 let after = null // [command, next command, folder, mail]: the same before the second of two
 let before = null // [command, folder, mail]: another app puts it there just before the server hears this command, once
 const sockets = new Set()
+let lineNo = 0
 const front = net.createServer((c) => {
   const s = net.connect(realPort, '127.0.0.1')
   sockets.add(c)
   log.push('CONNECT')
   let rest = '', open = ''
-  c.on('data', (d) => { const lines = (rest + d.toString('latin1')).split('\r\n'); rest = lines.pop(); log.push(...lines)
+  const line = ++lineNo
+  tell(`${line} CONNECT`)
+  c.on('data', (d) => { const lines = (rest + d.toString('latin1')).split('\r\n'); rest = lines.pop(); log.push(...lines); for (const l of lines) if (!/AUTHENTICATE|LOGIN/.test(l)) tell(`${line} ${l}`)
     for (const l of lines) open = l.match(/^\S+ (?:SELECT|EXAMINE) "(.*)"$/)?.[1] ?? open
     const own = opt.bridge && lines.map((l) => asBridge(l, open)).find(Boolean)
     if (own) return c.write(own)
@@ -141,6 +165,7 @@ const front = net.createServer((c) => {
     if (pause && lines.some((l) => new RegExp(`^\\S+ (?:${pause[0]})`).test(l))) { const ms = pause[1]; pause = null; s.unpipe(c); s.pause(); setTimeout(() => s.pipe(c), ms); return s.write(d) }
     const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
     // The line drops when this is asked, before or after the server does it. With DOWN there is no other line until the gate opens.
+    if (no) tell(`${line} answered with ${refuse[1]}`)
     if (no && refuse[1].startsWith('CUT')) { const after = refuse[1].startsWith('CUT AFTER'), down = refuse[1].endsWith('DOWN'), cut = async () => { c.destroy(); if (down) { await setGate({ what: 'imap', mode: 'down' }); cuts += 1 } }; if (!refuse[1].endsWith('ALWAYS')) refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(cut, 100) } return cut() }
     // Does it, and nobody ever hears that it is done.
     if (no && refuse[1] === 'MUTE') { const tag = no.split(' ')[0]; refuse = null; s.unpipe(c); s.on('data', (d) => { if (!d.toString('latin1').split('\r\n').some((l) => l.startsWith(tag + ' '))) c.write(d) }); s.resume(); return s.write(d) }
@@ -289,9 +314,10 @@ const other = async (path, f) => {
   try { if (path) await c.mailboxOpen(path); return await f(c) } finally { await c.logout() }
 }
 const emptied = {}, hidden = {}
+let shifted = null
 const byId = (id) => ({ header: { 'message-id': id } })
 const ops = {
-  append: ({ path, raw }) => other(null, async (c) => { await c.append(path, Buffer.from(raw, 'latin1')) }),
+  append: ({ path, raw, date }) => other(null, async (c) => { await c.append(path, Buffer.from(raw, 'latin1'), [], date && new Date(date)) }),
   list: ({ path }) => other(path, async (c) => c.mailbox.exists ? (await c.fetchAll('1:*', { uid: true, envelope: true, flags: true })).map((m) => ({ id: m.envelope.messageId ?? '', uid: m.uid, flags: [...m.flags] })) : []),
   flag: ({ path, id, flag }) => other(path, (c) => c.messageFlagsAdd(byId(id), [flag])),
   move: ({ path, id, to }) => other(path, async (c) => { await c.messageMove(byId(id), to) }),
@@ -322,6 +348,7 @@ const ops = {
     box.messages.reverse()
     box.messages.forEach((m, i) => { m.uid = 101 + i })
     box.uidnext = 101 + box.messages.length
+    renamed(box)
     for (const s of sockets) s.destroy()
   },
   // The same, with numbers from 1, so that an old number now means another message.
@@ -331,6 +358,7 @@ const ops = {
     box.messages.reverse()
     box.messages.forEach((m, i) => { m.uid = 1 + i })
     box.uidnext = 1 + box.messages.length
+    renamed(box)
     for (const s of sockets) s.destroy()
   },
   // An empty server again, for the next round of a test.
@@ -338,6 +366,7 @@ const ops = {
     refuse = null; log = []
     for (const box of Object.values(imap.folderCache)) if (box.messages) { box.messages = []; box.uidvalidity += 1; box.uidnext = 1 }
     for (const s of sockets) s.destroy()
+    places.clear(); died.clear(); story = []
     jmap.ops.jmapClear()
   },
   // Every message in every folder.
@@ -345,12 +374,26 @@ const ops = {
   // What another app does to one message, known by what is in it. Tells whether it was there.
   // Whether that one is there now. If Ugot was faster (`late`: just now), there was nothing left to take, though the server says OK, and what is there is Ugot's.
   shift: ({ path, has, to, copy, late }) => other(path, async (c) => {
-    const uid = imap.getMailbox(path).messages.find((m) => m.raw.toString().includes(has))?.uid
-    if (!uid) return false
+    const m = imap.getMailbox(path).messages.find((m) => m.raw.toString().includes(has)), box = imap.getMailbox(to), uid = m?.uid
+    if (!m) return false
     if (late) await other(path, (d) => d.messageMove(`${uid}`, to, { uid: true }))
     const r = await c[copy ? 'messageCopy' : 'messageMove'](`${uid}`, to, { uid: true })
-    return !!r && (c.capabilities.has('UIDPLUS') ? !!r.uidMap?.has(uid) : imap.getMailbox(to).messages.some((m) => m.raw.toString().includes(has)))
+    if (!r || !(c.capabilities.has('UIDPLUS') ? r.uidMap?.has(uid) : box.messages.some((m) => m.raw.toString().includes(has)))) return false
+    const made = copy && box.messages.find((x) => x.uid === r.uidMap?.get(uid))
+    if (made) { made.own = null; note(made, box) }
+    shifted = (made || m).own
+    return true
   }),
+  // Which one that was, which one ever had this number, and all there are, with every place, what is in them, and from where the others were erased.
+  shifted: () => shifted,
+  story: () => story,
+  tell: ({ what }) => tell(`-- ${what}`),
+  whose: ({ places: all }) => all.map((p) => places.get(p) ?? null),
+  copies: () => {
+    const all = new Map()
+    for (const b of boxes()) for (const m of b.messages) all.has(m.own) ? all.get(m.own)[1].push(b.path) : all.set(m.own, [m.own, [b.path], m.raw.toString()])
+    return { all: [...all.values()], died: Object.fromEntries(died) }
+  },
   raws: ({ path }) => imap.getMailbox(path)?.messages.map((m) => m.raw.toString()) ?? null,
   // Everything is numbered anew, and comes back bit by bit: `n` more messages, the latest first. As Bridge does after it lost its cache.
   rebuild: ({ path }) => { const box = imap.getMailbox(path); emptied[path] = box.messages; box.messages = []; box.uidvalidity += 1; box.uidnext = 1; for (const s of sockets) s.destroy() },
@@ -375,6 +418,7 @@ const ops = {
   ...jmap.ops,
   popAdd: ({ id, raw }) => { pop.box.push({ id, raw }) },
   popSet: ({ set }) => { Object.assign(pop, set) },
+  popBox: () => pop.box.map((m) => m.raw),
   popRename: () => { pop.box = pop.box.map((m) => ({ ...m, id: 'new-' + m.id })) },
   popLog: () => { const l = pop.log; pop.log = []; return { log: l, refused: pop.refused, left: pop.box.map((m) => m.id) } },
   log: () => { const l = log; log = []; return l },

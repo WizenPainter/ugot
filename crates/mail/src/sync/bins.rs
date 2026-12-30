@@ -127,7 +127,15 @@ impl Worker<'_> {
         let elsewhere: Vec<Folder> = folders.iter().filter(|f| !is_bin(f.role)).chain(own).cloned().collect();
         for f in elsewhere {
             if all.is_empty() { break; }
-            let found = match imap.everywhere(std::slice::from_ref(&f), &all.iter().map(|m| m.message_id.clone()).collect()).await {
+            let found = async {
+                let mut found = imap.everywhere(std::slice::from_ref(&f), &all.iter().map(|m| m.message_id.clone()).collect()).await?;
+                // One whose own id was taken is known by what is in it.
+                for m in all.iter().filter(|m| mime::is_made_up(&m.message_id)) {
+                    if let Some(at) = locate(imap, self.store, &f, m.id, &m.message_id).await? { found.insert(m.message_id.clone(), vec![(f.id, at.validity, at.uid)]); }
+                }
+                Ok(found)
+            }.await;
+            let found = match found {
                 Err(Error::Server(_)) if f.role == Role::Folder => { self.own.look_again(); asked = false; continue; }
                 r => r?,
             };

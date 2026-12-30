@@ -438,7 +438,7 @@ fn set_filed(c: &Connection, message: i64, want: &BTreeSet<i64>) -> Result<Optio
 }
 /// Files one conversation. Your own answers stay in Sent, and what is in the trash stays there, unless there is nothing else.
 fn file(c: &Connection, thread: i64, action: Action, folder: i64, labels: bool) -> Result<Vec<i64>> {
-    let all: Vec<(i64, Role)> = { let mut s = c.prepare_cached("SELECT id, role FROM messages WHERE thread_id = ?")?; let v = s.query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; v };
+    let all: Vec<(i64, Role)> = { let mut s = c.prepare_cached("SELECT id, role FROM messages WHERE thread_id = ? AND role != 'gone'")?; let v = s.query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; v };
     let has = |f: &dyn Fn(Role) -> bool| all.iter().any(|m| f(m.1));
     let chosen: Vec<(i64, Role)> = all.iter().copied().filter(|(_, r)| if labels { *r != Role::Trash || !has(&|r| r != Role::Trash) } else if has(&|r| !matches!(r, Role::Sent | Role::Trash)) { !matches!(r, Role::Sent | Role::Trash) } else if has(&|r| r == Role::Trash) { *r == Role::Trash } else { true }).collect();
     // Labels beside folders stay on a message that moves.

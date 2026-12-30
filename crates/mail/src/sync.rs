@@ -255,9 +255,11 @@ impl Worker<'_> {
         if dirty.iter().any(|m| m.role == Role::Spam) && !folders.iter().any(|f| f.role == Role::Spam) { folders.extend(self.make_junk(imap).await?); }
         let folders = &folders[..];
         for mut m in dirty {
+            // Before it is given up, every folder is asked. Another app may have filed it in one that was read while it still had its old place here.
+            let last = self.missing.get(&m.id).is_some_and(|t| t.elapsed() > self.shared.services.pace.grace);
             let place = match (m.folder_id, m.uid) {
                 (Some(f), Some(u)) => Some((f, u)),
-                _ => match self.search_all(imap, folders, &m).await {
+                _ => match self.search_all(imap, folders, &m, last).await {
                     Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); continue; }
                     Err(e) => return Err(e),
                     Ok(Some((f, at))) => { self.store.set_found(m.id, f, at.uid, at.validity)?; (m.validity, m.traced) = (at.validity, true); Some((f, at.uid)) }
@@ -269,7 +271,7 @@ impl Worker<'_> {
                 if self.store.refilling(self.account.id, now_ms())? { self.missing.remove(&m.id); continue; }
                 // With no known place, it came from a server this account no longer uses. There is nothing to change here, and it may be the only copy.
                 if m.folder_id.is_none() { if self.own.unsettled() { self.again |= self.may_repeat(); } else { self.store.settle(m.id, m.version)?; } continue; }
-                if !mime::is_made_up(&m.message_id) { self.given_up(&m)?; continue; }
+                if !mime::is_made_up(&m.message_id) { if self.own.unsettled() { self.again |= self.may_repeat(); } else if last { self.given_up(&m)?; } else { self.missing.entry(m.id).or_insert_with(Instant::now); } continue; }
                 // Without an id it cannot be looked for, so it would wait for ever.
                 if let Some(f) = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned() { self.unsure(&f, [&(0, m)])?; }
                 continue;
@@ -470,8 +472,14 @@ impl Worker<'_> {
             if new.is_empty() && !(other && mime::is_made_up(&m.message_id)) { continue; }
             let wants = |f: &Folder| m.role == f.role && (f.role != Role::Folder || m.filed.iter().any(|x| x.0 == f.id && x.1 >= 0));
             // It went, and it is wanted where one with its id is now. Nothing has to be moved for that, least of all another one with its id.
-            if let (There::Nothing, true, [.., (_, validity, uid)]) = (t, wants(to), &new[..]) { self.store.set_found(m.id, to.id, *uid, *validity)?; continue; }
-            if t != There::Nothing || wants(from) { look.push(p); }
+            if let (There::Nothing, true, [.., (_, validity, uid)]) = (t, wants(to), &new[..]) {
+                // Deleted for good meanwhile: another app may have saved the chosen one, so every folder is asked first, see `find_again`.
+                if self.store.message(m.id)?.is_some_and(|m| m.role == Role::Gone) { self.store.set_position(m.id, to.id, None)?; } else { self.store.set_found(m.id, to.id, *uid, *validity)?; }
+                continue;
+            }
+            // From one bin to the other, deleted for good meanwhile, and without an id to search for: it would pass for erased. From elsewhere `find_again` tells.
+            let lost = new.is_empty() && bins::is_bin(from.role) && !(from.role == Role::Spam && self.own.bridge()) && self.store.message(m.id)?.is_some_and(|m| m.role == Role::Gone);
+            if t != There::Nothing || wants(from) || lost { look.push(p); }
         }
         Ok(look)
     }
@@ -503,8 +511,8 @@ impl Worker<'_> {
     }
 
     /// Look for a message in every folder where it can be, starting with where it was.
-    async fn search_all(&mut self, imap: &mut Imap, folders: &[Folder], m: &DirtyMessage) -> Result<Option<(i64, At)>> {
-        let own = self.own.list.iter().filter(|f| Some(f.id) == m.folder_id || m.role == Role::Folder && m.filed.iter().any(|x| x.0 == f.id));
+    async fn search_all(&mut self, imap: &mut Imap, folders: &[Folder], m: &DirtyMessage, last: bool) -> Result<Option<(i64, At)>> {
+        let own = self.own.list.iter().filter(|f| Some(f.id) == m.folder_id || m.role == Role::Folder && m.filed.iter().any(|x| x.0 == f.id) || last && !self.own.labels && !self.own.tags.contains(&f.id));
         let mut order: Vec<Folder> = folders.iter().chain(own).cloned().collect();
         order.sort_by_key(|f| (Some(f.id) != m.folder_id, match f.role { Role::Trash => 0, Role::Inbox => 1, Role::Sent => 2, Role::Archive => 3, Role::Spam => 4, Role::Folder | Role::Gone => 5 }));
         for f in order {

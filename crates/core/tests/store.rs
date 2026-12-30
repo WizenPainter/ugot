@@ -703,6 +703,35 @@ fn only_what_is_in_trash_or_spam_is_deleted_for_good() {
     assert!(s.message(old).unwrap().is_none() && s.message(keep).unwrap().is_some());
 }
 
+/// One mail of a conversation is deleted for good, and the server has not heard of it yet. Whatever is done with the conversation, that one stays deleted.
+#[test]
+fn what_was_deleted_for_good_does_not_come_back_with_its_conversation() {
+    use ugot_core::folders::{FolderStyle, FoundFolder, Kind};
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    s.set_folder_style(a, &FolderStyle { delimiter: "/".into(), prefix: "Folders/".into(), labels: "Labels/".into() }, false).unwrap();
+    s.found_folders(a, &[("Folders/Work", "Work", Kind::Folder), ("Labels/Blue", "Blue", Kind::Label)].map(|(p, n, kind)| FoundFolder { path: p.into(), name: n.into(), kind })).unwrap();
+    let of = |name: &str| s.user_folders().unwrap().into_iter().find(|f| f.name == name).unwrap().id;
+    let (work, blue) = (of("Work"), of("Blue"));
+    for (i, action) in [Action::Move(work), Action::Label(blue), Action::Unlabel(blue), Action::Archive, Action::MoveToInbox, Action::Trash, Action::Restore, Action::Spam, Action::NotSpam, Action::MarkRead, Action::Star].into_iter().enumerate() {
+        for (n, role) in [Role::Inbox, Role::Sent].into_iter().enumerate() {
+            let id = |k: &str| format!("{k}{i}{n}");
+            let gone = s.ingest(&msg(&s, a, Role::Inbox, &id("g"), &[], 1)).unwrap().unwrap();
+            let left = s.ingest(&msg(&s, a, role, &id("l"), &[&id("g")], 2)).unwrap().unwrap();
+            s.trash_messages(&[gone]).unwrap();
+            assert_eq!(s.purge(&[gone]).unwrap(), 1);
+            let undo = s.act(action, &[s.message(left).unwrap().unwrap().thread_id]).unwrap();
+            let is = |when: &str| { let d = s.dirty(a).unwrap().into_iter().find(|d| d.id == gone).unwrap(); assert_eq!((d.role, d.filed.len()), (Role::Gone, 0), "{action:?}, the other is in {role:?}, {when}"); };
+            is("done");
+            // What is left goes where it would go if the other had never been.
+            if matches!(action, Action::Move(_)) { assert_eq!(s.message(left).unwrap().unwrap().role, Role::Folder, "{role:?}"); }
+            s.undo(&undo).unwrap();
+            is("undone");
+            assert_eq!(s.message(left).unwrap().unwrap().role, role);
+        }
+    }
+}
+
 #[test]
 fn blocked_senders_and_muted_conversations_skip_the_inbox() {
     let s = Store::open_in_memory().unwrap();

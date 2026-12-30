@@ -1161,6 +1161,125 @@ fn a_forged_mail_does_not_take_the_place_of_the_real_one() {
     let raws = |path: &str| a.server.call(json!({ "op": "raws", "path": path })).as_array().map_or(0, Vec::len);
     assert_eq!((raws("INBOX"), raws("Work")), (1, 1));
 }
+/// The answer to a move into the bin got lost. Another app takes the letter out again, and one just like it is in the bin. While Ugot looks where the letter is,
+/// the person deletes it for good. It is in the archive, so that stays, and so does the one like it.
+#[test]
+fn one_like_it_in_the_bin_is_not_erased_after_a_lost_move() {
+    let a = App::new(Fixture::start(FULL, with_folders(&[ana("p1", "Lunch", 1.0)], json!({ "Archive": { "special-use": "\\Archive", "messages": [] } })), ""));
+    let mut events = a.store.subscribe();
+    let t = a.id("Lunch");
+    let id = a.messages(t)[0].id;
+    a.server.call(json!({ "op": "refuse", "command": "UID MOVE", "answer": "CUT AFTER DOWN" }));
+    a.store.act(Action::Trash, &[t]).unwrap();
+    a.until("the cut", |a| a.server.call(json!({ "op": "cuts" })) == 1);
+    assert_eq!(a.server.call(json!({ "op": "shift", "path": "Trash", "has": "<p1@x>", "to": "Archive" })), true);
+    a.server.call(json!({ "op": "append", "path": "Trash", "raw": ana("p1", "Lunch", 1.0).raw() }));
+    a.server.log();
+    a.server.call(json!({ "op": "pause", "command": "UID SEARCH HEADER", "ms": 400 }));
+    a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+    a.until("the search", |a| { a.engine.sync_now(); a.server.log().iter().any(|l| l.contains("UID SEARCH HEADER")) });
+    assert_eq!(a.store.purge(&[id]).unwrap(), 1);
+    a.until("the end", |a| { a.engine.sync_now(); a.clean() });
+    assert_eq!((a.server.ids("Trash").len(), a.server.ids("Archive").len(), a.subjects(View::Archive)), (1, 1, vec!["Lunch".to_string()]));
+    assert_eq!(refusals(|| events.try_recv().ok()).len(), 1);
+}
+/// A letter without an id is moved, the answer gets lost, and it is deleted for good before Ugot is back. No search finds it, so it stays, and the person is
+/// told once. From the inbox it is shown there still. From one bin to the other it is shown in Spam, but the bin is not read, so there only the server shows it.
+#[test]
+fn without_an_id_and_deleted_after_a_lost_move_is_told() {
+    for (before, action, to, shown) in [(None, Action::Trash, "Trash", (1, 0)), (None, Action::Spam, "Spam", (1, 0)), (Some(Action::Trash), Action::Spam, "Spam", (0, 1)), (Some(Action::Spam), Action::Trash, "Trash", (0, 0))] {
+        let a = App::new(Fixture::start(FULL, with_folders(&[], json!({ "Spam": { "special-use": "\\Junk", "messages": [] } })), ""));
+        a.server.call(json!({ "op": "append", "path": "INBOX", "raw": ana("zz", "Lunch", 1.0).raw().replace("Message-ID: <zz@x>\r\n", "") }));
+        a.again();
+        let t = a.id("Lunch");
+        let id = a.messages(t)[0].id;
+        if let Some(b) = before { a.store.act(b, &[t]).unwrap(); a.settled("the first bin"); a.again(); }
+        let mut events = a.store.subscribe();
+        a.server.call(json!({ "op": "refuse", "command": "UID MOVE", "answer": "CUT AFTER DOWN" }));
+        a.store.act(action, &[t]).unwrap();
+        a.until("the cut", |a| a.server.call(json!({ "op": "cuts" })) == 1);
+        assert_eq!(a.store.purge(&[id]).unwrap(), 1);
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        a.until("the end", |a| { a.engine.sync_now(); a.clean() });
+        a.again();
+        assert_eq!((a.server.ids(to).len(), (a.subjects(View::Inbox).len(), a.subjects(View::Spam).len())), (1, shown), "{before:?} to {to}");
+        assert_eq!(refusals(|| events.try_recv().ok()).len(), 1, "{before:?} to {to}");
+    }
+}
+/// Another app puts a second letter into the inbox that has the same id and header and says something else, and the server gives new numbers. For a moment Ugot
+/// takes the second for the first. If the line drops just then and the first is deleted for good, the second must not go in its place.
+#[test]
+fn one_with_the_same_header_is_not_erased_after_new_numbers() {
+    for before in [false, true] {
+        let raw = |text: &str| ana("p1", "Lunch", 1.0).raw().split("\r\n\r\n").next().unwrap().to_string() + "\r\n\r\n" + text;
+        let a = App::new(Fixture::start(FULL, with_folders(&[], json!({ "Trash": { "special-use": "\\Trash", "messages": [] } })), ""));
+        a.server.call(json!({ "op": "append", "path": "INBOX", "raw": raw("The real one") }));
+        a.again();
+        let t = a.id("Lunch");
+        let id = a.messages(t)[0].id;
+        let mut events = a.store.subscribe();
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+        if before { a.store.act(Action::Trash, &[t]).unwrap(); }
+        a.server.call(json!({ "op": "append", "path": "INBOX", "raw": raw("Another one") }));
+        a.server.call(json!({ "op": "renumber", "path": "INBOX" }));
+        assert!(a.server.call(json!({ "op": "raws", "path": "INBOX" }))[0].as_str().unwrap().ends_with("Another one"), "it has to come first");
+        a.server.call(json!({ "op": "refuse", "command": "UID FETCH .*BODY.PEEK\\[\\]", "answer": "CUT DOWN" }));
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        a.until("the cut", |a| { a.engine.sync_now(); a.server.call(json!({ "op": "cuts" })) == 1 });
+        if !before { a.store.act(Action::Trash, &[t]).unwrap(); }
+        assert_eq!(a.store.dirty(a.account).unwrap()[0].uid, Some(101), "the number of the other one");
+        assert_eq!(a.store.purge(&[id]).unwrap(), 1);
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        a.until("the end", |a| { a.engine.sync_now(); a.clean() });
+        a.again();
+        let left: Vec<String> = ["INBOX", "Trash"].iter().flat_map(|p| a.server.call(json!({ "op": "raws", "path": p })).as_array().unwrap().clone()).map(|r| r.as_str().unwrap().rsplit("\r\n\r\n").next().unwrap().to_string()).collect();
+        assert_eq!(left, ["Another one", "The real one"]);
+        assert_eq!(refusals(|| events.try_recv().ok()).len(), 1);
+    }
+}
+/// Two mails with one id are in the bin. One is deleted for good, but another app has just taken it out. It stays, is shown where it is now, and the person is told.
+#[test]
+fn of_two_mails_with_one_id_the_one_that_another_app_saves_is_told() {
+    for (who, data) in [("ana@people.dev", "account 1"), ("eve@evil.dev", "account 666")] { for to in ["Archive", "Work"] {
+        let a = App::new(Fixture::start(FULL, with_folders(&[], json!({ "Archive": { "special-use": "\\Archive", "messages": [] }, "Work": { "messages": [] } })), ""));
+        for raw in [with_file("ana@people.dev", "Invoice", "Please pay", "shop.dev", "account 1"), with_file("eve@evil.dev", "Invoice", "Pay here now", "evil.dev", "account 666")] {
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": raw }));
+            a.again();
+        }
+        let t = a.view(View::Inbox)[0].id;
+        a.store.act(Action::Trash, &[t]).unwrap();
+        a.settled("the bin");
+        a.again();
+        let id = a.store.thread_in(t, View::Trash).unwrap().unwrap().messages.into_iter().find(|m| m.from.email == who).unwrap().id;
+        let mut events = a.store.subscribe();
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+        assert_eq!(a.store.purge(&[id]).unwrap(), 1);
+        assert_eq!(a.server.call(json!({ "op": "shift", "path": "Trash", "has": who, "to": to })), true);
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        a.until("the end", |a| { a.engine.sync_now(); a.clean() });
+        a.again();
+        let there: Vec<_> = a.messages(t).into_iter().filter(|m| m.role != Role::Trash).map(|m| (m.from.email.clone(), m.role, String::from_utf8(block_on(a.engine.attachment(m.id, m.attachments[0].part.clone())).unwrap()).unwrap().trim().to_string())).collect();
+        let raws = |path: &str| a.server.call(json!({ "op": "raws", "path": path })).as_array().unwrap().iter().filter(|r| r.as_str().unwrap().contains(who)).count();
+        assert_eq!((raws(to), raws("Trash"), there), (1, 0, vec![(who.to_string(), if to == "Work" { Role::Folder } else { Role::Archive }, data.to_string())]), "{who} to {to}");
+        assert_eq!(a.store.thread_in(t, View::Trash).unwrap().unwrap().messages.iter().filter(|m| m.role == Role::Trash).count(), 1, "the other one");
+        assert_eq!(refusals(|| events.try_recv().ok()).len(), 1, "{who} to {to}");
+    } }
+}
+/// Not solved, only written down: a forgery that knows the Message-ID, says the same in the same words, and has a file with the same name and size, arrives in
+/// another folder than the real mail. It looks like a copy of it, as with a filter or a label, so it takes its place, and the file that opens is the forged one.
+/// Nothing is shown twice, and the real mail stays on the server. In the same folder the real one keeps its place. To tell them apart, every file of every copy
+/// would have to be downloaded. If this test fails because "account 1" opens, that is better than now.
+#[test]
+fn a_forgery_with_the_same_text_name_and_size_still_takes_the_place_from_another_folder() {
+    let of = |data: &str| with_file("ana@people.dev", "Invoice", "Please pay", "shop.dev", data);
+    // One byte more is enough to be seen.
+    for (forged, shown) in [("account 66", vec!["account 1", "account 66"]), ("account 6", vec!["account 6"])] {
+        let a = App::new(Fixture::start(FULL, with_folders(&[], json!({ "Archive": { "special-use": "\\Archive", "messages": [] } })), ""));
+        for (path, data) in [("Archive", "account 1"), ("INBOX", forged)] { a.server.call(json!({ "op": "append", "path": path, "raw": of(data) })); a.again(); }
+        assert_eq!(a.with_files().into_iter().map(|x| x.2).collect::<Vec<_>>(), shown);
+        assert!(a.server.call(json!({ "op": "raws", "path": "Archive" }))[0].as_str().unwrap().contains("account 1"));
+    }
+}
 /// Both are in the bin. The one that is deleted for good goes, and the other stays.
 #[test]
 fn of_two_mails_with_one_id_only_the_chosen_one_is_erased() {
@@ -2274,6 +2393,31 @@ mod health {
         assert_eq!((a.server.ids("Sent").len(), a.server.received().len()), (1, 1));
         engine.shutdown();
     }
+    /// Another app files it in a folder. Just as Ugot reads that folder, where the inbox still has it for all it knows, the person throws it away.
+    #[test]
+    fn thrown_away_while_the_folder_is_read_in_which_another_app_put_it() {
+        let s = Fixture::start(FULL, with_folders(&usual(), office()), "");
+        let set = s.settings();
+        let a = out(s, set, |p| p.grace = ms(300));
+        a.until("the folders", |a| a.within("Travel").is_empty() && a.within("Clients").len() == 2);
+        a.again();
+        let t = a.id("Invoice");
+        let has = a.messages(t)[0].message_id.clone();
+        let heard = |what: &str| a.until(what, |a| a.server.log().iter().any(|l| l.contains(what)));
+        a.server.log();
+        // The inbox was read already, so Ugot hears of it in the folder first.
+        a.server.call(json!({ "op": "pause", "command": "STATUS \"Clients\"", "ms": 300 }));
+        a.engine.check(a.account);
+        heard("STATUS \"Clients\"");
+        assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": has, "to": "Travel" })), true);
+        a.server.call(json!({ "op": "pause", "command": "UID FETCH .*ENVELOPE", "ms": 300 }));
+        heard("ENVELOPE");
+        a.store.act(Action::Trash, &[t]).unwrap();
+        a.until("the end", |a| a.clean());
+        a.again();
+        let raws = |path: &str| a.server.call(json!({ "op": "raws", "path": path })).as_array().map_or(0, Vec::len);
+        assert_eq!((raws("Travel"), raws("Trash"), a.view(View::Trash).len()), (0, 1, 1));
+    }
     /// How often it was tried to put a copy in Sent.
     fn appends(a: &Out, n: &mut usize) -> usize { *n += a.server.log().iter().filter(|l| l.contains("APPEND")).count(); *n }
     /// A full mailbox gets the message three times and not again before an hour has passed. A refused sign-in is not repeated until the account gets mail again.
@@ -3356,7 +3500,8 @@ fn a_twin_is_not_taken_for_the_copy() {
 /// `UGOT_FROM=5000` starts there, so that several processes can share the work.
 mod walk {
     use super::*;
-    use std::collections::BTreeMap;
+    use sha2::{Digest, Sha256};
+    use std::collections::{BTreeMap, BTreeSet};
     use ugot_mail::health::Pace;
 
     struct Dice(u64);
@@ -3380,32 +3525,73 @@ mod walk {
     #[derive(Default)]
     struct Tally { asked: usize, erased: usize, told: usize, /// Chosen, and nobody else has touched the letter, nor is there one like it. And how many of these are still there.
         free: usize, idle: usize, /// Chosen where only the person did anything, and what of it took two tries.
-        alone: usize, twice: usize, why: BTreeMap<String, usize> }
+        alone: usize, twice: usize, /// Another one went, and all of it is the same.
+        swapped: usize, why: BTreeMap<String, usize> }
 
-    pub const KINDS: [&str; 4] = ["with MOVE", "without MOVE", "Bridge", "JMAP"];
+    /// The one that the person deletes for good, where that can be known, and what became of the telling.
+    struct Chosen { row: i64, mark: String, own: Option<String>, open: bool }
+    /// All there are: the name that only the server knows, where it is, and what is in it.
+    #[derive(serde::Deserialize)]
+    struct Copies { all: Vec<(String, Vec<String>, String)>, died: BTreeMap<String, String> }
+    fn is_bin(place: &str) -> bool { ["Trash", "Junk", "Spam"].contains(&place.rsplit('/').next().unwrap()) }
+
+    /// A label is only on it, and comes off before it goes.
+    fn only_binned(places: &[String]) -> bool { places.iter().all(|p| is_bin(p) || p.starts_with("Labels/")) }
+
+    pub const KINDS: [&str; 5] = ["with MOVE", "without MOVE", "Bridge", "JMAP", "Gmail"];
+    /// The seeds are dealt to the first four, and the others walk the same ones as well.
+    const DEALT: u64 = 4;
     fn storage(kind: usize) -> Value {
-        if kind == 2 { json!({ "INBOX": {}, "": { "separator": "/", "folders": { "Sent": { "special-use": "\\Sent" }, "Trash": { "special-use": "\\Trash" }, "Archive": { "special-use": "\\Archive" }, "Spam": { "special-use": "\\Junk" },
+        if kind == 4 { json!({ "INBOX": {}, "": { "separator": "/", "folders": { "[Gmail]": { "flags": ["\\Noselect"], "folders": { "All Mail": { "special-use": "\\All" }, "Sent Mail": { "special-use": "\\Sent" }, "Trash": { "special-use": "\\Trash" }, "Spam": { "special-use": "\\Junk" } } } } } }) }
+        else if kind == 2 { json!({ "INBOX": {}, "": { "separator": "/", "folders": { "Sent": { "special-use": "\\Sent" }, "Trash": { "special-use": "\\Trash" }, "Archive": { "special-use": "\\Archive" }, "Spam": { "special-use": "\\Junk" },
             "All Mail": { "special-use": "\\All" }, "Folders": { "flags": ["\\Noselect"], "folders": { "Work": {} } }, "Labels": { "flags": ["\\Noselect"], "folders": { "Blue": {} } } } } }) }
         else { with_folders(&[], json!({ "Archive": { "special-use": "\\Archive" }, "Junk": { "special-use": "\\Junk" }, "Work": {} })) }
     }
     fn server(kind: usize) -> Fixture {
         if kind == 3 { return Fixture::jmap(&[]); }
-        let plugins: Vec<&str> = FULL.iter().copied().filter(|p| kind != 1 || *p != "MOVE").collect();
-        Fixture::with(json!({ "plugins": plugins, "storage": storage(kind), "bridge": kind == 2 }))
+        let plugins: Vec<&str> = FULL.iter().copied().filter(|p| kind != 1 || *p != "MOVE").chain(["X-GM-EXT-1", "categories", "labels"].into_iter().filter(|_| kind == 4)).collect();
+        Fixture::with(json!({ "plugins": plugins, "storage": storage(kind), "bridge": kind == 2, "gmail": kind == 4 }))
     }
 
     struct Walk<'a> { a: App, d: Dice, kind: usize, all: BTreeMap<String, Sent>, count: BTreeMap<String, Count>, steps: Vec<String>, events: tokio::sync::broadcast::Receiver<Event>, told: usize, copied: usize, down: bool, /// Another app has just moved this one, and nothing here can know.
-        away: Option<String>, undo: Option<ugot_core::actions::Undo>, /// Only the person does anything, and every answer arrives. Then all that was chosen has to go.
-        alone: bool, again: bool, erased: BTreeMap<String, i64>, tally: &'a mut Tally }
+        away: Option<String>, moved: Option<String>, undo: Option<ugot_core::actions::Undo>, /// Only the person does anything, and every answer arrives. Then all that was chosen has to go.
+        alone: bool, again: bool, erased: BTreeMap<String, i64>, /// Which are old, all copies seen so far with their mark, which of them may go now, which were ever chosen, saved or touched by another app, and are gone.
+        old: usize, seen: BTreeMap<String, String>, may: BTreeSet<String>, ever: BTreeSet<String>, saved: BTreeSet<String>, touched: BTreeSet<String>, gone: BTreeSet<String>, /// Chosen, but nobody can say which one of these it was.
+        any: Vec<String>, absent: Option<String>, known: BTreeMap<i64, String>, /// Those that were in two places, as after a copy whose answer got lost.
+        doubled: BTreeSet<String>, chosen: Vec<Chosen>, untold: Vec<(usize, usize)>, /// Told, when, and not yet known of which.
+        /// Told, when, and whether that was the doubt about a move, which holds as long as there are two.
+        spare: Vec<(usize, bool)>, looks: usize, tally: &'a mut Tally }
     impl Walk<'_> {
         fn call(&self, v: Value) -> Value { self.a.server.call(v) }
-        fn say(&mut self, s: impl Into<String>) { let s = s.into(); if self.kind == 3 { self.call(json!({ "op": "jmapTell", "what": s })); } self.steps.push(s); }
+        fn say(&mut self, s: impl Into<String>) { let s = s.into(); self.call(json!({ "op": if self.kind == 3 { "jmapTell" } else { "tell" }, "what": s })); self.steps.push(s); }
+        fn story(&self) -> Vec<String> { serde_json::from_value(self.call(json!({ "op": if self.kind == 3 { "jmapStory" } else { "story" } }))).unwrap() }
         fn what(&self) -> &'static str { if self.kind == 3 { "jmap" } else { "imap" } }
         fn inbox(&self) -> &'static str { if self.kind == 3 { "Inbox" } else { "INBOX" } }
-        fn junk(&self) -> &'static str { if self.kind == 2 { "Spam" } else { "Junk" } }
-        fn work(&self) -> &'static str { if self.kind == 2 { "Folders/Work" } else { "Work" } }
+        fn junk(&self) -> &'static str { match self.kind { 2 => "Spam", 4 => "[Gmail]/Spam", _ => "Junk" } }
+        fn trash(&self) -> &'static str { if self.kind == 4 { "[Gmail]/Trash" } else { "Trash" } }
+        fn archive(&self) -> &'static str { if self.kind == 4 { "[Gmail]/All Mail" } else { "Archive" } }
+        fn sent(&self) -> &'static str { if self.kind == 4 { "[Gmail]/Sent Mail" } else { "Sent" } }
+        /// Gmail has labels instead, which tests of their own look after.
+        fn work(&self) -> &'static str { match self.kind { 2 => "Folders/Work", 4 => self.archive(), _ => "Work" } }
+        fn copies(&self) -> Copies { let mut c: Copies = serde_json::from_value(self.call(json!({ "op": if self.kind == 3 { "jmapAll" } else { "copies" } }))).unwrap(); if self.kind == 2 { for x in &mut c.all { x.1.retain(|p| p != "All Mail"); } c.all.retain(|x| !x.1.is_empty()); } c }
+        fn mark(&self, raw: &str) -> Option<String> { self.all.keys().find(|m| is(raw, m)).cloned() }
+        /// Which copy on the server each of these is for Ugot, by all the numbers that it ever had.
+        fn whose(&self, ids: &[i64]) -> Vec<Option<String>> {
+            let (s, account) = (&self.a.store, self.a.account);
+            let dirty = s.dirty(account).unwrap();
+            let folders: Vec<(i64, String, Option<u32>)> = s.folders(account).unwrap().into_iter().map(|f| (f.id, f.path, f.uid_validity)).chain(s.user_folders().unwrap().into_iter().map(|f| (f.id, f.path, None))).collect();
+            let placed: Vec<(i64, i64, u32)> = folders.iter().flat_map(|f| s.placed(f.0).unwrap().into_iter().map(|m| (m.id, f.0, m.uid))).chain(dirty.iter().filter_map(|m| Some((m.id, m.folder_id?, m.uid?)))).collect();
+            if self.kind == 3 {
+                let ever: Vec<String> = serde_json::from_value(self.call(json!({ "op": "jmapEver" }))).unwrap();
+                let number = |id: &str| { let h = Sha256::digest(id); u32::from_be_bytes([h[0], h[1], h[2], h[3]]).max(1) };
+                return ids.iter().map(|id| { let n = placed.iter().find(|p| p.0 == *id)?.2; ever.iter().find(|e| number(e) == n).cloned() }).collect();
+            }
+            let at: Vec<String> = ids.iter().map(|id| placed.iter().find(|p| p.0 == *id).and_then(|p| { let f = folders.iter().find(|f| f.0 == p.1)?; let v = f.2.or(dirty.iter().find(|m| m.id == *id).and_then(|m| m.validity))?; Some(format!("{}|{v}|{}", f.1, p.2)) }).unwrap_or_default()).collect();
+            serde_json::from_value(self.call(json!({ "op": "whose", "places": at }))).unwrap()
+        }
         /// Every message on the server, and where it is.
-        fn there(&self) -> Vec<(Vec<String>, String)> { serde_json::from_value(self.call(json!({ "op": if self.kind == 3 { "jmapEverything" } else { "everything" } }))).unwrap() }
+        fn everything(&self) -> Vec<(Vec<String>, String)> { serde_json::from_value(self.call(json!({ "op": if self.kind == 3 { "jmapEverything" } else { "everything" } }))).unwrap() }
+        fn there(&self) -> Vec<(Vec<String>, String)> { if self.kind == 4 { self.copies().all.into_iter().map(|x| (x.1, x.2)).collect() } else { self.everything() } }
         /// How many there are with this mark. What Bridge shows in All Mail and under a label is the same message once more.
         fn left(there: &[(Vec<String>, String)], mark: &str) -> usize {
             let all: Vec<&str> = there.iter().filter(|x| x.0 != ["All Mail"] && is(&x.1, mark)).map(|x| x.0[0].as_str()).collect();
@@ -3420,8 +3606,9 @@ mod walk {
             // Exact duplicates are messages of their own for Proton.
             let own = if self.kind == 2 { format!("X-Pm-Internal-Id: {}{}==\r\n", m.mark, c.came) } else { String::new() };
             let raw = format!("From: Ana <ana@people.dev>\r\nTo: Jay <me@test.dev>\r\nSubject: {}\r\n{id}Date: {}\r\n{own}Content-Type: text/plain\r\n\r\n{}", m.subject, m.date, body(&m.mark));
+            let date = m.date.clone();
             self.all.insert(m.mark.clone(), m);
-            if self.kind == 3 { self.call(json!({ "op": "jmapAdd", "raw": raw, "to": place })); } else { self.call(json!({ "op": "append", "path": place, "raw": raw })); }
+            if self.kind == 3 { self.call(json!({ "op": "jmapAdd", "raw": raw, "to": place })); } else { self.call(json!({ "op": "append", "path": place, "raw": raw, "date": date })); }
         }
         fn view(&self, v: View) -> Vec<ThreadSummary> { self.a.view(v) }
         fn act(&mut self, name: &str, action: Action, t: &ThreadSummary) -> ugot_core::actions::Undo { self.say(format!("{name} {}", t.subject)); self.a.store.act(action, &[t.id]).unwrap() }
@@ -3431,36 +3618,63 @@ mod walk {
             let there = self.there();
             // Where Ugot has not told the server yet that it was thrown away, what was chosen is that one.
             let waits: Vec<i64> = self.a.store.dirty(self.a.account).unwrap().into_iter().map(|d| d.id).collect();
+            let (whose, copies) = (self.whose(ids), self.copies());
             let shown: Vec<(i64, String)> = ids.iter().filter_map(|id| Some((*id, self.a.store.message(*id).unwrap()?.text))).collect();
             self.a.store.purge(ids).unwrap();
+            // Of a bin that was never read Ugot notes only with this how it is numbered.
+            let after = self.whose(ids);
+            let whose: Vec<Option<String>> = whose.into_iter().zip(after).map(|(before, after)| before.or(after)).collect();
             for (id, text) in shown {
                 // It had just left the bin, so nothing was done.
                 if self.a.store.message(id).unwrap().is_some_and(|m| m.role != Role::Gone) { continue; }
                 let mark = self.all.keys().find(|m| text.contains(*m)).unwrap().clone();
-                self.say(format!("erase {mark}"));
                 self.erased.insert(mark.clone(), id);
                 let c = self.count.get_mut(&mark).unwrap();
                 c.asked += 1;
                 self.tally.asked += 1;
+                // Ugot may have lost its number, as after a move whose answer never came. If there is only one with this text, it is that one.
+                // With new numbers one with the same id and another text may be under its number until all of it was read. That one was not chosen.
+                let known = whose[ids.iter().position(|i| *i == id).unwrap()].clone().filter(|o| copies.all.iter().all(|x| x.0 != *o || is(&x.2, &mark)));
+                let waiting = waits.contains(&id);
+                // What it was before still holds if it is where Ugot shows it. If not, Ugot has found another one in the bin.
+                let known = known.or(self.known.get(&id).filter(|o| copies.all.iter().any(|x| x.0 == **o && (waiting || only_binned(&x.1)))).cloned());
+                let all: Vec<_> = copies.all.iter().filter(|x| is(&x.2, &mark)).collect();
+                let own = known.clone().or(match &all[..] { [one] => Some(one.0.clone()), _ => None });
+                self.say(format!("erase {mark}: {known:?}, waiting {waiting}, saved meanwhile {:?}, there {:?}", self.absent, all.iter().map(|x| (&x.0, &x.1)).collect::<Vec<_>>()));
+                match &own {
+                    // In a bin and nowhere else, or on its way there, and no other app has taken it since. Otherwise it may not go, unless that app throws it away again.
+                    Some(o) => {
+                        self.ever.insert(o.clone());
+                        if copies.all.iter().find(|x| x.0 == *o).is_some_and(|x| only_binned(&x.1) || waiting && self.absent.as_ref() != Some(o)) { self.may.insert(o.clone()); self.saved.remove(o); }
+                    }
+                    None => if waiting && self.away.as_ref() != Some(&mark) || copies.all.iter().any(|x| is(&x.2, &mark) && only_binned(&x.1)) { self.any.push(mark.clone()); }
+                }
+                // Back already, and chosen once more before the person was told: one word is enough.
+                for c in self.chosen.iter_mut().filter(|c| c.row == id) { c.open = false; }
+                let chosen = &self.chosen;
+                self.untold.retain(|u| chosen[u.0].row != id);
+                self.chosen.push(Chosen { row: id, mark: mark.clone(), own, open: true });
+                let c = self.count.get_mut(&mark).unwrap();
                 // Saved by another app before, and Ugot only does not know yet: that counts more.
-                let bins = there.iter().any(|x| is(&x.1, &mark) && x.0.iter().any(|b| ["Trash", "Junk", "Spam"].contains(&b.as_str())));
+                let bins = there.iter().any(|x| is(&x.1, &mark) && x.0.iter().any(|b| is_bin(b)));
                 if c.saved == 0 || bins || waits.contains(&id) && self.away.as_ref() != Some(&mark) { (c.may_go, c.saved) = (c.may_go + 1, c.saved.saturating_sub(1)); }
             }
         }
         /// Another app takes one out of a bin, or with JMAP only puts it into a folder as well. Then nobody has chosen it any more. Tells where to.
         fn rescue(&mut self) -> Option<&'static str> {
-            let from = if self.d.one_in(5) { self.junk() } else { "Trash" };
+            let from = if self.d.one_in(5) { self.junk() } else { self.trash() };
             self.other_app(from, None)
         }
         /// Another app moves one, or makes a copy, which then is one more.
         fn other_app(&mut self, from: &'static str, which: Option<&str>) -> Option<&'static str> {
             let marks: Vec<String> = self.marks_in(from).into_iter().filter(|m| which.is_none_or(|w| w == m)).collect();
             let m = self.d.of(&marks)?.clone();
-            let places = if from == self.inbox() { vec!["Archive", self.work(), "Trash"] } else { vec![self.inbox(), self.inbox(), "Archive", self.work(), "Sent"] };
+            let places = if from == self.inbox() { vec![self.archive(), self.work(), self.trash()] } else { vec![self.inbox(), self.inbox(), self.archive(), self.work(), self.sent()] };
             let to = *self.d.of(&places).unwrap();
             if self.kind < 2 && from == self.inbox() && self.d.one_in(2) {
                 if self.call(json!({ "op": "shift", "path": from, "has": body(&m), "to": to, "copy": true })) != true { return None; }
                 self.count.get_mut(&m).unwrap().came += 1;
+                self.see();
                 self.say(format!("another copy of {m} from {from} to {to}"));
                 return Some(to);
             }
@@ -3471,11 +3685,16 @@ mod walk {
             if (!self.down || self.a.store.copying(self.a.account).next.is_some()) && !self.a.clean() { self.copied += 1; }
             let done = if self.kind == 3 { self.call(json!({ "op": "jmapShift", "from": from, "has": body(&m), "to": to, "both": both })) } else { self.call(json!({ "op": "shift", "path": from, "has": body(&m), "to": to })) };
             if done != true { return None; }
+            let own: String = serde_json::from_value(self.call(json!({ "op": if self.kind == 3 { "jmapShifted" } else { "shifted" } }))).unwrap();
+            self.touched.insert(own.clone());
+            if to != self.trash() { self.may.remove(&own); self.saved.insert(own.clone()); } else { self.saved.remove(&own); if self.ever.contains(&own) { self.may.insert(own.clone()); } }
+            self.say(format!("that was {own}"));
+            self.moved = Some(own);
             // Thrown away there is not saved, and what was saved before is not saved twice, also when the person has thrown it into the junk in between.
             // No more are saved than there are outside the bins.
-            let out = self.there().iter().filter(|x| is(&x.1, &m) && x.0.iter().any(|b| !["Trash", "Junk", "Spam", "All Mail"].contains(&b.as_str()) && !b.starts_with("Labels/"))).count();
+            let out = self.there().iter().filter(|x| is(&x.1, &m) && x.0.iter().any(|b| !is_bin(b) && b != "All Mail" && !b.starts_with("Labels/"))).count();
             let c = self.count.get_mut(&m).unwrap();
-            if to != "Trash" { c.saved = (c.saved + 1).min(out.max(c.saved)); }
+            if !is_bin(to) { c.saved = (c.saved + 1).min(out.max(c.saved)); }
             // Saved, and then thrown away once more by the other app: that is its own decision, and what the person chose holds again.
             else if c.moved + c.asked > 0 { self.copied += 1; (c.saved, c.may_go) = (c.saved.saturating_sub(1), (c.may_go + 1).min(c.asked)); }
             c.moved += 1;
@@ -3529,7 +3748,7 @@ mod walk {
             if self.kind == 3 { let set = if self.d.one_in(2) { json!({ "lose": true }) } else { json!({ "loseAt": 1, "loseAfter": 0 }) }; self.say(format!("{set}")); self.call(json!({ "op": "jmapSet", "set": set })); }
             else { let answer = *self.d.of(&["CUT DOWN", "CUT AFTER DOWN"]).unwrap(); self.say(answer); self.call(json!({ "op": "refuse", "path": "INBOX", "command": "UID (MOVE|COPY)", "answer": answer })); }
             let what = *self.d.of(&[Action::Trash, Action::Trash, Action::Archive, Action::Spam]).unwrap();
-            let filed = |w: &Self| { let there = w.there(); (there.iter().filter(|x| x.0.iter().any(|b| b == "Archive") && is(&x.1, &mark)).count(), Self::left(&there, &mark)) };
+            let filed = |w: &Self| { let there = w.there(); (there.iter().filter(|x| x.0.iter().any(|b| b == w.archive()) && is(&x.1, &mark)).count(), Self::left(&there, &mark)) };
             let was = filed(self);
             let undo = self.act("halfway", what, t);
             let cuts = |w: &Self| if w.kind == 3 { json!(0) } else { w.call(json!({ "op": "cuts" })) };
@@ -3546,7 +3765,11 @@ mod walk {
             // one that another app takes out of the inbox now is the other. A copy whose original still waits is one more, and says nothing.
             let through = filed(self) == (was.0 + 1, was.1);
             let from = self.inbox();
-            if self.d.next(3) > 0 && self.other_app(from, Some(&mark)).is_some_and(|to| to != "Trash") && !self.marks_in(from).contains(&mark) && !through { self.away = Some(mark); }
+            if self.d.next(3) > 0 && self.other_app(from, Some(&mark)).is_some_and(|to| !is_bin(to)) {
+                // Which one that was is known now. Ugot cannot know that it has gone.
+                self.absent = self.moved.clone();
+                if !self.marks_in(from).contains(&mark) && !through { self.away = Some(mark); }
+            }
             match self.d.next(3) {
                 0 => { self.a.store.undo(&undo).unwrap(); self.say("undo"); }
                 1 => {
@@ -3556,7 +3779,7 @@ mod walk {
                 }
                 _ => {}
             }
-            self.away = None;
+            (self.away, self.absent) = (None, None);
             if self.d.next(3) > 0 { self.gate(false); }
         }
 
@@ -3592,21 +3815,21 @@ mod walk {
                     if ids.is_empty() { return; }
                     let (quiet, saved) = (self.d.next(3) > 0, self.d.next(3) > 0);
                     let lost = self.d.one_in(5);
-                    if lost || self.d.one_in(3) { let text = self.a.store.message(ids[0]).unwrap().map(|m| m.text).unwrap_or_default(); let mark = self.all.keys().find(|m| text.contains(*m)).cloned(); self.twin(mark, "Trash", lost); }
+                    if lost || self.d.one_in(3) { let text = self.a.store.message(ids[0]).unwrap().map(|m| m.text).unwrap_or_default(); let mark = self.all.keys().find(|m| text.contains(*m)).cloned(); let trash = self.trash(); self.twin(mark, trash, lost); }
                     // The answer gets lost, and there is one more that is exactly the same.
-                    if lost && self.kind != 3 { self.call(json!({ "op": "refuse", "path": "Trash", "command": "UID EXPUNGE", "answer": "CUT AFTER" })); self.say("CUT AFTER UID EXPUNGE in Trash"); } else if lost || self.d.one_in(3) { self.fault(true); }
+                    if lost && self.kind != 3 { self.call(json!({ "op": "refuse", "path": self.trash(), "command": "UID EXPUNGE", "answer": "CUT AFTER" })); self.say("CUT AFTER UID EXPUNGE in Trash"); } else if lost || self.d.one_in(3) { self.fault(true); }
                     if quiet { self.gate(true); }
                     self.erase(&ids);
                     let mut anew = false;
                     if saved { if let Some(to) = self.rescue() { if self.d.next(3) > 0 { self.renumber(to); anew = true; } } }
                     // Both at once is what makes Ugot find it again in the other folder.
-                    if quiet { if self.d.next(4) < if anew { 3 } else { 1 } { self.renumber("Trash"); } self.gate(false); }
+                    if quiet { if self.d.next(4) < if anew { 3 } else { 1 } { let trash = self.trash(); self.renumber(trash); } self.gate(false); }
                 },
                 13 => if let Some(u) = self.undo.take() { self.a.store.undo(&u).unwrap(); self.say("undo"); },
                 14 => if let Some((v, t)) = self.d.of(&binned).cloned() { self.act("restore", if v == View::Trash { Action::Restore } else { Action::NotSpam }, &t); },
                 15 | 16 => if let Some(to) = self.rescue() { if self.d.one_in(2) { self.renumber(to); } },
-                17 | 18 => { let place = *self.d.of(&[self.inbox(), "Trash", "Archive"]).unwrap(); self.twin(None, place, false); }
-                19 => { let place = *self.d.of(&[self.inbox(), "Trash", "Archive", self.work()]).unwrap(); self.renumber(place); }
+                17 | 18 => { let place = *self.d.of(&[self.inbox(), self.trash(), self.archive()]).unwrap(); self.twin(None, place, false); }
+                19 => { let place = *self.d.of(&[self.inbox(), self.trash(), self.archive(), self.work()]).unwrap(); self.renumber(place); }
                 20 => self.fault(false),
                 // While something is under way, here or not.
                 23..=25 => { let from = self.inbox(); if let Some(to) = self.other_app(from, None) { if self.d.one_in(4) { self.renumber(to); } } }
@@ -3620,10 +3843,56 @@ mod walk {
                 _ => { self.a.engine.shutdown(); self.a.engine = start(&self.a.store, &self.a.secrets, &self.a.server); self.say("restart"); }
             }
         }
+        /// The person is told of so many. That is of those which came back just now.
+        fn pay(&mut self, n: usize, doubt: bool) { let now = self.looks; for _ in 0..n { if let Some(i) = self.untold.iter().position(|u| u.1 + 1 >= now) { self.untold.remove(i); } else { self.spare.push((now, doubt)); } } }
+        /// What is there now, by the names that only the server knows. Which one each row is stays known when Ugot loses its number, as with a move whose
+        /// answer never came: it is moved, and keeps its name.
+        fn see(&mut self) -> Copies {
+            let ids: Vec<i64> = everywhere(&self.a).into_iter().map(|m| m.id).collect();
+            let (whose, c) = (self.whose(&ids), self.copies());
+            for (id, own) in ids.iter().zip(whose) { if let Some(own) = own.filter(|o| self.a.store.message(*id).unwrap().is_none_or(|m| c.all.iter().all(|x| x.0 != *o || self.all.keys().find(|k| m.text.contains(*k)).is_none_or(|k| is(&x.2, k))))) { self.known.insert(*id, own); } }
+            for x in &c.all { if self.kind != 3 && x.1.iter().filter(|p| !p.starts_with("Labels/") && !p.ends_with("/All Mail")).count() > 1 { self.doubled.insert(x.0.clone()); } if !self.seen.contains_key(&x.0) { if let Some(m) = self.mark(&x.2) { self.seen.insert(x.0.clone(), m); } } } c }
+        /// Each one that is gone: was it chosen? And each one that was chosen and did not go: was the person told?
+        fn judge(&mut self, settled: bool) -> Result<(), String> {
+            // First here, then there: what Ugot has erased since is no longer there then.
+            let roles: Vec<Option<Role>> = self.chosen.iter().map(|c| self.a.store.message(c.row).unwrap().map(|m| m.role)).collect();
+            let now = self.see();
+            let here: BTreeMap<&str, &Vec<String>> = now.all.iter().map(|x| (x.0.as_str(), &x.1)).collect();
+            let mut wrong = vec![];
+            for (own, mark) in &self.seen {
+                if here.contains_key(own.as_str()) || !self.gone.insert(own.clone()) { continue; }
+                let from = now.died.get(own).map_or("nowhere", String::as_str);
+                if self.may.remove(own) { continue; }
+                // Exactly the same letter was chosen, which is still there. Nobody could tell which is which, and nothing is lost.
+                let same = self.may.iter().find(|o| self.seen[*o] == *mark && here.contains_key(o.as_str())).cloned();
+                if let Some(o) = same.filter(|_| is_bin(from) && !self.saved.contains(own)) { self.may.remove(&o); self.ever.remove(&o); self.tally.swapped += 1; continue; }
+                if is_bin(from) && !self.saved.contains(own) { if let Some(i) = self.any.iter().position(|m| m == mark) { self.any.remove(i); continue; } }
+                wrong.push(format!("{own} with {mark}, erased from {from}, {}", if self.saved.contains(own) { "which another app had saved" } else if self.ever.contains(own) { "chosen before" } else { "never chosen" }));
+            }
+            if !wrong.is_empty() { return Err(format!("this copy is gone, and nobody chose it: {wrong:?}")); }
+            // First those that nobody else touched. For them there has to be a word, see `end`.
+            let touched: Vec<bool> = self.chosen.iter().map(|c| self.seen.iter().any(|(o, m)| *m == c.mark && self.touched.contains(o))).collect();
+            let mut order: Vec<_> = self.chosen.iter_mut().enumerate().filter(|c| c.1.open).collect();
+            order.sort_by_key(|c| touched[c.0]);
+            for (i, c) in order {
+                let role = roles[i];
+                if role == Some(Role::Gone) { continue; }
+                c.open = false;
+                let there = match &c.own { Some(o) => here.contains_key(o.as_str()) && self.ever.contains(o), None => role.is_some() };
+                self.steps.push(format!("look {}: {} as {:?} is {role:?}, still there: {there}", self.looks, c.mark, c.own));
+                if there { let fits = |f: &dyn Fn(&(usize, bool)) -> bool| self.spare.iter().position(f);
+                    let now = self.looks;
+                    if let Some(n) = fits(&|s| s.1 && c.own.as_ref().is_some_and(|o| self.doubled.contains(o))).or(fits(&|s| !s.1 && s.0 + 1 >= now)).or(fits(&|s| s.0 + 1 >= now)) { self.spare.remove(n); } else if !touched[i] { self.untold.push((i, self.looks)); } }
+            }
+            if settled { self.may.clear(); self.any.clear(); self.saved.clear(); }
+            Ok(())
+        }
         /// Whether something is gone that nobody has chosen. When nothing waits any more, all that was chosen is settled.
         fn look(&mut self) -> Result<(), String> {
-            while let Ok(e) = self.events.try_recv() { if let Event::Refused { text, .. } = e { *self.tally.why.entry(text.rsplit(": ").next().unwrap().into()).or_default() += 1; self.told += text.split(' ').find_map(|w| w.parse::<usize>().ok()).unwrap_or(1); self.say(format!("told: {text}")); } }
+            while let Ok(e) = self.events.try_recv() { if let Event::Refused { text, .. } = e { *self.tally.why.entry(text.rsplit(": ").next().unwrap().into()).or_default() += 1; let n = text.split(' ').find_map(|w| w.parse::<usize>().ok()).unwrap_or(1); self.told += n; self.pay(n, text.contains("not certain")); self.say(format!("told at look {}: {text}", self.looks)); } }
+            self.looks += 1;
             let settled = self.a.clean();
+            self.judge(settled)?;
             let there = self.there();
             let mut missing = vec![];
             for (mark, c) in &mut self.count {
@@ -3632,6 +3901,12 @@ mod walk {
                 if settled { (c.may_go, c.saved) = (c.came.saturating_sub(left), 0); }
             }
             if missing.is_empty() { Ok(()) } else { Err(format!("gone, and nobody chose it: {missing:?}")) }
+        }
+        /// What is on the server is shown here too, whatever its date. Of letters with one id only one is, and when the person deletes that for good, the others are not looked for.
+        fn shown(&self) -> Result<(), String> {
+            let texts: Vec<String> = everywhere(&self.a).into_iter().map(|m| m.text).collect();
+            let hidden: Vec<String> = self.copies().all.iter().filter_map(|x| Some((self.mark(&x.2)?, &x.1))).filter(|(m, _)| { let id = self.all[m].id; id.is_some() && self.all.values().filter(|s| s.id == id).count() == 1 && !self.chosen.iter().any(|c| c.mark == *m) && !texts.iter().any(|t| t.contains(m.as_str())) }).map(|(m, at)| format!("{m} in {at:?}")).collect();
+            if hidden.is_empty() { Ok(()) } else { Err(format!("on the server, but Ugot does not show it: {hidden:?}")) }
         }
         fn end(&mut self) -> Result<(), String> {
             self.calm();
@@ -3649,6 +3924,11 @@ mod walk {
                 std::thread::sleep(Duration::from_millis(40));
             }
             self.look()?;
+            // Told right after it is back in its place.
+            if !self.untold.is_empty() { std::thread::sleep(Duration::from_millis(30)); self.look()?; }
+            let silent: Vec<String> = self.untold.iter().map(|u| &self.chosen[u.0]).filter(|c| !self.seen.iter().any(|(o, m)| *m == c.mark && self.touched.contains(o))).map(|c| format!("{} as {:?}, now {:?}", c.mark, c.own, self.a.store.message(c.row).unwrap().map(|m| m.role))).collect();
+            if !silent.is_empty() { return Err(format!("chosen, not gone, untouched by anybody, and the person was not told of this one: {silent:?}")); }
+            self.shown()?;
             let there = self.there();
             // Without an id nobody can find what another app has saved. It is shown again as new mail, and that has to do.
             let kept: Vec<(String, usize)> = self.count.iter().filter(|(m, c)| self.all[*m].id.is_some() || c.moved == 0).map(|(m, c)| { let left = Self::left(&there, m); (m.clone(), c.asked.saturating_sub(c.came.saturating_sub(left)).min(left)) }).filter(|x| x.1 > 0).collect();
@@ -3693,7 +3973,7 @@ mod walk {
         Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace, ..server.services() }).unwrap()
     }
 
-    fn walk(server: &Arc<Fixture>, seed: u64, kind: usize, tally: &mut Tally) -> Result<(), String> {
+    fn begin<'a>(server: &Arc<Fixture>, seed: u64, kind: usize, tally: &'a mut Tally) -> (Walk<'a>, u64, u64) {
         server.call(json!({ "op": "gate", "what": if kind == 3 { "jmap" } else { "imap" }, "mode": "ok" }));
         server.call(json!({ "op": "clear" }));
         // Answers as slow as they come, less so for IMAP, which asks many times as often, and connecting like Windows, whatever this runs on. Dice of its own, so the steps of a seed stay as they were.
@@ -3707,9 +3987,14 @@ mod walk {
         let account = block_on(engine.add_account(login("testpass", if kind == 3 { server.jmap_settings() } else { server.settings() }))).unwrap().id;
         let a = App { engine, store, secrets, account, server: server.clone() };
         a.until("the first sync", |a| a.status() == AccountStatus::Ok);
-        let mut w = Walk { a, d: Dice(seed), kind, all: BTreeMap::new(), count: BTreeMap::new(), steps: vec![], events, told: 0, copied: 0, down: false, away: None, undo: None, alone: (seed / KINDS.len() as u64) % 5 == 1 || number("UGOT_ALONE").is_some(), again: false, erased: BTreeMap::new(), tally };
-        for i in 0..4 { let m = Sent { id: (kind == 2 || i != 3).then_some(i), subject: format!("Letter {i}"), date: date(1.0 + i as f64), mark: format!("mark{i}x") }; let inbox = w.inbox(); w.put(inbox, m); }
+        let mut w = Walk { a, d: Dice(seed), kind, all: BTreeMap::new(), count: BTreeMap::new(), steps: vec![], events, told: 0, copied: 0, down: false, away: None, undo: None, alone: (seed / DEALT) % 5 == 1 || number("UGOT_ALONE").is_some(), again: false, erased: BTreeMap::new(), old: if ONCE_WRONG.contains(&seed) { 4 } else { line.next(8) }, seen: BTreeMap::new(), may: BTreeSet::new(), ever: BTreeSet::new(), saved: BTreeSet::new(), touched: BTreeSet::new(), gone: BTreeSet::new(), any: vec![], absent: None, moved: None, known: BTreeMap::new(), doubled: BTreeSet::new(), chosen: vec![], untold: vec![], spare: vec![], looks: 0, tally };
+        for i in 0..4 { let m = Sent { id: (kind == 2 || i != 3).then_some(i), subject: format!("Letter {i}"), date: date(1.0 + i as f64 + if i == w.old { 960.0 } else { 0.0 }), mark: format!("mark{i}x") }; let inbox = w.inbox(); w.put(inbox, m); }
         w.a.until("the first mail", |a| { a.again(); a.view(View::Inbox).len() == 4 });
+        w.see();
+        (w, slow, again)
+    }
+    fn walk(server: &Arc<Fixture>, seed: u64, kind: usize, tally: &mut Tally) -> Result<(), String> {
+        let (mut w, slow, again) = begin(server, seed, kind, tally);
         let r = (0..STEPS).try_for_each(|_| {
             w.step();
             // Sometimes the next thing happens before the server has heard of this one.
@@ -3721,7 +4006,53 @@ mod walk {
             } }
             w.look()
         }).and_then(|()| w.end());
-        r.map_err(|e| format!("seed {seed}, server {}: {e}\nline: slow {slow}, again {again}\nthere: {:?}\nsteps: {:#?}\nlog: {:#?}", KINDS[kind], w.there().iter().map(|x| (x.0.join(","), x.1.rsplit(' ').next().unwrap_or_default().to_string())).collect::<Vec<_>>(), w.steps, if kind == 3 { serde_json::from_value(w.call(json!({ "op": "jmapStory" }))).unwrap() } else { w.a.server.log() }.into_iter().rev().take(number("UGOT_LOG").unwrap_or(80) as usize).rev().collect::<Vec<_>>()))
+        r.map_err(|e| format!("seed {seed}, server {}: {e}\nline: slow {slow}, again {again}\nthere: {:?}\nsteps: {:#?}\nnumbers here: {:?}\nall that was asked: {:#?}", KINDS[kind], w.there().iter().map(|x| (x.0.join(","), x.1.rsplit(' ').next().unwrap_or_default().to_string())).collect::<Vec<_>>(), w.steps, w.known, w.story()))
+    }
+    /// Another app files one in the archive. After that the person throws it away, and deletes it for good while Ugot does not know its new number: many servers
+    /// do not tell it, so it is looked for when it is needed. There is only one, and what the person did came last, so it may go. The walk took it for
+    /// one that the other app had saved (seeds 240 and 308 with Gmail), unless there was a moment of rest in between.
+    #[test]
+    fn what_was_saved_and_then_thrown_away_again_is_chosen() {
+        let (server, mut tally) = (Arc::new(server(4)), Tally::default());
+        let mut w = begin(&server, 0, 4, &mut tally).0;
+        w.d = Dice((0..).find(|n| { let mut d = Dice(*n); (d.next(1), d.next(3)) == (0, 0) }).unwrap());
+        assert_eq!(w.other_app("INBOX", Some("mark2x")), Some("[Gmail]/All Mail"));
+        w.a.again();
+        let t = w.view(View::Archive).into_iter().find(|t| t.subject == "Letter 2").unwrap();
+        let id = w.a.messages(t.id)[0].id;
+        w.act("trash", Action::Trash, &t);
+        w.a.until("the bin", |a| a.clean());
+        w.gate(true);
+        assert_eq!((w.whose(&[id]), w.saved.len()), (vec![None], 1), "{:#?}", w.story());
+        w.erase(&[id]);
+        w.gate(false);
+        let r = w.end();
+        assert!(r.is_ok() && w.copies().died.values().any(|p| p == "[Gmail]/Trash"), "{r:?}\n{:#?}\n{:#?}", w.steps, w.story());
+    }
+    /// Two copies are the same in everything. The person throws the letter away, and another app is faster with the one that Ugot shows, so Ugot takes the other
+    /// one to the bin and shows that. Deleted for good, that one goes, also when the other app then takes the first out again. The walk had not noticed the change (seed 240).
+    #[test]
+    fn of_two_alike_the_one_that_is_shown_goes() {
+        let (server, mut tally) = (Arc::new(server(0)), Tally::default());
+        let mut w = begin(&server, 0, 0, &mut tally).0;
+        let (t, first) = (w.view(View::Inbox).into_iter().find(|t| t.subject == "Letter 0").unwrap(), w.known.values().next().unwrap().clone());
+        w.gate(true);
+        w.act("trash", Action::Trash, &t);
+        w.twin(Some("mark0x".into()), "Archive", true);
+        w.d = Dice((0..).find(|n| { let mut d = Dice(*n); (d.next(1), d.next(3), d.next(2)) == (0, 2, 1) }).unwrap());
+        assert_eq!((w.other_app("INBOX", Some("mark0x")), w.moved.clone()), (Some("Trash"), Some(first.clone())));
+        w.call(json!({ "op": "renumber", "path": "Trash" }));
+        w.gate(false);
+        w.a.until("both in the bin", |a| a.clean() && a.server.ids("Trash").len() == 2);
+        w.look().unwrap();
+        w.gate(true);
+        let id = w.a.store.discarded(View::Trash, None, None).unwrap().0;
+        w.erase(&id);
+        assert!(w.chosen[0].own.as_ref().is_some_and(|o| *o != first), "{:#?}", w.steps);
+        w.gate(false);
+        w.a.until("one gone", |a| a.server.ids("Trash").len() == 1);
+        let r = w.end();
+        assert!(r.is_ok() && w.copies().all.iter().any(|x| x.0 == first), "{r:?}\n{:#?}\n{:#?}", w.steps, w.story());
     }
     const STEPS: usize = 16;
     fn number(name: &str) -> Option<u64> { std::env::var(name).ok()?.parse().ok() }
@@ -3729,11 +4060,11 @@ mod walk {
     #[test]
     fn nothing_is_erased_that_nobody_chose() {
         let from = number("UGOT_FROM").unwrap_or(0);
-        let seeds: Vec<u64> = match number("UGOT_SEED") { Some(s) => vec![s], None => (from..=from + number("UGOT_SEEDS").unwrap_or(SEEDS)).chain(ONCE_WRONG).collect() };
+        let seeds: Vec<u64> = match number("UGOT_SEED") { Some(s) => vec![s], None => (from..=from + number("UGOT_SEEDS").unwrap_or(SEEDS)).chain(ONCE_WRONG).chain(WRONG_LATER).collect() };
         // One kind alone, with everybody at it.
         let only = number("UGOT_KIND").map(|k| k as usize % KINDS.len());
         // Seed 0 is the fixed one, and one alone is walked too with every kind of server.
-        let work: Vec<Vec<u64>> = (0..KINDS.len()).map(|k| seeds.iter().copied().filter(|s| seeds.len() == 1 || *s == 0 || *s % KINDS.len() as u64 == k as u64).collect()).collect();
+        let work: Vec<Vec<u64>> = (0..KINDS.len()).map(|k| seeds.iter().copied().filter(|s| seeds.len() == 1 || *s == 0 || *s % DEALT == k as u64 % DEALT).collect()).collect();
         let (next, sum, bad) = (Mutex::new([0usize; KINDS.len()]), Mutex::new([(); KINDS.len()].map(|()| Tally::default())), Mutex::new(vec![]));
         std::thread::scope(|s| for worker in 0..16 { let (next, sum, bad, work) = (&next, &sum, &bad, &work); s.spawn(move || {
             let kind = only.unwrap_or(worker % KINDS.len());
@@ -3744,20 +4075,140 @@ mod walk {
                 let mut t = Tally::default();
                 if let Err(e) = walk(&server, seed, kind, &mut t) { bad.lock().unwrap().push(e); }
                 let sum = &mut sum.lock().unwrap()[kind];
-                (sum.asked, sum.erased, sum.told, sum.idle, sum.free, sum.alone, sum.twice) = (sum.asked + t.asked, sum.erased + t.erased, sum.told + t.told, sum.idle + t.idle, sum.free + t.free, sum.alone + t.alone, sum.twice + t.twice);
+                (sum.asked, sum.erased, sum.told, sum.idle, sum.free, sum.alone, sum.swapped, sum.twice) = (sum.asked + t.asked, sum.erased + t.erased, sum.told + t.told, sum.idle + t.idle, sum.free + t.free, sum.alone + t.alone, sum.swapped + t.swapped, sum.twice + t.twice);
                 for (w, n) in t.why { *sum.why.entry(w).or_default() += n; }
             }
         }); });
         let (sum, bad) = (sum.into_inner().unwrap(), bad.into_inner().unwrap());
-        for (k, t) in sum.iter().enumerate() { eprintln!("{}: {} walks, {} chosen, {} of them erased, {} still there; {} chosen with nobody else about, {} of them twice; of {} touched by nobody else {} are still there; told: {:?}", KINDS[k], work[k].len(), t.asked, t.erased, t.told, t.alone, t.twice, t.free, t.idle, t.why); }
+        for (k, t) in sum.iter().enumerate() { eprintln!("{}: {} walks, {} chosen, {} of them erased, {} still there; {} chosen with nobody else about, {} of them twice; of {} touched by nobody else {} are still there; {} where another one went that is just the same; told: {:?}", KINDS[k], work[k].len(), t.asked, t.erased, t.told, t.alone, t.twice, t.free, t.idle, t.swapped, t.why); }
         assert!(bad.is_empty(), "{} of {} walks went wrong: {:?}\n{}", bad.len(), work.iter().map(Vec::len).sum::<usize>(), bad.iter().map(|b| b.lines().next().unwrap().chars().take(160).collect::<String>()).collect::<Vec<_>>(), bad[..bad.len().min(20)].join("\n"));
         for (k, t) in sum.iter().enumerate() { assert!(seeds.len() < 100 || only.is_some_and(|o| o != k) || t.erased * 3 > t.asked, "it does not erase what was chosen"); }
         // Where nobody else does anything and all answers arrive, all of it goes, or that walk has failed already. Nearly always at once.
         for t in &sum { assert!(t.alone < 40 || t.twice * 20 <= t.alone, "{} of {} had to be deleted twice", t.twice, t.alone); }
     }
+    /// POP. What is here is all there is: the server may not have it any more, and what was sent never was anywhere else. So whatever was shown once stays, with
+    /// its text and its file, until the person deletes that one for good.
+    #[test]
+    fn pop_nothing_here_goes_that_nobody_chose() {
+        let from = number("UGOT_FROM").unwrap_or(0);
+        let seeds: Vec<u64> = match number("UGOT_SEED") { Some(s) => vec![s], None => (from..from + number("UGOT_SEEDS").unwrap_or(SEEDS / 2)).collect() };
+        let (next, bad, sum) = (Mutex::new(0), Mutex::new(vec![]), Mutex::new([0usize; 3]));
+        std::thread::scope(|s| for _ in 0..6 { s.spawn(|| {
+            let server = Arc::new(Fixture::pop(&[]));
+            loop {
+                let n = { let mut n = next.lock().unwrap(); *n += 1; *n - 1 };
+                let Some(&seed) = seeds.get(n) else { break };
+                match pop_walk(&server, seed) { Ok(n) => { let mut s = sum.lock().unwrap(); for (s, n) in s.iter_mut().zip(n) { *s += n; } } Err(e) => bad.lock().unwrap().push(e) }
+            }
+        }); });
+        let (bad, sum) = (bad.into_inner().unwrap(), sum.into_inner().unwrap());
+        eprintln!("POP: {} walks, {} letters, {} deleted for good, {} came back after the server gave new names", seeds.len(), sum[0], sum[1], sum[2]);
+        assert!(bad.is_empty(), "{} of {} walks went wrong\n{}", bad.len(), seeds.len(), bad[..bad.len().min(10)].join("\n"));
+    }
+    /// Every message that is shown anywhere. A conversation shows what is in a bin only there.
+    fn everywhere(a: &App) -> Vec<Message> {
+        let own = a.store.user_folders().unwrap().into_iter().flat_map(|f| a.store.threads(&ThreadQuery { folder: Some(f.id), ..ThreadQuery::new(View::Inbox) }).unwrap().threads).map(|t| (t.id, View::Archive));
+        let views = [View::Inbox, View::Archive, View::Sent, View::Trash, View::Spam].into_iter().flat_map(|v| a.view(v).into_iter().map(move |t| (t.id, v)));
+        let mut all: BTreeMap<i64, Message> = BTreeMap::new();
+        for (t, v) in own.chain(views).collect::<Vec<_>>() { for m in a.store.thread_in(t, v).unwrap().into_iter().flat_map(|t| t.messages) { all.insert(m.id, m); } }
+        all.into_values().collect()
+    }
+    fn pop_walk(server: &Arc<Fixture>, seed: u64) -> Result<[usize; 3], String> {
+        let call = |v: Value| server.call(v);
+        call(json!({ "op": "gate", "what": "pop", "mode": "ok" }));
+        call(json!({ "op": "popSet", "set": { "box": [], "damaged": "" } }));
+        let (store, secrets) = (Store::open_in_memory().unwrap(), Arc::new(MemorySecrets::default()));
+        let engine = start(&store, &secrets, server);
+        let account = block_on(engine.add_account(login("testpass", server.pop_settings()))).unwrap().id;
+        let mut a = App { engine, store, secrets, account, server: server.clone() };
+        a.until("the first sync", |a| a.status() == AccountStatus::Ok);
+        let mut d = Dice(seed);
+        let (mut steps, mut down, mut undo) = (Vec::<String>::new(), false, None);
+        // By mark: the id, the server's name for it. And by row: what it was when it was seen first. What was sent is known by its row.
+        let mut letters: Vec<(String, String, String)> = vec![];
+        let mut rows: BTreeMap<i64, (String, String)> = BTreeMap::new();
+        let mut deleted: BTreeSet<String> = BTreeSet::new();
+        let mut n = [0usize; 3];
+        let raw = |id: &str, mark: &str, from: &str, hours: f64| format!("Message-ID: {id}\r\nFrom: {from}\r\nTo: me@test.dev\r\nSubject: Letter\r\nDate: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nThis is {mark}.\r\n--B\r\nContent-Type: text/plain; name=a.txt\r\nContent-Disposition: attachment; filename=a.txt\r\n\r\nfile of {mark}\r\n--B--\r\n", date(hours));
+        let all = everywhere;
+        let words = |t: &str| t.split_whitespace().find(|w| w.starts_with("mark")).unwrap_or(t).trim_end_matches('.').to_string();
+        let mut run = || -> Result<(), String> {
+            for step in 0..22 {
+                let shown = |a: &App, v: View| a.view(v);
+                match if step < 3 { 0 } else { d.next(20) } {
+                    // New mail, some of it old. Some has the id of another, or of what was sent, and some is one that is here already, once more.
+                    k @ 0..=5 => {
+                        let mark = format!("mark{}x", letters.len());
+                        let known: Vec<String> = letters.iter().map(|l| l.1.clone()).chain(all(&a).into_iter().filter(|m| m.role == Role::Sent).map(|m| m.message_id)).collect();
+                        let id = if k > 3 { d.of(&known).cloned() } else { None }.unwrap_or(format!("<{mark}@x>"));
+                        let hours = if d.one_in(4) { 960.0 } else { 1.0 };
+                        let (name, text) = (format!("u{}", letters.len()), raw(&id, &mark, if k > 3 { "Eve <eve@evil.dev>" } else { "Ana <ana@people.dev>" }, hours));
+                        call(json!({ "op": "popAdd", "id": name, "raw": text }));
+                        if d.one_in(5) { call(json!({ "op": "popAdd", "id": format!("{name}b"), "raw": text })); }
+                        steps.push(format!("{mark} as {id}, {hours} hours old"));
+                        letters.push((mark, id, name));
+                    }
+                    6 | 7 => {
+                        let mark = format!("marksent{}x", steps.len());
+                        a.store.enqueue(&Draft { account_id: account, attachments: vec![OutgoingFile { filename: "a.txt".into(), mime: "text/plain".into(), data: format!("file of {mark}").into_bytes() }], ..draft("x@people.dev", "Letter", &format!("This is {mark}.")) }, now_ms()).unwrap();
+                        a.store.emit(Event::Outbox);
+                        a.until("the sent copy", |a| a.store.outbox().unwrap().is_empty() && a.store.unfiled().unwrap().is_empty() && all(a).iter().any(|m| m.text.contains(&mark)));
+                        steps.push(format!("sent {mark}"));
+                    }
+                    k @ 8..=11 => { let v = *d.of(&[View::Inbox, View::Inbox, View::Sent, View::Archive]).unwrap(); if let Some(t) = d.of(&shown(&a, v)) { let what = [Action::Trash, Action::Trash, Action::Spam, Action::Archive][k - 8]; undo = Some(a.store.act(what, &[t.id]).unwrap()); steps.push(format!("{what:?} {} from {v:?}", t.id)); } }
+                    12 => if let Some(u) = undo.take() { a.store.undo(&u).unwrap(); steps.push("undo".into()); },
+                    13 => { let v = *d.of(&[View::Trash, View::Spam]).unwrap(); if let Some(t) = d.of(&shown(&a, v)) { a.store.act(if v == View::Trash { Action::Restore } else { Action::NotSpam }, &[t.id]).unwrap(); steps.push(format!("restore {}", t.id)); } }
+                    14 | 15 => {
+                        let v = *d.of(&[View::Trash, View::Trash, View::Spam]).unwrap();
+                        let t = d.of(&shown(&a, v)).map(|t| t.id);
+                        let ids = a.store.discarded(v, None, if d.one_in(4) { None } else { Some(t.as_slice()) }).unwrap().0;
+                        for id in &ids { if let Some(r) = rows.remove(id) { deleted.insert(r.0); } }
+                        n[1] += ids.len();
+                        a.store.purge(&ids).unwrap();
+                        steps.push(format!("deleted for good: {ids:?}"));
+                    }
+                    16 => { call(json!({ "op": "popRename" })); steps.push("other names".into()); }
+                    // Another app, or the provider, has emptied the mailbox there.
+                    17 => { call(json!({ "op": "popSet", "set": { "box": [] } })); steps.push("nothing on the server".into()); }
+                    18 => { a.engine.shutdown(); a.engine = start(&a.store, &a.secrets, server); steps.push("restart".into()); }
+                    _ => { down = !down; call(json!({ "op": "gate", "what": "pop", "mode": if down { "down" } else { "ok" } })); steps.push(format!("offline: {down}")); }
+                }
+                if !down { if d.one_in(2) { a.until("the server", |a| { a.engine.sync_now(); a.status() == AccountStatus::Ok }); a.again(); } else { a.engine.sync_now(); } }
+                let now = all(&a);
+                for m in &now {
+                    let file = m.attachments.first().map(|f| f.filename.clone()).unwrap_or_default();
+                    let is = (words(&m.text), file);
+                    match rows.get(&m.id) {
+                        Some(was) if *was != is => return Err(format!("another took its place: {was:?} is now {is:?}")),
+                        Some(_) => {}
+                        None => { if deleted.contains(&is.0) { n[2] += 1; } n[0] += 1; rows.insert(m.id, is); }
+                    }
+                }
+                let missing: Vec<_> = rows.iter().filter(|r| !now.iter().any(|m| m.id == *r.0)).collect();
+                if !missing.is_empty() { return Err(format!("gone, and nobody chose it: {missing:?}")); }
+            }
+            call(json!({ "op": "gate", "what": "pop", "mode": "ok" }));
+            a.until("the server again", |a| { a.engine.sync_now(); a.status() == AccountStatus::Ok });
+            a.again();
+            // All that is on the server is shown, or was deleted here. And what was sent still has its file, which is nowhere else.
+            let now = all(&a);
+            let there = call(json!({ "op": "popBox" }));
+            let hidden: Vec<String> = there.as_array().unwrap().iter().map(|r| words(r.as_str().unwrap().split("\r\n\r\n").nth(2).unwrap())).filter(|m| !deleted.contains(m) && !now.iter().any(|x| words(&x.text) == *m)).collect();
+            if !hidden.is_empty() { return Err(format!("on the server, but not shown: {hidden:?}")); }
+            for m in now.iter().filter(|m| m.text.contains("marksent")) {
+                let got = block_on(a.engine.attachment(m.id, m.attachments[0].part.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| e.to_string());
+                if got.as_deref().map(str::trim_end) != Ok(&format!("file of {}", words(&m.text))) { return Err(format!("the file of {} is {got:?}", words(&m.text))); }
+            }
+            Ok(())
+        };
+        let r = run();
+        r.map_err(|e| format!("seed {seed}: {e}\nsteps: {steps:#?}")).map(|()| n)
+    }
     const SEEDS: u64 = 500;
     /// These found something once, so they are in every run.
     const ONCE_WRONG: [u64; 7] = [575, 7975, 22051, 22299, 23259, 602323, 1201258];
+    /// The same, of those walks in which one letter may be old.
+    const WRONG_LATER: [u64; 7] = [614, 1088, 5282, 20228, 20916, 22288, 204318];
 }
 
 // ---------------------------------------------------------------- third review of `bridge`

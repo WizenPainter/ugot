@@ -7,7 +7,9 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
   for (const b of boxes) b.parentId = null
   const emails = new Map(), blobs = new Map(), streams = new Set(), changes = []
   const o = { token: null, submit: 'ok', canSend: true, patches: true, push: true, floor: 0, requests: [], calls: [], sent: [], maxGet: 10 }
-  let next = 1
+  let next = 1, shifted = null
+  // From where each was erased, and all that were ever here.
+  const died = {}, ever = new Set(), names = (e) => Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name)
   // The last questions: when, what, and how long until the answer or the end of the line. Null while neither has come.
   const trail = []
   const blob = (data) => { const id = `B${next++}`; blobs.set(id, data); return id }
@@ -20,6 +22,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       attachments: p.attachments.map((a) => ({ blobId: blob(a.content), name: a.filename ?? null, type: a.contentType, size: a.size, cid: a.contentId?.replace(/[<>]/g, '') ?? null, disposition: a.contentDisposition ?? null })),
       headers: data.toString('latin1').split('\r\n\r\n')[0].replace(/\r\n(?=\s)/g, '').split('\r\n').map((h) => ({ name: h.slice(0, h.indexOf(':')), value: h.slice(h.indexOf(':') + 1) })),
     })
+    ever.add(id)
     changed('created', id)
     return id
   }
@@ -90,7 +93,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       const oldState = `${changes.length}`
       const [updated, notUpdated] = await each(a.update, (id, p) => { const e = emails.get(id) ?? fail('notFound'); if (o.refuse) fail('forbidden', o.refuse); patch(e, p); return null })
       const no = {}
-      for (const id of a.destroy ?? []) if (o.refuse) no[id] = { type: 'forbidden', description: o.refuse }; else if (emails.delete(id)) changed('destroyed', id); else no[id] = { type: 'notFound' }
+      for (const id of a.destroy ?? []) if (o.refuse) no[id] = { type: 'forbidden', description: o.refuse }; else if (emails.has(id)) { died[id] = names(emails.get(id)).sort((a, b) => /Trash|Junk/.test(a) - /Trash|Junk/.test(b))[0]; emails.delete(id); changed('destroyed', id) } else no[id] = { type: 'notFound' }
       // Done, but the answer gets lost.
       if ((a.update || a.destroy) && o.loseAll) throw 'vanish'
       if (a.destroy && o.vanish || a.update && o.lose) { o.vanish = o.lose = false; throw 'vanish' }
@@ -150,11 +153,14 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
   })
   // All that was asked, and what else happened, with the state it met.
   const story = []
-  const tell = (...what) => { story.push(`${Date.now() % 1e6} ${what.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')} at ${changes.length}`); if (story.length > 600) story.shift() }
+  const tell = (...what) => { story.push(`${Date.now() % 1e6} ${what.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')} at ${changes.length}`); }
   const byId = (id) => [...emails.values()].filter((e) => e.messageId === id)
   const box = (name) => boxes.find((b) => b.name === name)?.id
   const ops = {
     jmapTrail: () => trail,
+    jmapShifted: () => shifted,
+    jmapEver: () => [...ever],
+    jmapAll: () => ({ all: [...emails.values()].map((e) => [e.id, names(e), blobs.get(e.blobId).toString('latin1')]), died }),
     jmapStory: () => story.splice(0),
     jmapTell: ({ what }) => tell('--', what),
     // Every copy with this in it, by what only the server calls it, and where it is.
@@ -165,6 +171,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
     jmapShift: ({ id, from, has, to, both }) => {
       const e = [...emails.values()].find((e) => (!id || e.id === id) && Object.keys(e.mailboxIds).join() === box(from) && blobs.get(e.blobId).toString('latin1').includes(has))
       if (!e || !box(to)) return false
+      shifted = e.id
       tell('another app', e.id, from, to, both ? 'too' : 'instead')
       patch(e, both ? { [`mailboxIds/${box(to)}`]: true } : { mailboxIds: { [box(to)]: true } })
       return true

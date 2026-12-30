@@ -41,5 +41,6 @@ jobs:
           cd crates/mail; timeout 300 ../../walk/e2e.exe lines_without_another_end --ignored --nocapture || bad=1
           # The usual walks once, and then others, everywhere different ones.
           for i in 0 1 2; do echo "== $i"; UGOT_FROM=$((i * (${{ matrix.n }} * 100000 + i * 1000))) timeout 420 ../../walk/e2e.exe nothing_is_erased_that_nobody_chose --test-threads 1 --nocapture || bad=1; done
-          # JMAP alone, with other walks each time.
-          for i in 1 2 3 4 5 6; do echo "== JMAP $i"; UGOT_KIND=3 UGOT_FROM=$((${{ matrix.n }} * 10000 + i * 1000)) timeout 420 ../../walk/e2e.exe nothing_is_erased_that_nobody_chose --test-threads 1 --nocapture || bad=1; done; exit $bad
+          # JMAP and Gmail alone, with other walks each time.
+          for k in 3 4; do for i in 1 2 3 4 5 6; do echo "== kind $k, $i"; UGOT_KIND=$k UGOT_FROM=$((${{ matrix.n }} * 10000 + i * 1000)) timeout 420 ../../walk/e2e.exe nothing_is_erased_that_nobody_chose --test-threads 1 --nocapture || bad=1; done; done
+          for i in 1 2 3; do echo "== POP $i"; UGOT_FROM=$((${{ matrix.n }} * 10000 + i * 1000)) timeout 420 ../../walk/e2e.exe pop_nothing_here_goes_that_nobody_chose --test-threads 1 --nocapture || bad=1; done; exit $bad
