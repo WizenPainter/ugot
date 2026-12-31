@@ -51,8 +51,13 @@ words = json.load(open(f"{T}{LANG}.json", encoding="utf8")) if LANG else {}
 t = lambda s: words.get(s, s)
 def by_menu(entry):
     """The entry of an open menu, by the keyboard alone."""
-    items = [e["label"] or "" for e in find("role:menuitem")]
-    n = next(i for i, l in enumerate(items) if l.startswith(t(entry)))
+    end = time.time() + 5   # a slow computer takes a moment to open it
+    while True:
+        items = [e["label"] or "" for e in find("role:menuitem")]
+        n = next((i for i, l in enumerate(items) if l.startswith(t(entry))), None)
+        if n is not None: break
+        if time.time() > end: shot("FAIL-menu"); raise SystemExit(f"no {entry} in the menu: {items}")
+        time.sleep(0.1)
     do(*["key down"] * (n + 1), "frame 3", "key enter", "wait 300", "frame 5")
 try:
     time.sleep(1); do("frame 3", "key g", "key c", "wait 400", "frame 4", "key w", "wait 300", "frame 4")

@@ -19,6 +19,17 @@ const LIST_AGAIN: Duration = Duration::from_secs(60);
 const SWEEP: Duration = Duration::from_secs(100);
 /// STATUS does not tell of every changed flag unless the server has CONDSTORE.
 const REVISIT: Duration = Duration::from_secs(10 * 60);
+/// A folder that the server no longer lists is taken for deleted after this, if the server never clearly says so.
+const UNLISTED: i64 = 3_600_000;
+/// Setting: the paths of those, and since when.
+fn unlisted_key(account: i64) -> String { format!("unlisted:{account}") }
+
+/// So often in a row may the line drop when a folder is opened. Then it is left alone as long as [`UNLISTED`].
+const DROPS: u32 = 3;
+/// Setting: how often folders were refused that a change waits for, and since when.
+fn barred_key(account: i64) -> String { format!("barred:{account}") }
+/// Setting: the paths of those, how often, and when last.
+fn dropped_key(account: i64) -> String { format!("dropped:{account}") }
 
 #[derive(Default)]
 pub struct Own {
@@ -70,13 +81,20 @@ impl Worker<'_> {
     /// Learn which folders there are.
     pub(super) async fn arrange(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
         self.push_folders(imap, false).await?;
-        if self.wake.asked() { (self.own.relist, self.own.swept, self.junked, self.own.hunted) = (true, None, None, None); }
+        if self.wake.asked() { (self.own.relist, self.own.swept, self.junked, self.own.hunted) = (true, None, None, None); self.next = None; }
         if self.own.relist || self.own.listed.is_none_or(|t| t.elapsed() > LIST_AGAIN) { self.learn(imap, folders).await?; }
         self.reload()
     }
     /// Asks for them now. Returns all that the server has.
     pub(super) async fn learn(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<Vec<ListEntry>> {
+        // Gmail has all of it in one place, so there no folder is missed.
+        let had = if imap.has("X-GM-EXT-1") { vec![] } else { self.store.synced_folders(self.account.id)? };
         let list = imap.list().await?;
+        let was: BTreeMap<String, i64> = self.store.setting(&unlisted_key(self.account.id))?.unwrap_or_default();
+        let mut now = was.clone();
+        for f in had { now.entry(f.path).or_insert_with(now_ms); }
+        now.retain(|p, _| !list.iter().any(|l| l.path == *p));
+        if now != was { self.store.set_setting(&unlisted_key(self.account.id), &now)?; }
         let taken: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
         let bridge = imap.gluon && (["Folders", "Labels"].iter().all(|n| list.iter().any(|l| l.path == *n)) || !self.store.folder_style(self.account.id)?.labels.is_empty());
         let (style, found) = yours(&list, &taken, self.account.provider == ugot_core::Provider::Microsoft, bridge);
@@ -88,6 +106,55 @@ impl Worker<'_> {
         (self.own.relist, self.own.listed) = (false, Some(Instant::now()));
         self.reload()?;
         Ok(list)
+    }
+
+    /// Folders that the server has although its list leaves them out, as Bridge does while it is only just filling it. And what kept others from being asked
+    /// for. Those that are really gone are forgotten. Only what begins like this is asked for.
+    pub(super) async fn unlisted(&mut self, imap: &mut Imap, within: &str) -> Result<(Vec<Folder>, Option<String>)> {
+        let was: BTreeMap<String, i64> = self.store.setting(&unlisted_key(self.account.id))?.unwrap_or_default();
+        let (mut there, mut now, mut why) = (vec![], was.clone(), imap.unclear.then(|| t!("the folder could not be read completely").to_string()));
+        for (path, since) in was.iter().filter(|x| x.0.starts_with(within)) {
+            let f = Folder { id: 0, account_id: self.account.id, path: path.clone(), role: Role::Folder, uid_validity: None, last_uid: None };
+            let r = imap.run(Cmd::new("STATUS ").string(path).raw(" (UIDVALIDITY)")).await?;
+            if r.ok { there.push(f); } else if r.code("NONEXISTENT").is_some() || now_ms() - since > UNLISTED { now.remove(path); } else { why = Some(self.unread(&f)); }
+        }
+        if now != was { self.store.set_setting(&unlisted_key(self.account.id), &now)?; }
+        Ok((there, why))
+    }
+    /// The labels of Proton among them.
+    pub(super) async fn unlisted_labels(&mut self, imap: &mut Imap) -> Result<(Vec<Folder>, Option<String>)> {
+        let within = self.own.style.labels.clone();
+        if within.is_empty() { Ok((vec![], None)) } else { self.unlisted(imap, &within).await }
+    }
+    /// How often the line dropped just when a folder was opened, and when it last did.
+    pub(super) fn drops(&self) -> Result<BTreeMap<String, (u32, i64)>> {
+        let all: BTreeMap<String, (u32, i64)> = self.store.setting(&dropped_key(self.account.id))?.unwrap_or_default();
+        Ok(all.into_iter().filter(|(_, x)| now_ms() - x.1 < UNLISTED).collect())
+    }
+    /// A folder that costs the line each time is not opened for a while, or nothing after it is ever reached.
+    pub(super) fn deadly(&self, f: &Folder) -> Result<bool> { Ok(self.drops()?.get(&f.path).is_some_and(|x| x.0 >= DROPS)) }
+    /// Notes whether the line held while this folder was asked.
+    pub(super) fn opened(&self, imap: &Imap, f: &Folder, why: Option<&Error>) -> Result<()> {
+        let mut all = self.drops()?;
+        match why { Some(e) if imap.lost || !matches!(e, Error::Server(_)) => { let n = all.get(&f.path).map_or(0, |x| x.0); all.insert(f.path.clone(), (n + 1, now_ms())); } _ => if all.remove(&f.path).is_none() { return Ok(()); } }
+        Ok(self.store.set_setting(&dropped_key(self.account.id), &all)?)
+    }
+    /// Whether changes to what is in this folder have waited long enough. The limit is that of `look_for`.
+    pub(super) fn barred(&self, f: &Folder, shut: bool) -> Result<bool> {
+        let key = barred_key(self.account.id);
+        let mut all: BTreeMap<String, (u32, i64)> = self.store.setting(&key)?.unwrap_or_default();
+        let was = all.remove(&f.path);
+        if !shut { if was.is_some() { self.store.set_setting(&key, &all)?; } return Ok(false); }
+        let (n, since) = was.map_or((1, now_ms()), |x| (x.0 + 1, x.1));
+        let over = n > super::TRIES && now_ms() - since > self.shared.services.pace.grace.as_millis() as i64 * 60;
+        if !over { all.insert(f.path.clone(), (n, since)); }
+        self.store.set_setting(&key, &all)?;
+        Ok(over)
+    }
+    /// Why something stays that may be in this folder.
+    pub(super) fn unread(&self, f: &Folder) -> String {
+        let name = match f.role.name() { Some(n) => n.into(), None => readable(&f.path, &self.own.style) };
+        t!("the folder “{name}” could not be read").to_string()
     }
 
     /// Make, rename and delete folders as was done here. Deletions wait until the mail has left.
@@ -155,7 +222,9 @@ impl Worker<'_> {
             let now = format!("{:?}", r.data);
             let known = self.own.status.get(&id).is_some_and(|(was, at)| *was == now && (imap.has("CONDSTORE") || at.elapsed() < REVISIT));
             if known && f.last_uid.is_some() { continue; }
+            if self.deadly(&f)? { self.missed = Some(missed); continue; }
             let r = if self.own.tags.contains(&id) { self.visit_label(imap, &f, folders, &mut budget).await } else { self.visit(imap, &f, folders, &mut budget).await };
+            self.opened(imap, &f, r.as_ref().err())?;
             match r {
                 Ok(true) => if !self.own.early.remove(&id) { self.own.status.insert(id, (now, Instant::now())); },
                 Ok(false) => { self.own.queue.push_front(id); break; }
@@ -298,8 +367,11 @@ impl Worker<'_> {
     }
     /// Takes this label off these messages, which were seen somewhere else.
     pub(super) async fn untag(&mut self, imap: &mut Imap, f: &Folder, kept: &Kept) -> Result<Option<String>> {
-        if !self.own.bridge() || !self.own.tags.contains(&f.id) { return Ok(Some("this server has no safe way to take a label off".into())); }
+        // One that the list leaves out has no id here.
+        let label = self.own.tags.contains(&f.id) || f.id == 0 && !self.own.style.labels.is_empty() && f.path.starts_with(&self.own.style.labels);
+        if !self.own.bridge() || !label { return Ok(Some("this server has no safe way to take a label off".into())); }
         let there = self.members(imap, f).await?.1;
+        if f.id == 0 { self.own.tagged.remove(&0); }
         imap.unlabel(self.store, f, &there, kept).await
     }
 

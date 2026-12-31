@@ -213,8 +213,12 @@ impl Store {
     pub fn copying(&self, account_id: i64) -> Copying { self.setting(&copying_key(account_id)).ok().flatten().unwrap_or_default() }
     /// About to be deleted for good, but found where nobody deletes it. So it stays, is shown there, and the person is told.
     pub fn rescued(&self, id: i64, folder: &Folder, uid: u32) -> Result<()> {
-        self.transact(|c| { let flags = c.query_row("SELECT seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?; crate::folders::rescue(c, id, (folder.id, folder.role), uid, flags) })?;
+        self.stays(id, folder, uid)?;
         self.told_rescued(folder.account_id, folder.id)
+    }
+    /// The same without a word to the person.
+    pub fn stays(&self, id: i64, folder: &Folder, uid: u32) -> Result<()> {
+        self.transact(|c| { let flags = c.query_row("SELECT seen, flagged FROM messages WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?; crate::folders::rescue(c, id, (folder.id, folder.role), uid, flags) })
     }
     /// Mail of a folder that is in none, but may have labels. False if the user changed it again since.
     pub fn into_archive(&self, id: i64, version: i64) -> Result<bool> { Ok(self.write().execute("UPDATE messages SET role = 'archive' WHERE id = ? AND dirty = ? AND role = 'folder'", [id, version])? > 0) }

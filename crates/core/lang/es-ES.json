@@ -346,6 +346,7 @@
  "the calendar server stopped answering": "el servidor de calendarios ha dejado de responder",
  "the file could not be written": "no se ha podido escribir el archivo",
  "the folder could not be read completely": "no se ha podido leer la carpeta completa",
+ "the folder “{name}” could not be read": "no se ha podido leer la carpeta “{name}”",
  "the host": "quien organiza",
  "the mail database could not be unlocked with this key": "la base de datos de correo no se ha podido desbloquear con esta clave",
  "the search result could not be read": "no se ha podido leer el resultado de la búsqueda",
@@ -369,6 +370,10 @@
  "{n} events added": [
   "{n} evento añadido",
   "{n} eventos añadidos"
+ ],
+ "{n} messages were there more than once. One copy of each was deleted, others are still in “{name}”. Delete them there as well": [
+  "{n} mensaje estaba más de una vez. Se ha eliminado una copia y otra sigue en “{name}”. Elimínala también ahí",
+  "{n} mensajes estaban más de una vez. Se ha eliminado una copia de cada uno y otras siguen en “{name}”. Elimínalas también ahí"
  ],
  "{provider} does not offer the model \"{model}\". Choose another in Settings.": "{provider} no ofrece el modelo \"{model}\". Elige otro en Ajustes.",
  "{text} · {hears} will be told": "{text} · el servidor avisará: {hears}",

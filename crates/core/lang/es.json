@@ -2750,6 +2750,7 @@
  "the file could not be written": "no se pudo escribir el archivo",
  "the folder could not be read completely": "no se pudo leer la carpeta completa",
  "the folder is gone": "la carpeta ya no existe",
+ "the folder “{name}” could not be read": "no se pudo leer la carpeta “{name}”",
  "the guests": "los invitados",
  "the host": "quien organiza",
  "the key for the existing mail database is missing from {}": "la clave de la base de datos de correo existente no está en {}",
@@ -3019,6 +3020,10 @@
  "{n} messages waiting to be sent": [
   "{n} mensaje por enviar",
   "{n} mensajes por enviar"
+ ],
+ "{n} messages were there more than once. One copy of each was deleted, others are still in “{name}”. Delete them there as well": [
+  "{n} mensaje estaba más de una vez. Se eliminó una copia y otra sigue en “{name}”. Elimínala también ahí",
+  "{n} mensajes estaban más de una vez. Se eliminó una copia de cada uno y otras siguen en “{name}”. Elimínalas también ahí"
  ],
  "{n} min ago": "hace {n} min",
  "{n} minutes before": [

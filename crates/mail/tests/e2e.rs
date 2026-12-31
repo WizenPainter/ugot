@@ -2735,7 +2735,7 @@ mod health {
             for (mode, state) in [("hang", State::Silent), ("down", State::Silent), ("busy", State::Busy)] {
                 a.gate(what, mode);
                 a.engine.check(a.account);
-                assert!(!a.engine.checks()[&a.account].over(), "it cannot know yet");
+                assert_ne!(step(a), Step::Done { but: None }, "what was found before does not answer it");
                 over(a);
                 assert_eq!(failed(a), Some(state), "{what} {mode}: {:?}", step(a));
                 a.gate(what, "ok");
@@ -3820,6 +3820,301 @@ mod walk {
         a.settled("the archive");
         assert_eq!((mid, a.server.ids("Archive").len(), a.server.ids("Work").len(), refusals(|| events.try_recv().ok()).len()), (1, 1, 0, 0));
     }
+    fn ms(n: u64) -> Duration { Duration::from_millis(n) }
+    /// `n` is the copy, as Bridge names it, and `end` makes the text another one.
+    fn letter(id: &str, n: usize, kind: usize, end: &str) -> String { static AT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); let at = AT.get_or_init(|| date(1.0)); format!("From: Ana <ana@people.dev>\r\nTo: Jay <me@test.dev>\r\nSubject: {id}\r\nMessage-ID: <{id}@x>\r\nDate: {at}\r\n{}Content-Type: text/plain\r\n\r\nSee you there{end}\r\n", if kind == 2 { format!("X-Pm-Internal-Id: own{id}{n}==\r\n") } else { String::new() }) }
+    /// The phone throws these away. Each is in the bin as often as there are ends.
+    fn binned(a: &App, kind: usize, ids: &[&str], ends: &[&str]) {
+        for id in ids { a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter(id, 0, kind, ends[0]), "date": date(1.0) })); }
+        a.again();
+        for id in ids {
+            assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": format!("<{id}@x>"), "to": "Trash" })), true);
+            for (n, e) in ends.iter().enumerate().skip(1) { a.server.call(json!({ "op": "append", "path": "Trash", "raw": letter(id, n, kind, e), "date": date(1.0) })); }
+        }
+        a.until("the bin", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); a.store.discarded(View::Trash, None, None).unwrap().0.len() == ids.len() });
+        a.again();
+    }
+    fn empty(a: &App) -> usize { let ids = a.store.discarded(View::Trash, None, None).unwrap().0; a.store.purge(&ids).unwrap() }
+    /// The same until nothing waits, and what the person was told.
+    fn emptied(a: &App) -> (usize, Vec<String>) {
+        let mut events = a.store.subscribe();
+        let n = empty(a);
+        a.until("the end", |a| { a.engine.sync_now(); a.clean() });
+        a.again();
+        (n, refusals(|| events.try_recv().ok()))
+    }
+    /// Bridge that is only just filling its cache leaves a folder out of its list, or one line cannot be read. Another app has saved the letter there, and what is in the
+    /// bin is the other copy, so both stay. A folder that is really gone holds nothing up.
+    #[test]
+    fn a_folder_that_the_list_leaves_out_is_asked_as_well() {
+        for (broken, before) in [(false, false), (false, true), (true, false)] {
+            let a = App::new(server(0));
+            binned(&a, 0, &["w1"], &["", ""]);
+            if before { a.server.call(json!({ "op": "unlist", "path": "Work" })); a.again(); }
+            assert_eq!(a.server.call(json!({ "op": "shift", "path": "Trash", "has": "<w1@x>", "to": "Work" })), true);
+            a.server.call(json!({ "op": "unlist", "path": "Work", "broken": broken }));
+            let mut events = a.store.subscribe();
+            empty(&a);
+            a.until("the end", |a| a.clean());
+            assert_eq!((a.server.ids("Trash").len(), a.server.ids("Work").len(), refusals(|| events.try_recv().ok()).len()), (1, 1, 1), "broken {broken}, before {before}");
+        }
+        let a = App::new(server(0));
+        binned(&a, 0, &["w1", "w2"], &[""]);
+        a.server.call(json!({ "op": "unlist", "path": "Work" }));
+        a.server.call(json!({ "op": "close", "path": "Work" }));
+        let (_, told) = emptied(&a);
+        assert!(a.server.ids("Trash").len() == 2 && told.iter().all(|t| t.contains("the folder “Work” could not be read")) && !told.is_empty(), "{told:?}");
+        a.server.call(json!({ "op": "close" }));
+        a.server.call(json!({ "op": "unlist" }));
+        a.server.call(json!({ "op": "remove", "path": "Work" }));
+        assert_eq!((emptied(&a), a.server.ids("Trash").len()), ((2, vec![]), 0));
+    }
+    /// While one folder does not open, nothing is erased that was only found by its id, and the person hears which folder it is.
+    #[test]
+    fn the_folder_that_does_not_open_is_named() {
+        let a = App::new(server(0));
+        a.server.call(json!({ "op": "make", "path": "Templates" }));
+        a.server.call(json!({ "op": "close", "path": "Templates" }));
+        binned(&a, 0, &["w1"], &[""]);
+        for _ in 0..2 { assert_eq!((emptied(&a), a.server.ids("Trash").len()), ((1, vec!["The mail server did not accept a change to 1 message: the folder “Templates” could not be read".into()]), 1)); }
+        a.server.call(json!({ "op": "close" }));
+        assert_eq!((emptied(&a), a.server.ids("Trash").len()), ((1, vec![]), 0));
+    }
+    /// B is in the bin more than once, and not quite the same or too often, so it stays. While Ugot looks for A in all folders, another app saves the other B. That the
+    /// last one is alone then does not make it certain: nobody has looked for B.
+    #[test]
+    fn what_becomes_certain_while_others_are_looked_for_stays() {
+        for ends in [&["", " "][..], &["", "", "", "", "", ""][..]] {
+            let a = App::new(server(0));
+            binned(&a, 0, &["b1"], ends);
+            binned(&a, 0, &["a1"], &[""]);
+            a.server.call(json!({ "op": "pause", "command": "LIST", "ms": 1500 }));
+            let mut events = a.store.subscribe();
+            assert_eq!(empty(&a), 2);
+            std::thread::sleep(ms(700));
+            for _ in 1..ends.len() { a.server.call(json!({ "op": "shift", "path": "Trash", "has": if ends[1] == " " { "See you there \r\n" } else { "<b1@x>" }, "to": "Work" })); }
+            a.until("the end", |a| a.clean());
+            assert_eq!((a.server.ids("Trash"), a.server.ids("Work").len()), (vec!["<b1@x>".to_string()], ends.len() - 1));
+            assert_eq!(refusals(|| events.try_recv().ok()).len(), 1);
+        }
+    }
+    /// Proton keeps what has a label, and the list leaves that label out just when the letter is deleted for good. It is asked for by name and comes off. When it cannot
+    /// be asked the letter stays in the bin, and the person is told (seed 910150).
+    #[test]
+    fn a_label_that_the_list_leaves_out_comes_off_as_well() {
+        for (phone, before, shut) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (false, true, true), (true, false, true)] {
+            let a = App::new(server(2));
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w1", 0, 2, ""), "date": date(1.0) }));
+            a.again();
+            assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": "ownw10==", "to": "Labels/Blue", "copy": true })), true);
+            a.again(); a.again();
+            if phone { a.server.call(json!({ "op": "shift", "path": "INBOX", "has": "ownw10==", "to": "Trash" })); } else { a.store.act(Action::Trash, &[a.view(View::Inbox)[0].id]).unwrap(); a.settled("the bin"); }
+            a.until("the bin", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); a.store.discarded(View::Trash, None, None).unwrap().0.len() == 1 });
+            a.server.call(json!({ "op": "unlist", "path": "Labels/Blue" }));
+            if before { a.again(); }
+            if shut { a.server.call(json!({ "op": "close", "path": "Labels/Blue" })); }
+            let (n, told) = emptied(&a);
+            let there = (a.server.ids("Trash").len(), if shut { 1 } else { a.server.ids("Labels/Blue").len() });
+            assert_eq!((n, there, told.len()), (1, if shut { (1, 1) } else { (0, 0) }, usize::from(shut)), "phone {phone}, before {before}, shut {shut}: {told:?}");
+            if shut { assert!(told[0].contains("Blue"), "{told:?}"); }
+        }
+    }
+    /// Whenever one folder is opened the server hangs up, while something waits that has to be looked for in all of them. New mail comes in all the same, and in the end
+    /// the person is told which folder it was, or it is counted, so that it ends.
+    #[test]
+    fn a_folder_that_costs_the_line_holds_up_neither_new_mail_nor_the_bin() {
+        for purge in [true, false] {
+            let a = App::new(server(0));
+            binned(&a, 0, &["w1"], &[""]);
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w2", 0, 0, "") }));
+            a.again();
+            let mut events = a.store.subscribe();
+            a.server.call(json!({ "op": "refuse", "command": "(SELECT|EXAMINE) \"?Work", "answer": "CUT ALWAYS" }));
+            if purge { empty(&a); } else {
+                a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+                a.store.act(Action::Archive, &[a.id("w2")]).unwrap();
+                a.server.call(json!({ "op": "delete", "path": "INBOX", "id": "<w2@x>" }));
+                a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+            }
+            let begin = Instant::now();
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("n1", 0, 0, "") }));
+            while a.find("n1").is_none() { assert!(begin.elapsed() < Duration::from_secs(10), "purge {purge}: new mail does not come in"); a.engine.sync_now(); std::thread::sleep(ms(50)); }
+            if !purge {
+                // How it ends shows the test below. Here a dropped line has to count as in vain.
+                let tried = |a: &App| a.store.setting::<BTreeMap<i64, (u32, i64)>>(&format!("looked_for:{}", a.account)).unwrap().unwrap_or_default();
+                while tried(&a).values().all(|x| x.0 < 2) { assert!(begin.elapsed() < Duration::from_secs(40), "it is never counted"); a.engine.sync_now(); std::thread::sleep(ms(50)); }
+                continue;
+            }
+            while !a.clean() { assert!(begin.elapsed() < Duration::from_secs(40), "it waits for ever"); a.engine.sync_now(); std::thread::sleep(ms(50)); }
+            assert_eq!(refusals(|| events.try_recv().ok()), ["The mail server did not accept a change to 1 message: the folder “Work” could not be read"], "purge {purge}");
+            assert_eq!(a.server.ids("Trash").len(), 1);
+        }
+    }
+    /// A letter is in a folder that the server does not open any more, or that costs the line each time, and something is done with it here. That does not wait for ever: it
+    /// is taken back, and the person is told which folder it was. New mail comes in meanwhile.
+    #[test]
+    fn a_change_to_what_is_in_a_folder_that_never_opens_does_not_wait_for_ever() {
+        for (cut, purge) in [(false, false), (true, false), (false, true), (true, true)] {
+            let f = Fixture::start(FULL, with_folders(&[], json!({ "Archive": { "special-use": "\\Archive" }, "Junk": { "special-use": "\\Junk" }, "Work": {} })), "");
+            let (store, secrets, set) = (Store::open_in_memory().unwrap(), Arc::new(MemorySecrets::default()), f.settings());
+            let engine = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace: Pace { poll: ms(300), retry: ms(40), longest: ms(150), grace: ms(50), ..Pace::default() }, ..f.services() }).unwrap();
+            let account = block_on(engine.add_account(login("testpass", set))).unwrap().id;
+            let a = App { engine, store, secrets, account, server: f.into() };
+            a.server.call(json!({ "op": "append", "path": "Work", "raw": letter("w1", 0, 0, "") }));
+            a.until("the letter", |a| { a.engine.sync_now(); std::thread::sleep(ms(50)); a.within("Work").len() == 1 });
+            let mut events = a.store.subscribe();
+            if cut { a.server.call(json!({ "op": "refuse", "command": "(SELECT|EXAMINE) \"?Work", "answer": "CUT ALWAYS" })); } else { a.server.call(json!({ "op": "close", "path": "Work" })); }
+            let id = a.found("w1").id;
+            a.store.act(if purge { Action::Trash } else { Action::Archive }, &[id]).unwrap();
+            if purge { empty(&a); }
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("n1", 0, 0, "") }));
+            let begin = Instant::now();
+            while a.find("n1").is_none() { assert!(begin.elapsed() < Duration::from_secs(5), "cut {cut}, purge {purge}: new mail does not come in"); std::thread::sleep(ms(20)); }
+            while !a.clean() { assert!(begin.elapsed() < Duration::from_secs(20), "cut {cut}, purge {purge}: it waits for ever"); std::thread::sleep(ms(50)); }
+            let told = refusals(|| events.try_recv().ok());
+            assert!(told.len() == 1 && (purge && !cut || told[0].contains("“Work”")), "cut {cut}, purge {purge}: {told:?}");
+            assert_eq!(a.server.ids("Work").len(), 1);
+        }
+    }
+    /// Archived here while offline, and gone from the server. One folder never opens, so they may be there. New mail comes in all the same, they are not looked for all
+    /// the time, and in the end the person is told, once, also if Ugot was started again in between. They are not forgotten.
+    #[test]
+    fn a_folder_that_never_opens_holds_up_neither_new_mail_nor_changes_for_ever() {
+        let n = 20;
+        let mut s = with_folders(&[], json!({ "Archive": { "special-use": "\\Archive" }, "Junk": { "special-use": "\\Junk" }, "Shut": {} }));
+        for b in 0..39 { s[""]["folders"][format!("F{b}")] = json!({ "messages": [] }); }
+        let f = Fixture::start(FULL, s, "");
+        let (store, secrets, set) = (Store::open_in_memory().unwrap(), Arc::new(MemorySecrets::default()), f.settings());
+        let go = |store: &Store, secrets: &Arc<MemorySecrets>, f: &Fixture| Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace: Pace { poll: ms(300), retry: ms(40), longest: ms(150), grace: ms(150), ..Pace::default() }, ..f.services() }).unwrap();
+        let engine = go(&store, &secrets, &f);
+        let account = block_on(engine.add_account(login("testpass", set))).unwrap().id;
+        let mut a = App { engine, store, secrets, account, server: f.into() };
+        for i in 0..n { a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter(&format!("m{i}"), 0, 0, "") })); }
+        a.until("all", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); a.view(View::Inbox).len() == n });
+        a.server.call(json!({ "op": "close", "path": "Shut" }));
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+        let mut events = a.store.subscribe();
+        let all: Vec<i64> = (0..n).map(|i| a.id(&format!("m{i}"))).collect();
+        a.store.act(Action::Archive, &all).unwrap();
+        for i in 0..n { a.server.call(json!({ "op": "delete", "path": "INBOX", "id": format!("<m{i}@x>") })); }
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        let begin = Instant::now();
+        // How often in vain, and since when.
+        let tried = |a: &App| a.store.setting::<BTreeMap<i64, (u32, i64)>>(&format!("looked_for:{}", a.account)).unwrap().unwrap_or_default();
+        a.until("the first look", |a| tried(a).len() == n);
+        let was = tried(&a);
+        a.engine.shutdown();
+        a.engine = go(&a.store, &a.secrets, &a.server);
+        a.server.log();
+        for round in 0..3 {
+            let (name, begin) = (format!("new{round}"), Instant::now());
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter(&name, 0, 0, "") }));
+            while a.find(&name).is_none() { assert!(begin.elapsed() < Duration::from_secs(5), "{name} does not come in"); std::thread::sleep(ms(20)); }
+        }
+        while !a.clean() {
+            assert!(begin.elapsed() < Duration::from_secs(40), "it waits for ever");
+            for (id, (_, since)) in tried(&a) { assert_eq!(since, was[&id].1, "it began anew"); }
+            std::thread::sleep(ms(50));
+        }
+        let (took, asked) = (begin.elapsed(), a.server.log().iter().filter(|l| l.ends_with("SELECT \"F7\"")).count());
+        assert!(took > ms(8000), "given up after {took:?}");
+        eprintln!("given up after {took:?}, one folder opened {asked} times");
+        assert_eq!(refusals(|| events.try_recv().ok()), ["The mail server did not accept a change to 20 messages: the folder “Shut” could not be read"]);
+        for i in 0..n { assert!(a.store.find_message(a.account, &format!("<m{i}@x>")).unwrap().is_some()); }
+    }
+    /// A bin in which all is there twice: one notice, which says what is true, and the second time the rest goes.
+    #[test]
+    fn a_bin_with_everything_twice_says_so_once() {
+        let a = App::new(server(0));
+        let ids: Vec<String> = (0..20).map(|i| format!("m{i}")).collect();
+        binned(&a, 0, &ids.iter().map(String::as_str).collect::<Vec<_>>(), &["", ""]);
+        assert_eq!((emptied(&a), a.server.ids("Trash").len()), ((20, vec!["20 messages were there more than once. One copy of each was deleted, others are still in “Trash”. Delete them there as well".into()]), 20));
+        assert_eq!((emptied(&a), a.server.ids("Trash").len()), ((20, vec![]), 0));
+    }
+    /// Several that are the same, and the line drops while one is erased: never do more go than were chosen.
+    #[test]
+    fn of_several_alike_no_more_go_than_were_chosen_when_the_line_drops() {
+        for (kind, n) in [(0, 5), (1, 3), (2, 2)] { for (command, answer) in [("UID STORE .*Deleted", "CUT AFTER DOWN"), ("UID EXPUNGE", "CUT DOWN"), ("UID EXPUNGE", "CUT AFTER DOWN")] {
+            let a = App::new(server(kind));
+            binned(&a, kind, &["w1"], &vec![""; n]);
+            let (cuts, mut chosen) = (a.server.call(json!({ "op": "cuts" })), 0);
+            a.server.call(json!({ "op": "refuse", "command": command, "answer": answer }));
+            for round in 0..n + 1 {
+                let before = a.server.ids("Trash").len();
+                let mut events = a.store.subscribe();
+                let asked = empty(&a);
+                chosen += asked;
+                if round == 0 { a.until("the cut", |a| a.server.call(json!({ "op": "cuts" })) != cuts); a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" })); }
+                a.until("the end", |a| { a.engine.sync_now(); a.clean() });
+                a.again();
+                let (left, told) = (a.server.ids("Trash").len(), refusals(|| events.try_recv().ok()));
+                assert!(left + chosen >= n, "{} {n} copies, {command} {answer}, round {round}: {left} left", KINDS[kind]);
+                assert!(asked == 0 || left < before || !told.is_empty(), "{} {n} copies, {command} {answer}, round {round}: nothing went, and nobody was told", KINDS[kind]);
+            }
+        } }
+    }
+    /// Proton keeps what has a label. Two different letters have the same id, both are under one label, and both are deleted for good at once: the label comes off both. The
+    /// second is called something else here, and was looked for by that name, so it stayed under the label without a word (seeds 601362 and 61000110).
+    #[test]
+    fn the_label_comes_off_every_letter_with_the_same_id() {
+        let a = App::new(server(2));
+        for (n, text) in ["See you there", "The train is late"].into_iter().enumerate() {
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w1", n, 2, "").replace("See you there", text), "date": date(1.0) }));
+            a.again();
+            assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": format!("ownw1{n}=="), "to": "Labels/Blue", "copy": true })), true);
+        }
+        a.again();
+        let all: Vec<i64> = a.view(View::Inbox).iter().map(|t| t.id).collect();
+        a.store.act(Action::Trash, &all).unwrap();
+        a.settled("the bin");
+        assert_eq!((a.server.ids("Trash").len(), a.server.ids("Labels/Blue").len()), (2, 2));
+        assert_eq!((emptied(&a), a.server.ids("Trash").len(), a.server.ids("Labels/Blue").len()), ((2, vec![]), 0, 0));
+    }
+    /// With Proton another app takes a letter out of the inbox and leaves it under a label only, while a change made here still waits. It is found there and shown (seed 8000052).
+    #[test]
+    fn what_is_only_under_a_label_now_is_found_there() {
+        let a = App::new(server(2));
+        a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w1", 0, 2, ""), "date": date(1.0) }));
+        a.again(); a.again();
+        let id = a.view(View::Inbox)[0].id;
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+        a.store.act(Action::Archive, &[id]).unwrap();
+        assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": "ownw10==", "to": "Labels/Blue" })), true);
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        a.until("the change that waited", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); a.clean() });
+        a.again();
+        assert_eq!((a.server.ids("Labels/Blue").len(), everywhere(&a).len()), (1, 1));
+    }
+    /// The same letter is in Gmail's All Mail twice, and another app erases the one that Ugot goes by. The other is still shown (seed 12280).
+    #[test]
+    fn of_two_alike_in_one_folder_the_other_is_shown_when_one_goes() {
+        let a = App::new(server(4));
+        for _ in 0..2 { a.server.call(json!({ "op": "append", "path": "[Gmail]/All Mail", "raw": letter("w1", 0, 4, ""), "date": date(1.0) })); a.again(); }
+        let uid = a.store.location(a.messages(a.view(View::Archive)[0].id)[0].id).unwrap().unwrap().1;
+        assert_eq!(a.server.call(json!({ "op": "strike", "path": "[Gmail]/All Mail", "uid": uid })), true);
+        a.again(); a.again();
+        assert_eq!((a.view(View::Archive).len(), a.server.ids("[Gmail]/All Mail").len()), (1, 1));
+    }
+    /// Looking through many folders takes longer than a minute, and nothing else is to be done. The bin is emptied all the same. As soon as new mail is there, it ends.
+    #[test]
+    fn many_slow_folders_do_not_keep_the_bin_from_being_emptied() {
+        for news in [false, true] {
+            let a = App::new(server(0));
+            for n in 0..30 { a.server.call(json!({ "op": "make", "path": format!("F{n}") })); }
+            binned(&a, 0, &["w1"], &[""]);
+            a.again();
+            let mut events = a.store.subscribe();
+            a.server.call(json!({ "op": "late", "command": "SELECT \"F", "ms": 2300 }));
+            let begin = Instant::now();
+            empty(&a);
+            if news { std::thread::sleep(ms(5000)); a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("n1", 0, 0, "") })); }
+            while !a.clean() { assert!(begin.elapsed() < Duration::from_secs(150)); std::thread::sleep(ms(100)); }
+            a.server.call(json!({ "op": "late" }));
+            let (took, told) = (begin.elapsed(), refusals(|| events.try_recv().ok()));
+            assert_eq!((a.server.ids("Trash").len(), told.len()), if news { (1, 1) } else { (0, 0) }, "{took:?} {told:?}");
+            assert!(news && took < ms(66_000) || !news && took > ms(61_000), "{took:?}");
+        }
+    }
     /// One person, no other app, and a line that holds: what is deleted for good goes, also where one letter came twice, and the other copy stays. Only where a list has
     /// changed its copy is that refused, and the person told: Ugot shows both as one letter with the text of the first. `UGOT_WAYS` takes more ways to the bin.
     #[test]
@@ -3860,7 +4155,8 @@ mod walk {
         away: Option<String>, moved: Option<String>, undo: Option<ugot_core::actions::Undo>, /// Only the person does anything, and every answer arrives. Then all that was chosen has to go.
         alone: bool, /// With the scenes that go wrong more often, and how many folders another app has made.
         rough: bool, new: usize, again: bool, erased: BTreeMap<String, i64>, /// Which are old, all copies seen so far with their mark, which of them may go now, which were ever chosen, saved or touched by another app, and are gone.
-        old: usize, seen: BTreeMap<String, String>, may: BTreeSet<String>, ever: BTreeSet<String>, saved: BTreeSet<String>, touched: BTreeSet<String>, gone: BTreeSet<String>, /// Chosen, but nobody can say which one of these it was.
+        old: usize, /// For what was added later, so that the steps of a seed stay what they were.
+        more: Dice, both: Dice, extra: bool, seen: BTreeMap<String, String>, may: BTreeSet<String>, ever: BTreeSet<String>, saved: BTreeSet<String>, touched: BTreeSet<String>, gone: BTreeSet<String>, /// Chosen, but nobody can say which one of these it was.
         any: Vec<String>, absent: Option<String>, known: BTreeMap<i64, String>, /// Those that were in two places, as after a copy whose answer got lost.
         doubled: BTreeSet<(String, String)>, /// Said once that it may be there twice, and so often it was deleted since and is still there.
         twice: BTreeMap<String, usize>, chosen: Vec<Chosen>, untold: Vec<(usize, usize)>, /// Told, when, and not yet known of which.
@@ -3923,13 +4219,13 @@ mod walk {
             let waits: Vec<i64> = self.a.store.dirty(self.a.account).unwrap().into_iter().map(|d| d.id).collect();
             let (whose, copies) = (self.whose(ids), self.copies());
             let shown: Vec<(i64, String)> = ids.iter().filter_map(|id| Some((*id, self.a.store.message(*id).unwrap()?.text))).collect();
-            self.a.store.purge(ids).unwrap();
+            let all = self.a.store.purge(ids).unwrap() == ids.len();
             // Of a bin that was never read Ugot notes only with this how it is numbered.
             let after = self.whose(ids);
             let whose: Vec<Option<String>> = whose.into_iter().zip(after).map(|(before, after)| before.or(after)).collect();
             for (id, text) in shown {
-                // It had just left the bin, so nothing was done.
-                if self.a.store.message(id).unwrap().is_some_and(|m| m.role != Role::Gone) { continue; }
+                // It had just left the bin, so nothing was done. Ugot may also have erased it already, and show another one like it there (seed 54356).
+                if !all && self.a.store.message(id).unwrap().is_some_and(|m| m.role != Role::Gone) { continue; }
                 let mark = self.all.keys().find(|m| text.contains(*m)).unwrap().clone();
                 self.erased.insert(mark.clone(), id);
                 let c = self.count.get_mut(&mark).unwrap();
@@ -4045,7 +4341,7 @@ mod walk {
             self.call(json!({ "op": "refuse", "command": command, "answer": answer }));
             self.say(format!("{answer} {command}"));
         }
-        fn calm(&mut self) { self.call(json!({ "op": "refuse" })); if self.kind == 3 { self.call(json!({ "op": "jmapSet", "set": { "refuse": null, "vanish": false, "lose": false, "loseAt": 0 } })); } }
+        fn calm(&mut self) { self.call(json!({ "op": "refuse" })); self.call(json!({ "op": "unlist" })); if self.kind == 3 { self.call(json!({ "op": "jmapSet", "set": { "refuse": null, "vanish": false, "lose": false, "loseAt": 0 } })); } }
 
         /// The line drops while one is moved. Before Ugot is back, another app moves or copies the same one, and the person thinks again.
         fn halfway(&mut self, t: &ThreadSummary) {
@@ -4147,10 +4443,22 @@ mod walk {
                 std::thread::sleep(Duration::from_millis(150));
             } else if self.d.next(5) > 0 { self.takes(trash, &mark, &to, false); }
             if shut { self.call(json!({ "op": "refuse", "command": format!("(SELECT|EXAMINE|STATUS) \"?{to}"), "answer": "NO [UNAVAILABLE] Not now" })); self.say(format!("{to} is shut")); }
+            // Bridge that is only just filling its cache leaves folders out. Of one that was never listed nobody can know, so that is not asked for.
+            if self.kind < 3 && !new && self.extra && self.more.one_in(3) { let broken = self.more.one_in(3); self.call(json!({ "op": "unlist", "path": to, "broken": broken })); self.say(format!("{to} is not listed, broken {broken}")); }
+            // Under two labels as well: the list leaves out one of them, and the other one, or the same, does not open. UGOT_MORE=1 plays as before that.
+            if self.kind == 2 && !new && !shut && self.extra && number("UGOT_MORE") != Some(1) && self.both.one_in(3) {
+                for l in ["Labels/Blue", "Labels/Red"] { self.call(json!({ "op": "make", "path": l })); self.call(json!({ "op": "shift", "path": trash, "has": body(&mark), "to": l, "copy": true })); }
+                self.call(json!({ "op": "unlist", "path": "Labels/Blue" }));
+                let l = ["Labels/Blue", "Labels/Red", ""][self.both.next(3)];
+                if !l.is_empty() { self.call(json!({ "op": "refuse", "command": format!("(SELECT|EXAMINE|STATUS) \"?{l}"), "answer": "NO [UNAVAILABLE] Not now" })); }
+                self.say(format!("under two labels, Labels/Blue is not listed, shut: {l}"));
+            }
             // By place: after a copy whose answer got lost one letter is in two.
             let places = |w: &Self| w.copies().all.iter().filter(|x| is(&x.2, &mark)).map(|x| x.1.len()).sum::<usize>();
             let (told, before) = (self.told, places(self));
             self.erase(&ids);
+            // Another app had erased the chosen one just before, so there was nothing left to do, and nothing to tell (seeds 26131, 31499 and 35159).
+            let gone = self.chosen.last().is_some_and(|c| c.mark == mark && c.own.as_ref().is_some_and(|o| self.gone.contains(o)));
             // Another letter with the same subject may be the one that was in the bin.
             let asked = matches!(&ids[..], [id] if self.a.store.message(*id).unwrap().is_some_and(|m| m.role == Role::Gone && m.text.contains(&mark)));
             if ours.is_some() { self.call(json!({ "op": "jmapSet", "set": { "hold": null } })); }
@@ -4166,7 +4474,7 @@ mod walk {
             let after = places(self);
             // Without an id it cannot be found where it was saved, and is shown there as new mail.
             let named = self.kind == 3 || self.all[&mark].id.is_some();
-            if asked && named && done && after >= before && self.told == told { return Err(format!("{mark} was deleted for good, all {after} are still there, and nobody was told")); }
+            if asked && !gone && named && done && after >= before && self.told == told { return Err(format!("{mark} was deleted for good, all {after} are still there, and nobody was told")); }
             self.calm();
             // The same with a wish that is no deletion.
             if self.kind < 3 && self.d.one_in(3) { self.waits()?; }
@@ -4208,7 +4516,8 @@ mod walk {
             let n = self.d.next(32);
             if self.alone && !matches!(n, 0..=6 | 13 | 14 | 26) {
                 // Something may be on its way when it is deleted, but not when the line goes or Ugot is started again.
-                let settled = |w: &Self| w.a.until("all of it to arrive", |a| { a.engine.sync_now(); a.clean() });
+                // A change in a folder that stays shut is given up after 60 times the grace, which is 15 seconds here (seed 100028184).
+                let settled = |w: &Self| { let end = Instant::now() + Duration::from_secs(20); while !w.a.clean() && Instant::now() < end { w.a.engine.sync_now(); std::thread::sleep(ms(30)); } w.a.until("all of it to arrive", |a| a.clean()) };
                 if n > 28 { settled(self); self.a.engine.shutdown(); self.a.engine = start(&self.a.store, &self.a.secrets, &self.a.server); return self.say("restart"); }
                 let Some((view, t)) = self.d.of(&binned).cloned() else { return };
                 let ids = self.a.store.discarded(view, None, (n > 8).then_some(&[t.id][..])).unwrap().0;
@@ -4332,6 +4641,10 @@ mod walk {
         }
         fn end(&mut self) -> Result<(), String> {
             self.calm();
+            self.call(json!({ "op": "close" }));
+            // A cut that follows its answer comes a moment later, and would close the server for good.
+            std::thread::sleep(Duration::from_millis(120));
+            self.down = true;
             self.gate(false);
             self.say("the end");
             self.a.until("the server again", |a| { a.again(); a.store.health(a.account).receiving.trouble.is_none() });
@@ -4412,10 +4725,12 @@ mod walk {
         let account = block_on(engine.add_account(login("testpass", if kind == 3 { server.jmap_settings() } else { server.settings() }))).unwrap().id;
         let a = App { engine, store, secrets, account, server: server.clone() };
         a.until("the first sync", |a| a.status() == AccountStatus::Ok);
-        let mut w = Walk { a, d: Dice(seed), kind, all: BTreeMap::new(), count: BTreeMap::new(), steps: vec![], events, told: 0, copied: 0, twice: BTreeMap::new(), down: false, away: None, undo: None, alone: (seed / DEALT) % 5 == 1 || number("UGOT_ALONE").is_some(), rough: !ONCE_WRONG.contains(&seed) && !WRONG_LATER.contains(&seed) && number("UGOT_OLD").is_none(), new: 0, again: false, erased: BTreeMap::new(), old: if ONCE_WRONG.contains(&seed) { 4 } else { line.next(8) }, seen: BTreeMap::new(), may: BTreeSet::new(), ever: BTreeSet::new(), saved: BTreeSet::new(), touched: BTreeSet::new(), gone: BTreeSet::new(), any: vec![], absent: None, moved: None, known: BTreeMap::new(), doubled: BTreeSet::new(), chosen: vec![], untold: vec![], spare: vec![], looks: 0, tally };
+        let mut w = Walk { a, d: Dice(seed), kind, all: BTreeMap::new(), count: BTreeMap::new(), steps: vec![], events, told: 0, copied: 0, twice: BTreeMap::new(), down: false, away: None, undo: None, alone: (seed / DEALT) % 5 == 1 || number("UGOT_ALONE").is_some(), rough: !ONCE_WRONG.contains(&seed) && !WRONG_LATER.contains(&seed) && number("UGOT_OLD").is_none(), new: 0, again: false, erased: BTreeMap::new(), old: if ONCE_WRONG.contains(&seed) { 4 } else { line.next(8) }, more: Dice(seed ^ 0x5EED), both: Dice(seed ^ 0x1ABE1), extra: number("UGOT_MORE") != Some(0), seen: BTreeMap::new(), may: BTreeSet::new(), ever: BTreeSet::new(), saved: BTreeSet::new(), touched: BTreeSet::new(), gone: BTreeSet::new(), any: vec![], absent: None, moved: None, known: BTreeMap::new(), doubled: BTreeSet::new(), chosen: vec![], untold: vec![], spare: vec![], looks: 0, tally };
         for i in 0..4 { let m = Sent { id: (kind == 2 || i != 3).then_some(i), subject: format!("Letter {i}"), date: date(1.0 + i as f64 + if i == w.old { 960.0 } else { 0.0 }), mark: format!("mark{i}x") }; let inbox = w.inbox(); w.put(inbox, m); }
         w.a.until("the first mail", |a| { a.again(); a.view(View::Inbox).len() == 4 });
         w.see();
+        // One folder that never opens, or not before the end.
+        if w.rough && w.extra && kind < 3 && w.more.one_in(5) { let path = if w.more.one_in(2) { w.work().to_string() } else { w.fresh() }; w.call(json!({ "op": "close", "path": path })); w.say(format!("{path} stays shut")); }
         (w, slow, again)
     }
     fn walk(server: &Arc<Fixture>, seed: u64, kind: usize, tally: &mut Tally) -> Result<(), String> {
@@ -4519,8 +4834,8 @@ mod walk {
         let seeds: Vec<u64> = match number("UGOT_SEED") { Some(s) => vec![s], None => (from..=from + number("UGOT_SEEDS").unwrap_or(SEEDS)).chain(ONCE_WRONG).chain(WRONG_LATER).collect() };
         // One kind alone, with everybody at it.
         let only = number("UGOT_KIND").map(|k| k as usize % KINDS.len());
-        // Seed 0 is the fixed one, and one alone is walked too with every kind of server.
-        let work: Vec<Vec<u64>> = (0..KINDS.len()).map(|k| seeds.iter().copied().filter(|s| seeds.len() == 1 || *s == 0 || *s % DEALT == k as u64 % DEALT).collect()).collect();
+        // Seed 0 is the fixed one, and one alone is walked too with every kind of server. One kind alone walks all of them.
+        let work: Vec<Vec<u64>> = (0..KINDS.len()).map(|k| seeds.iter().copied().filter(|s| only.map_or(seeds.len() == 1 || *s == 0, |o| o == k) || only.is_none() && *s % DEALT == k as u64 % DEALT).collect()).collect();
         let (next, sum, bad) = (Mutex::new([0usize; KINDS.len()]), Mutex::new([(); KINDS.len()].map(|()| Tally::default())), Mutex::new(vec![]));
         std::thread::scope(|s| for worker in 0..16 { let (next, sum, bad, work) = (&next, &sum, &bad, &work); s.spawn(move || {
             let kind = only.unwrap_or(worker % KINDS.len());
@@ -4529,7 +4844,11 @@ mod walk {
                 let n = { let mut n = next.lock().unwrap(); n[kind] += 1; n[kind] - 1 };
                 let Some(&seed) = work[kind].get(n) else { break };
                 let mut t = Tally::default();
-                if let Err(e) = walk(&server, seed, kind, &mut t) { bad.lock().unwrap().push(e); }
+                // What waits in vain ends by a panic, which does not know the seed.
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| walk(&server, seed, kind, &mut t))) {
+                    Ok(r) => if let Err(e) = r { bad.lock().unwrap().push(e); },
+                    Err(e) => bad.lock().unwrap().push(format!("seed {seed}, server {}: {}", KINDS[kind], e.downcast_ref::<String>().map_or("it panicked", String::as_str))),
+                }
                 let sum = &mut sum.lock().unwrap()[kind];
                 (sum.asked, sum.erased, sum.told, sum.idle, sum.free, sum.alone, sum.swapped, sum.twice) = (sum.asked + t.asked, sum.erased + t.erased, sum.told + t.told, sum.idle + t.idle, sum.free + t.free, sum.alone + t.alone, sum.swapped + t.swapped, sum.twice + t.twice);
                 for (w, n) in t.why { *sum.why.entry(w).or_default() += n; }
@@ -5054,6 +5373,27 @@ fn jmap_of_two_alike_the_other_is_not_erased_when_the_chosen_one_is_gone() {
     a.settled("the end");
     assert_eq!(copies().len(), 1);
 }
+/// Two that are exactly alike, one in the bin and one in the inbox, and another app has erased the one in the bin. When the letter is deleted for good then, the one that
+/// Ugot knows of stays, and the person is told. The walk does not ask for that (seeds 26131, 31499 and 35159).
+#[test]
+fn jmap_when_another_app_erased_the_chosen_one_the_person_hears_of_the_other() {
+    let (a, raw) = (App::jmap(Fixture::jmap(&[])), ana("p1", "Lunch", 1.0).raw());
+    for _ in 0..2 { a.server.call(json!({ "op": "jmapAdd", "raw": raw })); a.again(); }
+    let copies = || -> Vec<(String, String)> { serde_json::from_value(a.server.call(json!({ "op": "jmapCopies", "has": "<p1@x>" }))).unwrap() };
+    let t = a.id("Lunch");
+    a.store.act(Action::Trash, &[t]).unwrap();
+    a.settled("the bin");
+    let ours = copies().into_iter().find(|c| c.1 == "Trash").unwrap().0;
+    let mut events = a.store.subscribe();
+    a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "down" }));
+    a.server.call(json!({ "op": "jmapGone", "id": ours }));
+    assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, Some(&[t])).unwrap().0).unwrap(), 1);
+    a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "ok" }));
+    a.settled("the end");
+    assert_eq!((copies().len(), a.find("Lunch").is_some()), (1, true));
+    let told = refusals(|| events.try_recv().ok());
+    assert_eq!(told.len(), 1, "{told:?}");
+}
 /// Another app puts a second copy right into the bin and erases the one that Ugot goes by. The letter is still in the bin, so it is shown there, and
 /// if the person was just deleting it for good, they hear that it is not gone.
 #[test]
@@ -5077,6 +5417,8 @@ fn jmap_the_other_copy_in_the_bin_is_not_forgotten() {
         a.server.call(json!({ "op": "jmapGone", "id": ours }));
         if chosen { assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, Some(&[t])).unwrap().0).unwrap(), 1); }
         a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "ok" }));
+        // After several tries in vain the next one comes only in more than a minute.
+        a.engine.sync_now();
         a.settled("the end");
         a.again();
         let told = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| matches!(e, Event::Refused { text, .. } if text.contains("Trash"))).count();

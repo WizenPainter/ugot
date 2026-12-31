@@ -2750,6 +2750,7 @@
  "the file could not be written": "die Datei konnte nicht geschrieben werden",
  "the folder could not be read completely": "der Ordner konnte nicht vollständig gelesen werden",
  "the folder is gone": "den Ordner gibt es nicht mehr",
+ "the folder “{name}” could not be read": "der Ordner „{name}“ konnte nicht gelesen werden",
  "the guests": "die Gäste",
  "the host": "wer eingeladen hat",
  "the key for the existing mail database is missing from {}": "der Schlüssel für die vorhandene Mail-Datenbank fehlt in {}",
@@ -3019,6 +3020,10 @@
  "{n} messages waiting to be sent": [
   "{n} Nachricht wartet auf den Versand",
   "{n} Nachrichten warten auf den Versand"
+ ],
+ "{n} messages were there more than once. One copy of each was deleted, others are still in “{name}”. Delete them there as well": [
+  "{n} Nachricht war mehrfach vorhanden. Ein Exemplar wurde gelöscht, ein weiteres ist noch in „{name}“. Lösche es dort ebenfalls",
+  "{n} Nachrichten waren mehrfach vorhanden. Je ein Exemplar wurde gelöscht, weitere sind noch in „{name}“. Lösche sie dort ebenfalls"
  ],
  "{n} min ago": "vor {n} min",
  "{n} minutes before": [

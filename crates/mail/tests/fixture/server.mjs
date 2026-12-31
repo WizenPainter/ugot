@@ -146,6 +146,9 @@ let refuse = null // [command, answer, only in this folder]
 let pause = null // [command, ms]: does it at once and answers that much later, once
 let after = null // [command, next command, folder, mail]: the same before the second of two
 let before = null // [command, folder, mail]: another app puts it there just before the server hears this command, once
+let hide = null // [folder, broken]: the list leaves this one out, or its line cannot be read
+let late = null // [command, ms]: every answer to it takes that long
+let closed = null // a folder that does not open, whatever else is refused
 const sockets = new Set()
 let lineNo = 0
 const front = net.createServer((c) => {
@@ -163,12 +166,30 @@ const front = net.createServer((c) => {
     if (after && !after.near && lines.some((l) => l.endsWith(after.command))) after.near = true
     else if (after?.near && lines.some((l) => l.endsWith(after.then))) { const { path, raw } = after; after = null; return ops.append({ path, raw }).then(() => s.write(d)) }
     if (pause && lines.some((l) => new RegExp(`^\\S+ (?:${pause[0]})`).test(l))) { const ms = pause[1]; pause = null; s.unpipe(c); s.pause(); setTimeout(() => s.pipe(c), ms); return s.write(d) }
+    const shut = closed && lines.find((l) => /^\S+ (?:SELECT|EXAMINE|STATUS) /.test(l) && l.includes(` "${closed}"`))
+    if (shut) return c.write(`${shut.split(' ')[0]} NO [UNAVAILABLE] Not now\r\n`)
+    if (late && lines.some((l) => new RegExp(`^\\S+ (?:${late[0]})`).test(l))) { setTimeout(() => s.write(d), late[1]); return }
     const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
     // The line drops when this is asked, before or after the server does it. With DOWN there is no other line until the gate opens.
     if (no) tell(`${line} answered with ${refuse[1]}`)
     if (no && refuse[1].startsWith('CUT')) { const after = refuse[1].startsWith('CUT AFTER'), down = refuse[1].endsWith('DOWN'), cut = async () => { c.destroy(); if (down) { await setGate({ what: 'imap', mode: 'down' }); cuts += 1 } }; if (!refuse[1].endsWith('ALWAYS')) refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(cut, 100) } return cut() }
     // Does it, and nobody ever hears that it is done.
     if (no && refuse[1] === 'MUTE') { const tag = no.split(' ')[0]; refuse = null; s.unpipe(c); s.on('data', (d) => { if (!d.toString('latin1').split('\r\n').some((l) => l.startsWith(tag + ' '))) c.write(d) }); s.resume(); return s.write(d) }
+    const list = !no && hide && lines.find((l) => /^\S+ LIST /.test(l))
+    if (list) {
+      const [tag, [path, broken]] = [list.split(' ')[0], hide]
+      let all = ''
+      const take = (d) => {
+        all += d.toString('latin1')
+        if (!all.split('\r\n').some((l) => l.startsWith(tag + ' '))) return
+        s.off('data', take)
+        const named = (l) => l.startsWith('* LIST ') && (l.endsWith(` "${path}"`) || l.endsWith(` ${path}`))
+        c.write(all.split('\r\n').flatMap((l) => (!named(l) ? [l] : broken ? [l.replace(/"?([^" ]*)"?$/, '($1')] : [])).join('\r\n'), 'latin1')
+        s.pipe(c)
+      }
+      s.unpipe(c); s.on('data', take); s.resume()
+      return s.write(d)
+    }
     // An answer of its own.
     if (no && refuse[1].startsWith('* ')) return c.write(`${refuse[1]}\r\n${no.split(' ')[0]} OK FETCH\r\n`)
     no ? c.write(`${no.split(' ')[0]} ${refuse[1]}\r\n`) : s.write(d)
@@ -363,7 +384,7 @@ const ops = {
   },
   // An empty server again, for the next round of a test.
   clear: () => {
-    refuse = null; log = []
+    refuse = hide = closed = late = null; log = []
     for (const box of Object.values(imap.folderCache)) if (box.messages) { box.messages = []; box.uidvalidity += 1; box.uidnext = 1 }
     for (const s of sockets) s.destroy()
     places.clear(); died.clear(); story = []
@@ -380,7 +401,8 @@ const ops = {
     const r = await c[copy ? 'messageCopy' : 'messageMove'](`${uid}`, to, { uid: true })
     if (!r || !(c.capabilities.has('UIDPLUS') ? r.uidMap?.has(uid) : box.messages.some((m) => m.raw.toString().includes(has)))) return false
     const made = copy && box.messages.find((x) => x.uid === r.uidMap?.get(uid))
-    if (made) { made.own = null; note(made, box) }
+    // Under a label it is the same letter.
+    if (made && !to.startsWith('Labels/')) { made.own = null; note(made, box) }
     shifted = (made || m).own
     return true
   }),
@@ -411,6 +433,10 @@ const ops = {
   line: ({ what, slow = 0, again = 0 }) => { Object.assign(gates[what], { slow, again }) },
   gates: () => Object.fromEntries(Object.entries(gates).map(([n, g]) => [n, { mode: g.mode, tries: g.tries, lines: g.lines.size, open: [...g.lines].map((l) => ({ from: l.from, ms: Date.now() - l.at, asked: l.asked, said: l.said, through: l.s.readyState })), listening: g.server.listening }])),
   refuse: ({ command, answer, path }) => { refuse = command ? [command, answer, path] : null },
+  unlist: ({ path, broken }) => { hide = path ? [path, broken] : null },
+  late: ({ command, ms }) => { late = command ? [command, ms] : null },
+  strike: ({ path, uid }) => { const box = imap.getMailbox(path), n = box.messages.findIndex((m) => m.uid === uid); if (n >= 0) box.messages.splice(n, 1); return n >= 0 },
+  close: ({ path }) => { closed = path ?? null },
   pause: ({ command, ms }) => { pause = [command, ms] },
   after: (a) => { after = { ...a } },
   before: ({ command, path, raw }) => { before = [command, path, raw] },

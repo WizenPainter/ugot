@@ -149,6 +149,7 @@ jobs:
             set -- $t; d=$PWD/shots/mac-$1$2; mkdir -p $d; echo "== $t"; args="$2 $d"; [ $1 != later ] || { export LATER_PART=$2; args=$d; }
             [ $1 != search ] || { export SEARCH_PART=$2; args=$d; }
             timeout $([ $1 = search ] || [ $1 = downloads ] && echo 900 || echo 300) crates/app/tests/session.sh $d python3 crates/app/tests/run.py $1.py $args > $d/said.log 2>&1 || { bad=1; echo "FAILED"; }
+            grep "^FAIL" $d/said.log || true
             grep -v "libEGL\|MESA\|pw.conf\|dbus\|portal\|^$" $d/said.log | tail -15
           done; exit $bad
       - uses: actions/upload-artifact@v4

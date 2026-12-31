@@ -202,7 +202,8 @@ pub fn xoauth2(user: &str, token: &str) -> String { BASE64_STANDARD.encode(forma
 pub struct Imap { conn: Conn, tag: u32, caps: HashSet<String>, exists: Option<u32>, current: Option<String>, /// Of the open folder. `None` when the server did not say, and then its numbers prove nothing.
     pub validity: Option<u32>, /// Proton Mail Bridge names its engine in the greeting.
     pub gluon: bool, /// An answer was left half read, so what comes next cannot be told apart from it.
-    pub lost: bool }
+    pub lost: bool, /// The last list of folders had lines that could not be read.
+    pub unclear: bool }
 
 impl Imap {
     pub async fn connect(ep: &Endpoint, user: &str, auth: &Auth) -> Result<Self> {
@@ -214,7 +215,7 @@ impl Imap {
     /// Everything up to the sign-in, encrypted as `ep` asks.
     pub async fn reach(ep: &Endpoint) -> Result<Self> { crate::sync::reach(Self::reached(ep), Self::reached(ep)).await }
     async fn reached(ep: &Endpoint) -> Result<Self> {
-        let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: None, current: None, validity: None, gluon: false, lost: false };
+        let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: None, current: None, validity: None, gluon: false, lost: false, unclear: false };
         let greeting = match c.response().await? {
             Some(Response::Status { status, text, code, .. }) => {
                 if status == "BYE" { return Err(Error::Busy(t!("the server is not taking connections: {text}"))); }
@@ -371,11 +372,15 @@ impl Imap {
         let mut r = self.run(Cmd::new("LIST \"\" \"*\"")).await?.expect("Could not list the folders")?;
         // Some servers only tell which folder is Sent when asked.
         let roles = |r: &Reply| r.untagged("LIST").any(|l| l.first().is_some_and(|f| f.list().iter().any(|v| ["\\Sent", "\\Trash", "\\All", "\\Archive"].iter().any(|u| v.is(u)))));
+        // A folder that is only missing because its line was not understood is still there.
+        let line = |l: &&[Val]| l.len() >= 3 && !matches!(l[2], Val::List(_));
+        let odd = |r: &Reply| r.skipped > 0 || !r.untagged("LIST").all(|l| line(&l));
+        self.unclear = odd(&r);
         if !roles(&r) && self.has("SPECIAL-USE") {
             let more = self.run(Cmd::new("LIST \"\" \"*\" RETURN (SPECIAL-USE)")).await?;
-            if more.ok && roles(&more) { r = more; }
+            if more.ok && roles(&more) { self.unclear |= odd(&more); r = more; }
         }
-        let entries = r.untagged("LIST").filter(|l| l.len() >= 3);
+        let entries = r.untagged("LIST").filter(line);
         Ok(entries.map(|l| ListEntry { flags: l[0].list().iter().map(|v| v.text().into_owned()).collect(), delimiter: l[1].text().into_owned(), path: l[2].text().into_owned() }).collect())
     }
 

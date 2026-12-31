@@ -231,7 +231,7 @@ impl Store {
     /// Removes the account and its local mail. The caller deletes its secret.
     pub fn delete_account(&self, id: i64) -> Result<()> {
         self.write().execute("DELETE FROM accounts WHERE id = ?", [id])?;
-        self.write().execute("DELETE FROM settings WHERE key IN (?, ?)", [format!("health:{id}"), crate::actions::copying_key(id)])?;
+        self.write().execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?, ?)", [format!("health:{id}"), crate::actions::copying_key(id), format!("unlisted:{id}"), format!("looked_for:{id}"), format!("dropped:{id}"), format!("barred:{id}")])?;
         self.emit(Event::Changed);
         Ok(())
     }

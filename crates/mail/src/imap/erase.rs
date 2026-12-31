@@ -24,7 +24,7 @@ pub struct Proof { path: String, validity: u32, uids: Vec<u32>, /// Those that a
     rows: Vec<i64> }
 
 /// Where messages were seen that a label is about to be taken off, and what Bridge calls them itself, which is the same everywhere.
-pub struct Kept { path: String, all: HashMap<String, (String, DirtyMessage)> }
+pub struct Kept { path: String, all: HashMap<String, Vec<(String, DirtyMessage)>> }
 
 /// What came of moving messages without MOVE.
 pub struct Moved { pub reply: Reply, /// Those that arrived, by their old number, with the new one and its UIDVALIDITY, and whether the server named it or it was found by its id.
@@ -248,8 +248,12 @@ impl Imap {
         let there = self.recognise(store, f, all).await?;
         let sure: Vec<&&Placed> = all.iter().zip(there).filter(|(_, t)| *t == There::Same).map(|(p, _)| p).collect();
         let names = self.own_names(&sure.iter().map(|x| x.0).collect::<Vec<_>>()).await?;
-        Ok(Kept { path: f.path.clone(), all: sure.into_iter().map(|(u, m)| (m.message_id.clone(), (names.get(u).cloned().unwrap_or_default(), m.clone()))).collect() })
+        // By the id it has on the server. Two different ones may have the same, and then one of them is called something else here.
+        let mut all = HashMap::<_, Vec<_>>::new();
+        for (u, m) in sure { all.entry(self.named(store, m)?).or_default().push((names.get(u).cloned().unwrap_or_default(), m.clone())); }
+        Ok(Kept { path: f.path.clone(), all })
     }
+    fn named(&self, store: &Store, m: &DirtyMessage) -> Result<String> { Ok(if mime::is_made_up(&m.message_id) { store.message(m.id)?.and_then(|m| m.references.last().cloned()) } else { None }.unwrap_or(m.message_id.clone())) }
     /// The names that Bridge itself gives to messages of the open folder.
     pub async fn own_names(&mut self, uids: &[u32]) -> Result<HashMap<u32, String>> {
         if uids.is_empty() { return Ok(HashMap::new()); }
@@ -268,11 +272,11 @@ impl Imap {
         for (uid, id) in &there {
             // Gone since it was listed.
             let Some(name) = names.get(uid) else { continue };
-            let (want, m) = &kept.all[*id];
-            if !want.is_empty() && !name.is_empty() { if want == name { uids.push(*uid); } continue; }
+            let want = &kept.all[*id];
+            if !name.is_empty() && want.iter().all(|w| !w.0.is_empty()) { if want.iter().any(|w| w.0 == *name) { uids.push(*uid); } continue; }
             // Without those names it has to be the only one with its id, and the same from start to end.
-            let one = (*uid, DirtyMessage { validity: self.validity, traced: true, ..m.clone() });
-            if there.iter().filter(|x| x.1 == *id).count() != 1 || self.recognise(store, label, &[&one]).await? != [There::Same] { return Ok(Some(t!("it can no longer be told apart from other mail").into())); }
+            let one = (*uid, DirtyMessage { validity: self.validity, traced: true, ..want[0].1.clone() });
+            if want.len() != 1 || there.iter().filter(|x| x.1 == *id).count() != 1 || self.recognise(store, label, &[&one]).await? != [There::Same] { return Ok(Some(t!("it can no longer be told apart from other mail").into())); }
             uids.push(*uid);
         }
         self.erase(store, Proof { path: label.path.clone(), validity: self.validity.unwrap_or(0), uids, rows: vec![] }).await

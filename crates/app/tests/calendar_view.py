@@ -256,10 +256,10 @@ try:
     do("key enter", "wait 250", "frame 4"); check("and it stands there", lambda: "14:00–15:00" in one("Changed: Budget review"))
     do("key cmd-z", "frame 4"); check("undone, no time for it", lambda: not events("Changed: Budget review"))
 
-    # What begins soon stands in the sidebar. On a Monday just before ten the weekly plan is sooner.
+    # What begins soon stands in the sidebar. On a Monday just before ten the weekly plan is sooner, and on some days just before two the budget review.
     soon = datetime.now() + timedelta(minutes=8)
     do("key c", "frame 4", f"type Handover {soon:%H:%M} 30m", "frame 4", "key enter", "wait 250", "frame 4", "wait 2500", "frame 4")
-    check("the next event is in the sidebar", lambda: any(re.match(r"Next: (Handover, in [78] minutes|Weekly plan, in \d minutes?)", e["label"] or "") for e in find("id:next-event")["elements"])); shot("next-line")
+    check("the next event is in the sidebar", lambda: any(re.match(r"Next: (Handover, in [78] minutes|(Weekly plan|Budget review), in \d minutes?)", e["label"] or "") for e in find("id:next-event")["elements"])); shot("next-line")
     do("key g", "key c", "key w", "wait 300", "frame 4")
     do("key 3", "frame 4"); shot("three-days")
     do("key d", "frame 4"); shot("one-day")
