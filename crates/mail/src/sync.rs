@@ -256,12 +256,16 @@ impl Worker<'_> {
         let mut folders = folders.to_vec();
         if dirty.iter().any(|m| m.role == Role::Spam) && !folders.iter().any(|f| f.role == Role::Spam) { folders.extend(self.make_junk(imap).await?); }
         let folders = &folders[..];
+        // Another app may have made a folder just now, and filed it there.
+        let grace = self.shared.services.pace.grace;
+        if !self.own.labels && dirty.iter().any(|m| m.uid.is_none() && self.missing.get(&m.id).is_some_and(|t| t.elapsed() > grace)) { self.learn(imap, folders).await?; }
         for mut m in dirty {
             // Before it is given up, every folder is asked. Another app may have filed it in one that was read while it still had its old place here.
-            let last = self.missing.get(&m.id).is_some_and(|t| t.elapsed() > self.shared.services.pace.grace);
+            let last = self.missing.get(&m.id).is_some_and(|t| t.elapsed() > grace);
+            let mut asked = true;
             let place = match (m.folder_id, m.uid) {
                 (Some(f), Some(u)) => Some((f, u)),
-                _ => match self.search_all(imap, folders, &m, last).await {
+                _ => match self.search_all(imap, folders, &m, last, &mut asked).await {
                     Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); continue; }
                     Err(e) => return Err(e),
                     Ok(Some((f, at))) => { if !self.store.found_shown(m.id, f, at.uid, at.validity)? { self.again |= self.may_repeat(); continue; } (m.validity, m.traced) = (at.validity, true); Some((f, at.uid)) }
@@ -273,7 +277,7 @@ impl Worker<'_> {
                 if self.store.refilling(self.account.id, now_ms())? { self.missing.remove(&m.id); continue; }
                 // With no known place, it came from a server this account no longer uses. There is nothing to change here, and it may be the only copy.
                 if m.folder_id.is_none() { if self.own.unsettled() { self.again |= self.may_repeat(); } else { self.store.settle(m.id, m.version)?; } continue; }
-                if !mime::is_made_up(&m.message_id) { if self.own.unsettled() { self.again |= self.may_repeat(); } else if last { self.given_up(&m)?; } else { self.missing.entry(m.id).or_insert_with(Instant::now); } continue; }
+                if !mime::is_made_up(&m.message_id) { if self.own.unsettled() { self.again |= self.may_repeat(); } else if last && asked { self.given_up(&m)?; } else { self.missing.entry(m.id).or_insert_with(Instant::now); } continue; }
                 // Without an id it cannot be looked for, so it would wait for ever.
                 if let Some(f) = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned() { self.unsure(&f, [&(0, m)])?; }
                 continue;
@@ -301,10 +305,12 @@ impl Worker<'_> {
         }
         self.erase_all(imap, folders, gone).await
     }
+    /// Whether it has been looked for long enough, counted from the first time.
+    fn overdue(&mut self, m: &DirtyMessage) -> bool { self.missing.entry(m.id).or_insert_with(Instant::now).elapsed() > self.shared.services.pace.grace }
     /// A changed message that is in no folder. It stays pending and is looked for again, because some servers find moved mail only
     /// after a while. Then it was deleted in another app before our change got there.
     fn given_up(&mut self, m: &DirtyMessage) -> Result<()> {
-        if self.missing.entry(m.id).or_insert_with(Instant::now).elapsed() <= self.shared.services.pace.grace { return Ok(()); }
+        if !self.overdue(m) { return Ok(()); }
         self.store.clear_dirty(m.id, m.version)?;
         self.store.removed_elsewhere(m.id)?;
         // Deleted for good only a moment ago, it still has to be looked for in every folder.
@@ -381,8 +387,8 @@ impl Worker<'_> {
         let (r, there) = if copies {
             let done = imap.copy_over(self.store, from, to, &batch, tag).await?;
             if !tag { self.store.set_copying(from.account_id, &Default::default())?; }
-            // Not again and again, or each time leaves one more copy.
-            if let Some(why) = done.stuck { let n = self.put_some_back(&why, from, batch)?; self.look_in(to, done.there.len().saturating_sub(n))?; return Ok(arrived); }
+            // Not again and again, or each time leaves one more copy. Of the one that is left the person has to know: deleted for good later, that one stays (seed 20071073).
+            if let Some(why) = done.stuck { let left = batch.iter().filter(|(u, _)| done.there.contains_key(u)).count(); self.put_back(&why, from, batch)?; self.look_in(to, left)?; return Ok(arrived); }
             (done.reply, done.there)
         } else {
             let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
@@ -463,7 +469,7 @@ impl Worker<'_> {
     async fn finish<'b>(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, all: &[&'b Placed], c: &Copying) -> Result<Vec<&'b Placed>> {
         let r = imap.resume(self.store, from, to, all, c).await?;
         let (done, rest): (Vec<_>, Vec<_>) = all.iter().copied().zip(r.there).partition(|(p, _)| r.done.contains_key(&p.0));
-        if let Some(why) = r.stuck { let (all, n) = (done.len(), self.put_some_back(&why, from, done.into_iter().map(|x| x.0))?); self.look_in(to, all - n)?; } else { for ((u, m), _) in done { self.store.set_place(m.id, to.id, Some(r.done[u]), Some(c.validity))?; } }
+        if let Some(why) = r.stuck { let left = done.len(); self.put_back(&why, from, done.into_iter().map(|x| x.0))?; self.look_in(to, left)?; } else { for ((u, m), _) in done { self.store.set_place(m.id, to.id, Some(r.done[u]), Some(c.validity))?; } }
         // Moved by the server they are either gone from there or were never touched.
         let rest: Vec<(&Placed, There)> = rest.into_iter().filter(|(_, t)| c.next.is_some() || *t == There::Nothing).collect();
         if rest.is_empty() { return Ok(vec![]); }
@@ -508,24 +514,22 @@ impl Worker<'_> {
     }
 
     /// The server will not file these, so they go back to where they are. Whatever else changed, it has.
-    fn put_back<'b>(&mut self, why: &str, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<()> { self.put_some_back(why, from, all).map(|_| ()) }
-    /// How many. One about which somebody has decided anew meanwhile is not among them.
-    fn put_some_back<'b>(&mut self, why: &str, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<usize> {
+    fn put_back<'b>(&mut self, why: &str, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<()> {
         let mut n = 0;
         for (_, m) in all { n += usize::from(self.store.put_back(m.id, m.version)?); }
         log::info!("account {}: {n} put back into a folder with the role {}", self.account.id, from.role.as_str());
         if n > 0 { self.took_back(not_accepted(&crate::one_line(why, 200), n)); self.changed = true; }
-        Ok(n)
+        Ok(())
     }
 
-    /// Look for a message in every folder where it can be, starting with where it was.
-    async fn search_all(&mut self, imap: &mut Imap, folders: &[Folder], m: &DirtyMessage, last: bool) -> Result<Option<(i64, At)>> {
+    /// Look for a message in every folder where it can be, starting with where it was. The `last` time in all there are, and `asked` says whether each could be read.
+    async fn search_all(&mut self, imap: &mut Imap, folders: &[Folder], m: &DirtyMessage, last: bool, asked: &mut bool) -> Result<Option<(i64, At)>> {
         let own = self.own.list.iter().filter(|f| Some(f.id) == m.folder_id || m.role == Role::Folder && m.filed.iter().any(|x| x.0 == f.id) || last && !self.own.labels && !self.own.tags.contains(&f.id));
         let mut order: Vec<Folder> = folders.iter().chain(own).cloned().collect();
         order.sort_by_key(|f| (Some(f.id) != m.folder_id, match f.role { Role::Trash => 0, Role::Inbox => 1, Role::Sent => 2, Role::Archive => 3, Role::Spam => 4, Role::Folder | Role::Gone => 5 }));
         for f in order {
             match locate(imap, self.store, &f, m.id, &m.message_id).await {
-                Err(Error::Server(_)) if f.role == Role::Folder => self.own.look_again(),
+                Err(Error::Server(_)) if f.role == Role::Folder && !imap.lost => { self.own.look_again(); *asked = false; }
                 r => if let Some(at) = r? { return Ok(Some((f.id, at))); },
             }
         }

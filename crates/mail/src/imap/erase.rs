@@ -44,6 +44,9 @@ pub(super) fn erases(cmd: &[Vec<u8>]) -> bool {
     match verb { Some("EXPUNGE" | "CLOSE" | "DELETE") => true, Some("STORE") => line.contains("\\DELETED"), _ => false }
 }
 
+/// So many ids are asked for in one command.
+const AT_ONCE: usize = 25;
+
 fn is_bin(f: &Folder) -> bool { matches!(f.role, Role::Trash | Role::Spam) }
 
 impl Imap {
@@ -80,8 +83,13 @@ impl Imap {
         for f in folders {
             let now = self.select(&f.path).await?;
             if now.exists == Some(0) { continue; }
-            // Asking for each is quicker than reading all, unless there are many of them.
-            if ids.len() <= 5.max(now.exists.unwrap_or(0) as usize / 200) && ids.iter().all(|id| id.is_ascii()) {
+            // Asking for a few is quicker than reading all, and so is asking for some in a big folder, several at a time. Many are not: for 200 among
+            // 30,000 that took five times as long.
+            let (ascii, many) = (ids.iter().all(|id| id.is_ascii()), ids.len() > 5);
+            if ascii && many && ids.len() <= now.exists.unwrap_or(0) as usize / 200 {
+                match self.several(f, &ids).await { Err(Error::Server(_)) if !self.lost => {} r => { for (id, at) in r? { found.entry(id).or_default().extend(at); } continue; } }
+            }
+            if ascii && !many {
                 for id in &ids { for uid in self.search(Cmd::new("HEADER Message-ID ").string(id)).await? { found.entry(id.to_string()).or_default().push((f.id, self.validity, uid)); } }
                 continue;
             }
@@ -94,18 +102,64 @@ impl Imap {
         Ok(found)
     }
 
+    /// The same in one folder, which is open, asked for several ids at once. What the server finds is read, to see which one it is.
+    async fn several(&mut self, f: &Folder, ids: &HashSet<&String>) -> Result<HashMap<String, Vec<(i64, Option<u32>, u32)>>> {
+        let mut found: HashMap<String, Vec<(i64, Option<u32>, u32)>> = HashMap::new();
+        let mut left: Vec<&String> = ids.iter().copied().collect();
+        while !left.is_empty() {
+            // A line of a command must not be too long for the server.
+            let mut long = 0;
+            let n = left.iter().take(AT_ONCE).take_while(|id| { long += id.len() + 30; long < 6000 }).count().max(1);
+            let part: Vec<&String> = left.drain(..n).collect();
+            let mut ask = Cmd::new("");
+            for (i, id) in part.iter().enumerate() { ask = ask.raw(if i + 1 < part.len() { "OR HEADER Message-ID " } else { "HEADER Message-ID " }).string(id); if i + 1 < part.len() { ask = ask.raw(" "); } }
+            let uids = self.search(ask).await?;
+            let mut known = 0;
+            for chunk in uids.chunks(500) {
+                let (got, skipped) = self.fetch(&uid_set(chunk), "(UID ENVELOPE)").await?;
+                if skipped > 0 { return Err(Error::Server(t!("the folder could not be read completely").into())); }
+                for i in got { if let Some(id) = envelope_id(&i).filter(|id| part.contains(&id)) { known += 1; found.entry(id).or_default().push((f.id, self.validity, i.uid())); } }
+            }
+            // The server means one that the envelope does not name.
+            if known != uids.len() { for id in part { let at = self.search(Cmd::new("HEADER Message-ID ").string(id)).await?.into_iter().map(|uid| (f.id, self.validity, uid)).collect::<Vec<_>>(); if !at.is_empty() { found.insert(id.clone(), at); } } }
+        }
+        Ok(found)
+    }
+
+    /// Whether all of these are the chosen message, down to the last byte below the header. Then it does not matter which of them goes, as long as one stays.
+    async fn alike(&mut self, store: &Store, bins: &[Folder], m: &DirtyMessage, places: &[(i64, Option<u32>, u32)]) -> Result<bool> {
+        let mut text: Option<Vec<u8>> = None;
+        for (folder, validity, uid) in places {
+            let Some(f) = bins.iter().find(|b| b.id == *folder) else { return Ok(false) };
+            let one = (*uid, DirtyMessage { validity: *validity, traced: true, ..m.clone() });
+            if self.recognise(store, f, &[&one]).await? != [There::Same] { return Ok(false); }
+            let (got, skipped) = self.fetch(&uid.to_string(), &format!("(UID BODY.PEEK[TEXT]<0.{}>)", crate::sync::MAX_SOURCE)).await?;
+            let Some(b) = got.into_iter().find(|i| i.uid() == *uid).and_then(|mut i| i.body()) else { return Ok(false) };
+            if skipped > 0 || b.len() >= crate::sync::MAX_SOURCE || text.as_ref().is_some_and(|t| *t != b) { return Ok(false); }
+            text = Some(b);
+        }
+        Ok(text.is_some())
+    }
+
     /// Of messages in a bin those that certainly are the chosen ones. What was found by its id has to be the only one with it in all
-    /// bins, and not found after an erasure was sent: then the chosen one is probably gone, and this is the other.
-    pub async fn prove(&mut self, store: &Store, bin: &Folder, bins: &[Folder], all: &[&Placed]) -> Result<(Proof, Vec<There>)> {
+    /// bins, or all of them exactly the same, and not found after an erasure was sent: then the chosen one is probably gone, and this is the other.
+    /// Of several that are the same one goes, and where another one is comes with it, by row.
+    pub async fn prove(&mut self, store: &Store, bin: &Folder, bins: &[Folder], all: &[&Placed]) -> Result<(Proof, Vec<There>, HashMap<i64, (i64, u32)>)> {
         let ids: HashSet<String> = all.iter().filter(|(_, m)| m.traced).map(|(_, m)| m.message_id.clone()).collect();
         let twins = self.everywhere(bins, &ids).await?;
         let mut there = self.recognise(store, bin, all).await?;
-        for ((_, m), t) in all.iter().zip(&mut there) {
-            let alone = !m.traced || !m.doubtful && twins.get(&m.message_id).is_some_and(|v| v.len() == 1);
-            if *t == There::Same && !(alone && is_bin(bin)) { *t = There::Other; }
+        let (validity, mut stays) = (self.validity.unwrap_or(0), HashMap::new());
+        for ((uid, m), t) in all.iter().zip(&mut there).filter(|(_, t)| **t == There::Same) {
+            let at = twins.get(&m.message_id).map_or(&[][..], Vec::as_slice);
+            let sure = is_bin(bin) && (!m.traced || !m.doubtful && match at {
+                [_] => true,
+                [_, _, ..] if at.len() <= 5 && at.iter().any(|x| (x.0, x.2) == (bin.id, *uid)) => self.alike(store, bins, m, at).await?,
+                _ => false,
+            });
+            if !sure { *t = There::Other; } else if let Some(x) = at.iter().find(|x| (x.0, x.2) != (bin.id, *uid)).filter(|_| at.len() > 1) { stays.insert(m.id, (x.0, x.2)); }
         }
         let (uids, rows) = all.iter().zip(&there).filter(|(_, t)| **t == There::Same).map(|((u, m), _)| (*u, m.id)).unzip();
-        Ok((Proof { path: bin.path.clone(), validity: self.validity.unwrap_or(0), uids, rows }, there))
+        Ok((Proof { path: bin.path.clone(), validity, uids, rows }, there, stays))
     }
 
     /// Erases for good. The answer if the server refuses, and then all of it is still there.
@@ -197,7 +251,7 @@ impl Imap {
         Ok(Kept { path: f.path.clone(), all: sure.into_iter().map(|(u, m)| (m.message_id.clone(), (names.get(u).cloned().unwrap_or_default(), m.clone()))).collect() })
     }
     /// The names that Bridge itself gives to messages of the open folder.
-    async fn own_names(&mut self, uids: &[u32]) -> Result<HashMap<u32, String>> {
+    pub async fn own_names(&mut self, uids: &[u32]) -> Result<HashMap<u32, String>> {
         if uids.is_empty() { return Ok(HashMap::new()); }
         let name = |b: Vec<u8>| String::from_utf8_lossy(&b).split_once(':').map(|(_, v)| v.split_whitespace().collect::<String>()).unwrap_or_default();
         Ok(self.fetch(&uid_set(uids), "(UID BODY.PEEK[HEADER.FIELDS (X-Pm-Internal-Id)])").await?.0.into_iter().map(|mut i| (i.uid(), i.body().map(name).unwrap_or_default())).collect())

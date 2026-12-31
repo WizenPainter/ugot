@@ -146,6 +146,8 @@ impl Worker<'_> {
 
         // What is known already may have been changed, moved or deleted.
         let known = self.store.remote(self.account.id)?;
+        let binned: Vec<String> = self.query(&self.folder(Role::Trash).path, since).await?.into_iter().filter(|id| !known.contains_key(id)).collect();
+        self.also(&binned).await?;
         let here: Vec<String> = known.iter().filter(|(_, m)| m.is_some()).map(|(id, _)| id.clone()).collect();
         for chunk in here.chunks(self.jmap.max_get) {
             let (list, gone) = self.get(chunk).await?;
@@ -155,6 +157,8 @@ impl Worker<'_> {
         ids.retain(|id| known.get(id).is_none_or(Option::is_none));
         self.shared.fetching(self.account.id, 0, ids.len());
         for (n, some) in ids.chunks(BATCH).enumerate() { self.download(some, |_| false).await?; self.shared.fetching(self.account.id, (n * BATCH + some.len()).min(ids.len()), ids.len()); }
+        // Of what is new here one may be in the bin as well.
+        if !ids.is_empty() { self.also(&binned).await?; }
         self.store.set_setting(&self.state_key, &Some(state))?;
         let inbox = self.folder(Role::Inbox).id;
         self.store.set_folder_progress(inbox, 1)?;
@@ -192,6 +196,7 @@ impl Worker<'_> {
             let mut new = vec![];
             for chunk in [created.clone(), updated].concat().chunks(self.jmap.max_get) {
                 let (list, gone) = self.get(chunk).await?;
+                self.also(&list.iter().filter(|s| s.role == Some(Role::Trash) && !known.contains_key(&s.id)).map(|s| s.id.clone()).collect::<Vec<_>>()).await?;
                 for s in list {
                     if known.get(&s.id).copied().flatten().is_some() { self.apply(&s).await?; }
                     else if !s.draft && matches!(s.role, Some(Role::Inbox | Role::Sent | Role::Archive | Role::Folder | Role::Spam)) { new.push(s.id); }
@@ -208,6 +213,18 @@ impl Worker<'_> {
             if !more { break; }
         }
         Ok(true)
+    }
+
+    /// Mail that another app put into the bin is not shown. But if it is another copy of a letter that Ugot has, that has to be known when the first one is gone.
+    async fn also(&self, ids: &[String]) -> Result<()> {
+        for some in ids.chunks(self.jmap.max_get) {
+            let v = self.jmap.one("Email/get", json!({ "ids": some, "properties": ["id", "messageId"] })).await?;
+            for e in v["list"].as_array().into_iter().flatten() {
+                let (Some(id), Some(name)) = (e["id"].as_str(), strings(&e["messageId"]).first().and_then(|m| mime::message_id(m))) else { continue };
+                if let Some((row, _)) = self.store.find_message(self.account.id, &name)? { self.store.link_remote(self.account.id, id, Some(row))?; }
+            }
+        }
+        Ok(())
     }
 
     async fn get(&self, ids: &[String]) -> Result<(Vec<Seen>, Vec<String>)> {
@@ -242,10 +259,13 @@ impl Worker<'_> {
         self.store.unlink_remote(self.account.id, remote_id)?;
         let Some(id) = row else { return Ok(()) };
         self.changed = true;
-        // It was about to be deleted for good, and is. Another copy is not next.
-        if self.store.dirty(self.account.id)?.iter().any(|d| d.id == id && d.role == Role::Gone) { return Ok(self.store.purged(id)?); }
+        // It was about to be deleted for good, and is. If Ugot did that itself, there is nothing to tell.
+        let gone = |w: &Self| Ok::<_, Error>(w.store.dirty(w.account.id)?.into_iter().find(|d| d.id == id && d.role == Role::Gone).map(|d| d.erasing));
+        if gone(self)? == Some(true) { return Ok(self.store.purged(id)?); }
         let others = self.store.remote_of(id)?;
         let left: Vec<Seen> = if others.is_empty() { vec![] } else { self.get(&others).await?.0.into_iter().filter(|s| s.role.is_some()).collect() };
+        // Another app did it. Another copy is not next, and the person is told where that is.
+        if gone(self)?.is_some() { return Ok(match left.first() { Some(s) => self.store.rescued(id, self.place(s).unwrap_or(self.folder(Role::Archive)), number(&s.id))?, None => self.store.purged(id)? }); }
         match left.first() {
             // Another copy is still there, so follow that one from now on.
             Some(s) => { let f = self.place(s).unwrap_or(self.folder(Role::Archive)); if !self.store.found_shown(id, f.id, number(&s.id), None)? { return Ok(self.store.purged(id)?); } self.store.moved_elsewhere(id, f, number(&s.id))?; self.store.set_filed(id, &s.filed)?; }
@@ -479,7 +499,7 @@ impl Worker<'_> {
                     if why.is_null() { continue; }
                     return self.put_back(why["description"].as_str().or(why["type"].as_str()).unwrap_or(t!("no reason given")), &[m]);
                 }
-                Err(e) if e.is_null() => { self.store.unlink_remote(self.account.id, copy)?; return Ok(self.store.purged(m.id)?); }
+                Err(e) if e.is_null() => return self.lost(copy).await,
                 Err(e) => e,
             };
             let there = boxes(&e);

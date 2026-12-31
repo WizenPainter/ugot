@@ -6,6 +6,12 @@ use super::*;
 const DAYS: i64 = 30;
 pub(super) const MOST: usize = 200;
 const EVERY: Duration = Duration::from_secs(100);
+/// After so long new mail is read before more is deleted for good.
+const TURN: Duration = Duration::from_secs(2);
+/// Looking through all folders for what is to be deleted for good takes no longer than this. What was not found by then stays, and the person is told.
+const LONGEST: Duration = Duration::from_secs(60);
+fn unread() -> &'static str { t!("the folder could not be read completely") }
+fn vague() -> &'static str { t!("it can no longer be told apart from other mail") }
 pub(super) const HIDDEN_SPAM: &str = ugot_core::lang::mark("Gmail hides its Spam folder from mail apps. In Gmail’s settings, under Labels, switch on “Show in IMAP” for Spam");
 
 pub(super) fn since() -> i64 { now_ms() - DAYS * 86_400_000 }
@@ -48,24 +54,30 @@ impl Worker<'_> {
         let (mut placed, mut lost) = (BTreeMap::<i64, Vec<Placed>>::new(), vec![]);
         for m in gone {
             match (m.folder_id, m.uid) {
-                (None, _) if !refilling => self.nowhere(&m)?,
+                (None, _) if !refilling => self.nowhere(&m, vague())?,
                 // More with its id may still turn up.
                 (Some(_), Some(_)) if m.traced && refilling => {}
                 (Some(f), Some(uid)) => placed.entry(f).or_default().push((uid, m)),
                 _ => lost.push(m),
             }
         }
-        for all in lost.chunks(200) {
+        // The rest waits until new mail was read, but some of it goes each time.
+        let begin = Instant::now();
+        for (n, all) in lost.chunks(200).enumerate() {
+            if n > 0 && begin.elapsed() > TURN { self.again = true; break; }
             match self.find_again(imap, folders, &bins, all.to_vec(), refilling).await {
                 Err(Error::Server(e)) if !imap.lost => for m in all { if let Some(f) = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned() { self.put_back(&e, &f, [&(0, m.clone())])?; } },
                 r => r?,
             }
         }
         // What the server says about one folder must not hold up the others. What was to go from it stays, and the person is told.
+        let mut any = false;
         for (id, all) in placed {
             let Some(f) = folders.iter().find(|f| f.id == id).or(self.own.get(id)).cloned() else { self.own.look_again(); continue };
             let binned = is_bin(f.role) && !(f.role == Role::Spam && self.own.bridge());
             for batch in all.chunks(200) {
+                if any && begin.elapsed() > TURN { self.again = true; return Ok(()); }
+                any = true;
                 match if binned { self.erase(imap, folders, &f, &bins, batch).await } else { self.into_bin(imap, &f, &bins, batch).await } {
                     Err(Error::Server(e)) if !imap.lost => { if f.role == Role::Folder { self.own.look_again(); } self.put_back(&e, &f, batch)?; }
                     r => r?,
@@ -76,8 +88,9 @@ impl Worker<'_> {
     }
 
     /// Another app moved it, and Ugot has not found it yet. The person is told, unless it was on a server that this account no longer uses.
-    fn nowhere(&mut self, m: &DirtyMessage) -> Result<()> {
-        if self.store.unplaced(m.id)? { self.took_back(not_accepted(t!("it can no longer be told apart from other mail"), 1)); }
+    fn nowhere(&mut self, m: &DirtyMessage, why: &str) -> Result<()> {
+        self.missing.remove(&m.id);
+        if self.store.unplaced(m.id)? { self.took_back(not_accepted(why, 1)); }
         self.changed = true;
         Ok(())
     }
@@ -88,20 +101,21 @@ impl Worker<'_> {
         // Is it somewhere else as well, then another app may have filed the chosen one there, and this is only one like it. So both stay.
         let single = |m: &DirtyMessage| !m.erasing && twins.get(&m.message_id).is_some_and(|v| v.len() == 1);
         let (one, lost): (Vec<_>, Vec<_>) = lost.into_iter().partition(single);
-        let (one, all) = self.rescue(imap, folders, one).await?;
+        let at = |m: DirtyMessage| { let x = twins[&m.message_id][0]; DirtyMessage { folder_id: Some(x.0), uid: Some(x.2), ..m } };
+        let (one, all) = self.rescue(imap, folders, one.into_iter().map(at).collect()).await?;
         let mut nowhere = vec![];
         for m in one.into_iter().chain(lost) {
             let from = folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned();
             match twins.get(&m.message_id).map(Vec::as_slice) {
                 Some([(f, validity, uid)]) if !m.erasing && all => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
                 Some([(f, ..), ..]) => { let bin = bins.iter().find(|b| b.id == *f).cloned().expect("only bins were asked"); self.unsure(&bin, [&(0, m)])?; }
-                _ if mime::is_made_up(&m.message_id) => if let Some(f) = from { self.unsure(&f, [&(0, m)])?; } else { self.nowhere(&m)?; },
+                _ if mime::is_made_up(&m.message_id) => if let Some(f) = from { self.unsure(&f, [&(0, m)])?; } else { self.nowhere(&m, vague())?; },
                 _ => nowhere.push(m),
             }
         }
         let (nowhere, all) = self.rescue(imap, folders, nowhere).await?;
         for m in nowhere {
-            if m.erasing && !refilling { self.vanished(imap, bins, vec![m], all).await?; } else if refilling { self.missing.remove(&m.id); } else { self.given_up(&m)?; }
+            if m.erasing && !refilling { self.vanished(imap, bins, vec![m], all).await?; } else if refilling { self.missing.remove(&m.id); } else if all { self.given_up(&m)?; } else if self.overdue(&m) { self.nowhere(&m, unread())?; }
         }
         Ok(())
     }
@@ -113,36 +127,77 @@ impl Worker<'_> {
         let found = imap.everywhere(bins, &all.iter().map(|m| m.message_id.clone()).collect()).await?;
         for m in all {
             match found.get(&m.message_id).map(Vec::as_slice) {
-                None | Some([]) => { self.store.purged(m.id)?; self.changed = true; }
+                None | Some([]) if asked => { self.store.purged(m.id)?; self.changed = true; }
+                None | Some([]) => self.nowhere(&m, unread())?,
                 Some([(f, validity, uid)]) if asked && !m.erasing && !m.doubtful => { self.store.set_found(m.id, *f, *uid, *validity)?; self.again |= self.may_repeat(); }
                 Some([(f, ..), ..]) => { let bin = bins.iter().find(|b| b.id == *f).cloned().expect("only bins were asked"); self.unsure(&bin, [&(0, m)])?; }
             }
         }
         Ok(())
     }
-    /// Looks for messages everywhere but in the bins. Those that are found stay, the others are returned, and whether every folder could be asked.
+    /// Looks for messages everywhere but in the bins, also in folders that another app has made just now or that Ugot does not show. Those that are found stay, the
+    /// others are returned, and whether every folder could be asked. Those with a number are at that number in a bin.
     async fn rescue(&mut self, imap: &mut Imap, folders: &[Folder], mut all: Vec<DirtyMessage>) -> Result<(Vec<DirtyMessage>, bool)> {
-        let mut asked = true;
-        let own = self.own.list.iter().filter(|f| !self.own.labels && !self.own.tags.contains(&f.id));
-        let elsewhere: Vec<Folder> = folders.iter().filter(|f| !is_bin(f.role)).chain(own).cloned().collect();
+        if all.is_empty() { return Ok((all, true)); }
+        let (begin, mut asked) = (Instant::now(), true);
+        let mut elsewhere: Vec<Folder> = folders.iter().filter(|f| !is_bin(f.role)).cloned().collect();
+        // Gmail has all of it in one place, and what else it lists are labels.
+        if !self.own.labels {
+            let list = self.learn(imap, folders).await?;
+            elsewhere.extend(self.own.list.iter().cloned());
+            let known = |l: &ListEntry| folders.iter().chain(&elsewhere).any(|f| f.path == l.path) || l.path.eq_ignore_ascii_case("INBOX");
+            // One that only shows what is in others would show what is in the bin as well. With Bridge that can be told apart.
+            let view = |l: &ListEntry| ["\\All", "\\Flagged", "\\Important"].iter().any(|f| l.has(f)) && !self.own.bridge();
+            let strange: Vec<Folder> = list.iter().filter(|l| !l.has("\\Noselect") && !l.has("\\NonExistent") && !known(l) && !view(l)).map(|l| Folder { id: 0, account_id: self.account.id, path: l.path.clone(), role: Role::Folder, uid_validity: None, last_uid: None }).collect();
+            elsewhere.extend(strange);
+        }
+        let names = if self.own.bridge() { self.named(imap, folders, &all).await? } else { HashMap::new() };
         for f in elsewhere {
             if all.is_empty() { break; }
+            if begin.elapsed() > LONGEST { asked = false; break; }
+            // Under a label of Proton is what is in the bin as well.
+            let label = self.own.bridge() && (f.id == 0 || self.own.tags.contains(&f.id));
             let found = async {
                 let mut found = imap.everywhere(std::slice::from_ref(&f), &all.iter().map(|m| m.message_id.clone()).collect()).await?;
                 // One whose own id was taken is known by what is in it.
                 for m in all.iter().filter(|m| mime::is_made_up(&m.message_id)) {
                     if let Some(at) = locate(imap, self.store, &f, m.id, &m.message_id).await? { found.insert(m.message_id.clone(), vec![(f.id, at.validity, at.uid)]); }
                 }
-                Ok(found)
+                let uids: Vec<u32> = if label { found.values().flatten().map(|x| x.2).collect() } else { vec![] };
+                if !uids.is_empty() { imap.enter(&f.path).await?; }
+                Ok((found, imap.own_names(&uids).await?))
             }.await;
-            let found = match found {
-                Err(Error::Server(_)) if f.role == Role::Folder => { self.own.look_again(); asked = false; continue; }
+            let (found, theirs) = match found {
+                Err(Error::Server(_)) if f.role == Role::Folder && !imap.lost => { self.own.look_again(); asked = false; continue; }
                 r => r?,
             };
-            for m in &all { if let Some((_, validity, uid)) = found.get(&m.message_id).and_then(|v| v.last()) { self.store.rescued(m.id, &Folder { uid_validity: *validity, ..f.clone() }, *uid)?; self.changed = true; } }
-            all.retain(|m| !found.contains_key(&m.message_id));
+            let mut doubt = vec![];
+            for m in std::mem::take(&mut all) {
+                let (mut at, mut vague) = (found.get(&m.message_id).cloned().unwrap_or_default(), false);
+                if let Some(own) = names.get(&m.id).filter(|_| label) {
+                    at.retain(|x| match theirs.get(&x.2) { Some(n) if !n.is_empty() && !own.is_empty() => n != own, _ => { vague |= f.id != 0; false } });
+                }
+                match at.last() {
+                    Some((_, validity, uid)) if f.id != 0 => { self.store.rescued(m.id, &Folder { uid_validity: *validity, ..f.clone() }, *uid)?; self.changed = true; }
+                    None if !vague => all.push(m),
+                    _ => doubt.push(m),
+                }
+            }
+            for m in doubt { match folders.iter().chain(&self.own.list).find(|f| Some(f.id) == m.folder_id).cloned() { Some(f) => self.unsure(&f, [&(0, m)])?, None => self.nowhere(&m, vague())? } }
         }
         Ok((all, asked))
+    }
+    /// What Bridge itself calls those that are at their number in a bin.
+    async fn named(&mut self, imap: &mut Imap, folders: &[Folder], all: &[DirtyMessage]) -> Result<HashMap<i64, String>> {
+        let mut names = HashMap::new();
+        for f in folders.iter().filter(|f| is_bin(f.role)) {
+            let here: Vec<(u32, i64)> = all.iter().filter(|m| m.folder_id == Some(f.id)).filter_map(|m| Some((m.uid?, m.id))).collect();
+            if here.is_empty() { continue; }
+            imap.enter(&f.path).await?;
+            let own = imap.own_names(&here.iter().map(|x| x.0).collect::<Vec<_>>()).await?;
+            for (uid, id) in here { if let Some(n) = own.get(&uid) { names.insert(id, n.clone()); } }
+        }
+        Ok(names)
     }
 
     /// Thrown away here, but the server has not heard of it. Proton also keeps what is erased from Spam. Through the bin, because
@@ -171,22 +226,22 @@ impl Worker<'_> {
     /// Erases what is in a bin. Proton keeps what has a star or a label, so those come off first.
     async fn erase(&mut self, imap: &mut Imap, folders: &[Folder], bin: &Folder, bins: &[Folder], all: &[Placed]) -> Result<()> {
         let mut all: Vec<&Placed> = all.iter().collect();
-        let (mut proof, mut there) = imap.prove(self.store, bin, bins, &all).await?;
+        let (mut proof, mut there, mut more) = imap.prove(self.store, bin, bins, &all).await?;
         // What was only found by its id may be another one just like it. If one is outside the bins, that may be the chosen one, which somebody has saved, so both
         // stay. The bins were asked before: what left them since is found here.
         let traced: Vec<DirtyMessage> = all.iter().zip(&there).filter(|((_, m), t)| m.traced && **t == There::Same).map(|((_, m), _)| m.clone()).collect();
         if !traced.is_empty() {
             let (single, asked) = self.rescue(imap, folders, traced.clone()).await?;
             let sure = |m: &DirtyMessage| !traced.iter().any(|x| x.id == m.id) || asked && single.iter().any(|x| x.id == m.id);
-            if !asked { self.unsure(bin, all.iter().copied().filter(|(_, m)| single.iter().any(|x| x.id == m.id)))?; }
+            if !asked { self.put_back(unread(), bin, all.iter().copied().filter(|(_, m)| single.iter().any(|x| x.id == m.id)))?; }
             all.retain(|(_, m)| sure(m));
-            (proof, there) = imap.prove(self.store, bin, bins, &all).await?;
+            (proof, there, more) = imap.prove(self.store, bin, bins, &all).await?;
         }
         if self.own.bridge() {
             let sure: Vec<&Placed> = all.iter().zip(&there).filter(|(_, t)| **t == There::Same).map(|(p, _)| *p).collect();
             if !sure.is_empty() {
                 if let Some(why) = self.bare(imap, bin, &sure).await? { return self.put_back(&why, bin, sure); }
-                (proof, there) = imap.prove(self.store, bin, bins, &all).await?;
+                (proof, there, more) = imap.prove(self.store, bin, bins, &all).await?;
             }
         }
         let refused = imap.erase(self.store, proof).await?;
@@ -194,7 +249,11 @@ impl Worker<'_> {
         for (p, t) in all.into_iter().zip(there) {
             match t {
                 There::Same if refused.is_some() => kept.push(p),
-                There::Same => self.store.purged(p.1.id)?,
+                // Another one just like it is still in a bin. It is shown there, so that it can be deleted as well.
+                There::Same => match more.get(&p.1.id).and_then(|(f, uid)| Some((bins.iter().find(|b| b.id == *f)?, *uid))) {
+                    Some((f, uid)) => { self.store.rescued(p.1.id, f, uid)?; self.changed = true; }
+                    None => self.store.purged(p.1.id)?,
+                },
                 // Erased before the line dropped, or another app was faster. Looked for in a bin, another message with its id could be found.
                 There::Nothing => absent.push(p.1.clone()),
                 There::Unknown => { self.store.set_position(p.1.id, bin.id, None)?; self.again |= self.may_repeat(); }

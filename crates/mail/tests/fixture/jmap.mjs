@@ -187,7 +187,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
     jmapTell: ({ what }) => tell('--', what),
     // Every copy with this in it, by what only the server calls it, and where it is.
     jmapCopies: ({ has }) => [...emails.values()].filter((e) => blobs.get(e.blobId).toString('latin1').includes(has)).map((e) => [e.id, Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name).join()]),
-    jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); Object.assign(o, { refuse: null, vanish: false, lose: false, between: null }) },
+    jmapClear: () => { for (const id of emails.keys()) changed('destroyed', id); emails.clear(); for (let i = boxes.length; i--;) if (boxes[i].name.startsWith('Fresh')) boxes.splice(i, 1); Object.assign(o, { refuse: null, vanish: false, lose: false, between: null }) },
     jmapEverything: () => [...emails.values()].map((e) => [Object.keys(e.mailboxIds).map((b) => boxes.find((x) => x.id === b).name), blobs.get(e.blobId).toString('latin1')]),
     // What another app does to one message, known by what is in it. Tells whether it was there.
     jmapShift: ({ id, from, has, to, both }) => {

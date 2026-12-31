@@ -63,7 +63,7 @@ try:
         check("and closes with the same key", lambda: windows() == before)
     else: print("skip Quick Look, because this Mac is in use or locked")
     # The test names a folder without asking, which the sandbox must refuse.
-    command("save all att"); shot("store-save")
+    command("download all att"); shot("store-save")
     check("saving where the user did not choose is refused", lambda: not os.listdir(OUTSIDE), 0)
     do("key cmd-,", "wait 400"); shot("store-settings")
     check("there is no Scripts tab", lambda: not there("Scripts"), 0)

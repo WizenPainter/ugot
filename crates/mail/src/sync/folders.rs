@@ -71,19 +71,23 @@ impl Worker<'_> {
     pub(super) async fn arrange(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
         self.push_folders(imap, false).await?;
         if self.wake.asked() { (self.own.relist, self.own.swept, self.junked, self.own.hunted) = (true, None, None, None); }
-        if self.own.relist || self.own.listed.is_none_or(|t| t.elapsed() > LIST_AGAIN) {
-            let list = imap.list().await?;
-            let taken: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
-            let bridge = imap.gluon && (["Folders", "Labels"].iter().all(|n| list.iter().any(|l| l.path == *n)) || !self.store.folder_style(self.account.id)?.labels.is_empty());
-            let (style, found) = yours(&list, &taken, self.account.provider == ugot_core::Provider::Microsoft, bridge);
-            self.own.labels = imap.has("X-GM-EXT-1");
-            self.store.set_folder_style(self.account.id, &style, self.own.labels)?;
-            self.own.style = style;
-            // New folders are read at once.
-            if self.store.found_folders(self.account.id, &found)? { (self.own.swept, self.own.whole) = (None, false); }
-            (self.own.relist, self.own.listed) = (false, Some(Instant::now()));
-        }
+        if self.own.relist || self.own.listed.is_none_or(|t| t.elapsed() > LIST_AGAIN) { self.learn(imap, folders).await?; }
         self.reload()
+    }
+    /// Asks for them now. Returns all that the server has.
+    pub(super) async fn learn(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<Vec<ListEntry>> {
+        let list = imap.list().await?;
+        let taken: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
+        let bridge = imap.gluon && (["Folders", "Labels"].iter().all(|n| list.iter().any(|l| l.path == *n)) || !self.store.folder_style(self.account.id)?.labels.is_empty());
+        let (style, found) = yours(&list, &taken, self.account.provider == ugot_core::Provider::Microsoft, bridge);
+        self.own.labels = imap.has("X-GM-EXT-1");
+        self.store.set_folder_style(self.account.id, &style, self.own.labels)?;
+        self.own.style = style;
+        // New folders are read at once.
+        if self.store.found_folders(self.account.id, &found)? { (self.own.swept, self.own.whole) = (None, false); }
+        (self.own.relist, self.own.listed) = (false, Some(Instant::now()));
+        self.reload()?;
+        Ok(list)
     }
 
     /// Make, rename and delete folders as was done here. Deletions wait until the mail has left.
