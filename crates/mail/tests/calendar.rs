@@ -1351,15 +1351,21 @@ fn a_series_with_guests_is_not_split_on_the_mac() {
 #[test]
 fn undo_of_a_meeting_on_the_mac() {
     let (m, t) = (Mac::new(Access::Allowed, Access::Allowed), mon() + 9 * H);
+    m.has("a", draft(0, "First", t - H));
     meeting(&m, t);
     let u = with_mac(&m);
     let s = block_on(u.engine.add_system_calendars()).unwrap();
     let o = u.find("Meeting");
     assert!(u.store.gone_for_good(o.event_id, o.original_start, Scope::All).unwrap());
-    // On its way there it can still be kept, with everybody.
+    // Before its turn it can still be kept, with everybody. macOS is busy with another one until then, or the meeting could be gone already.
+    let first = u.find("First");
+    m.slow.store(true, SeqCst);
+    u.store.remove_event(first.event_id, first.original_start, Scope::All).unwrap();
+    u.until("the first", |_| !m.taken.lock().unwrap().is_empty());
     let undo = u.store.remove_event_and_tell(o.event_id, o.original_start, Scope::All).unwrap();
     u.store.undo_event(undo).unwrap();
-    u.refresh(&s);
+    m.slow.store(false, SeqCst);
+    for _ in 0..3 { u.refresh(&s) }
     assert_eq!((m.titles().len(), u.find("Meeting").event.guests.len()), (1, 2));
     let o = u.find("Meeting");
     let undo = u.store.remove_event_and_tell(o.event_id, o.original_start, Scope::All).unwrap();
@@ -1830,6 +1836,43 @@ fn undo_while_the_mac_is_deleting() {
         for _ in 0..3 { u.refresh(&s) }
         assert_eq!((u.week().iter().filter(|e| e.0 == title).count(), m.titles().iter().filter(|x| *x == title).count()), if back { (1, 1) } else { (0, 0) }, "{title}");
     }
+}
+/// The guests have a cancellation. Undo asks first, and then they are invited again, also when nobody knew yet whether the deletion had arrived.
+/// Whoever says no has it deleted everywhere, as the guests heard.
+#[test]
+fn undo_of_a_meeting_that_was_cancelled_invites_the_guests_again() {
+    use ugot_core::calendar::changes::{keep, question, undo, undo_and_tell, Change, Told, Undone};
+    for service in ["google", "microsoft", "caldav"] { for (lost, again) in [(false, true), (true, true), (false, false)] {
+        let what = format!("{service}, answer lost {lost}, undone {again}");
+        let (g, m, d) = (Arc::new(Mutex::new(goo())), Arc::new(Mutex::new(Ms { scope: format!("openid email profile {CALS}"), user: "me@test.dev".into(), ..Ms::default() })), Arc::new(Mutex::new(Dav { serves: true, ..Dav::default() })));
+        let w = { let (g, m, d) = (g.clone(), m.clone(), d.clone()); Web::start(move |q| match service { "google" => google(&g, q), "microsoft" => graph(&m, q), _ => dav(&d, q) }) };
+        let (u, s) = match service { "google" => { let (u, a) = with_google(&w); let s = sign_in(&u, a).unwrap(); (u, s) } "microsoft" => { let (u, a) = on_ms(&w); let s = sign_in(&u, a).unwrap(); (u, s) } _ => {
+            d.lock().unwrap().put("a.ics", &event("a@x", "Lunch", mon() + 9 * H, "ORGANIZER:mailto:me@test.dev\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev\r\nATTENDEE:mailto:bo@test.dev\r\n"));
+            let u = plain(); let s = connect(&u, &w); (u, s)
+        } };
+        let mails = || match service { "google" => g.lock().unwrap().mailed.clone(), "microsoft" => m.lock().unwrap().mails.clone(), _ => d.lock().unwrap().mailed.clone() }.iter().filter(|x| x.contains("bo@test.dev") || x.starts_with("Lunch")).count();
+        let there = || match service { "google" => g.lock().unwrap().events.values().filter(|e| e["status"] != "cancelled").count(), "microsoft" => m.lock().unwrap().events.len(), _ => d.lock().unwrap().files.len() };
+        // Such a CalDAV server has it already. The others mail the invitation.
+        if service != "caldav" { u.store.add_event_and_tell(&EventDraft { guests: vec![bo()], ..draft(u.calendar(if service == "google" { "Me" } else { "Calendar MS" }), "Lunch", mon() + 9 * H) }).unwrap(); }
+        for _ in 0..2 { u.refresh(&s) }
+        let invited = mails();
+        assert!((invited > 0) == (service != "caldav") && there() == 1, "{what}: {invited}");
+        if lost { match service { "google" => g.lock().unwrap().drops = true, "microsoft" => m.lock().unwrap().drops = true, _ => d.lock().unwrap().drops = true } }
+        let c = Change::Remove(Box::new(u.find("Lunch")), Scope::All);
+        let (guests, _) = question(&u.store, &c).unwrap();
+        let kept = keep(&u.store, &c, Told::Service, &guests, &ugot_core::zones::Zone::fixed(0).unwrap()).unwrap();
+        u.until("the cancellation", |_| there() == 0);
+        if lost { u.until("the lost answer", |u| u.store.calendar_source(s.id).unwrap().unwrap().error.is_some()) } else { u.refresh(&s) }
+        let cancelled = mails();
+        assert!(cancelled > invited, "{what}");
+        let Undone::Ask(q) = undo(&u.store, &kept.text, &kept.back).unwrap() else { panic!("{what}: undone without a question") };
+        assert!(q.title.contains("mail the guests again"), "{what}: {q:?}");
+        if again { undo_and_tell(&u.store, &kept.text, &kept.back).unwrap(); }
+        for _ in 0..3 { let _ = block_on(u.engine.refresh_calendars(s.id)); }
+        assert_eq!((there(), u.week().len(), u.store.source_uploads(s.id).unwrap()), if again { (1, 1, 0) } else { (0, 0, 0) }, "{what}");
+        assert_eq!(mails() > cancelled, again, "{what}: {} after {cancelled}", mails());
+        if again { assert!(u.find("Lunch").event.guests.iter().any(|g| g.email == "bo@test.dev"), "{what}") }
+    } }
 }
 /// Several deletions wait, and one that was taken back before its turn never leaves.
 #[test]

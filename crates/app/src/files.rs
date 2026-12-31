@@ -49,18 +49,35 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
     (1..).map(|n| folder.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| p.symlink_metadata().is_err()).unwrap_or_else(|| folder.join(name))
 }
 
+/// Into this folder, never over what is there. Two of the same name may come at once.
+pub fn save_in(folder: &Path, name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    let _ = std::fs::create_dir_all(folder);
+    for _ in 0..100 {
+        let p = free_name(folder, name);
+        match put(&p, data, false) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(t!("Ugot may not write to {}. Allow it in the system settings, or choose “Save as…”.", folder.display())),
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        }
+    }
+    Err(folder.join(name).display().to_string())
+}
+
 /// Writes it marked as downloaded, so that the system checks it before it runs. `replace` only where the user
 /// chose the name in a save dialog, which has asked them.
-pub fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> {
+pub fn write(path: &Path, data: &[u8], replace: bool) -> Result<(), String> { put(path, data, replace).map_err(|e| format!("{}: {e}", path.display())) }
+fn put(path: &Path, data: &[u8], replace: bool) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true);
     // A link left there must not lead the file somewhere else.
-    if replace { if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) { std::fs::remove_file(path).map_err(|e| e.to_string())? } o.create(true).truncate(true); } else { o.create_new(true); }
+    if replace { if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) { std::fs::remove_file(path)? } o.create(true).truncate(true); } else { o.create_new(true); }
     #[cfg(unix)]
     { use std::os::unix::fs::OpenOptionsExt; o.mode(0o644); }
-    let mut f = o.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut f = o.open(path)?;
     quarantine(path);
-    f.write_all(data).map_err(|e| e.to_string())
+    // Half a file would look like the whole one.
+    f.write_all(data).inspect_err(|_| if !replace { let _ = std::fs::remove_file(path); })
 }
 
 /// Nothing on Linux asks for it.
@@ -103,10 +120,11 @@ impl Shelf {
         }
         Self(temp.join(format!("{SHELF}{}", std::process::id())))
     }
-    pub fn keep(&self, message: i64, n: usize, name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    /// `place` is a name of its own for each file.
+    pub fn keep(&self, place: &str, name: &str, data: &[u8]) -> Result<PathBuf, String> {
         #[cfg(unix)]
         use std::os::unix::fs::DirBuilderExt;
-        let dir = self.0.join(format!("{message}-{n}"));
+        let dir = self.0.join(place);
         let mut make = std::fs::DirBuilder::new();
         make.recursive(true);
         #[cfg(unix)]
@@ -136,10 +154,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ugot-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let shelf = Shelf(dir.join("shelf"));
-        let p = shelf.keep(7, 0, "../../../etc/pass\u{202e}wd\n.pdf", b"x").unwrap();
+        let p = shelf.keep("7-0", "../../../etc/pass\u{202e}wd\n.pdf", b"x").unwrap();
         assert!(p.starts_with(dir.join("shelf/7-0")) && p.parent() == Some(&dir.join("shelf/7-0")), "{p:?}");
-        assert!(shelf.keep(7, 0, "../../../etc/pass\u{202e}wd\n.pdf", b"yz").is_ok_and(|q| q == p) && std::fs::read(&p).unwrap() == b"yz");
+        assert!(shelf.keep("7-0", "../../../etc/pass\u{202e}wd\n.pdf", b"yz").is_ok_and(|q| q == p) && std::fs::read(&p).unwrap() == b"yz");
         write(&free_name(&dir, "plan.pdf"), b"1", false).unwrap();
+        // Several of one name at the same moment: each gets its own.
+        let many = dir.join("new/many");
+        std::thread::scope(|s| for n in 0..8u8 { let many = &many; s.spawn(move || save_in(many, "a.txt", &[n]).unwrap()); });
+        let mut got: Vec<u8> = std::fs::read_dir(&many).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()[0]).collect();
+        got.sort();
+        assert_eq!(got, (0..8).collect::<Vec<u8>>());
         assert_eq!(free_name(&dir, "plan.pdf"), dir.join("plan (2).pdf"));
         assert!(write(&dir.join("plan.pdf"), b"2", false).is_err() && std::fs::read(dir.join("plan.pdf")).unwrap() == b"1");
         // A link is replaced, not followed.

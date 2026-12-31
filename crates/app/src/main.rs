@@ -53,7 +53,7 @@ use gpui_kit::*;
 use std::{borrow::Cow, sync::Arc};
 
 // Those the components have by default are only in a finished app: a debug build looks for them on the computer that made it.
-gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus, Plane, Luggage, TriangleAlert, AtSign, Calendar, CircleCheck, ExternalLink, Info, Loader, Palette, StarFill]);
+gpui_kit::assets::icon_assets!(Icons, [Ellipsis, Archive, Trash, Clock, Send, Reply, ReplyAll, Forward, Sparkles, Paperclip, Mail, Pencil, Tag, X, CircleAlert, RefreshCw, Check, ArrowLeft, Plus, Eye, EyeOff, Inbox, Star, StarOff, Search, Settings, Folder, PanelLeft, ChevronRight, ChevronDown, Copy, Bold, Italic, Link, List, ListOrdered, TextQuote, ChevronUp, ShieldAlert, Bell, BellOff, CalendarDays, ChevronLeft, Globe, Repeat, Video, MapPin, Users, File, FileText, FileArchive, Image, Music, Film, Sheet, Download, Lock, Minus, Plane, Luggage, TriangleAlert, AtSign, Calendar, CircleCheck, ExternalLink, Info, Loader, Palette, StarFill, SlidersHorizontal, Cloud, CloudOff]);
 
 /// The app's icons, then those the components draw themselves.
 struct Assets;
@@ -337,6 +337,7 @@ fn bind_all(cx: &mut App) {
     views::composer::bind(cx);
     views::person::bind(cx);
     views::recipients::bind(cx);
+    views::search::bind(cx);
     views::connect::bind(cx);
     views::phone::bind(cx);
     views::settings::bind(cx);
@@ -352,7 +353,7 @@ fn menus(cx: &mut App) {
     let item = |cmd: Cmd| MenuItem::action(commands::COMMANDS.iter().find(|c| c.cmd == cmd).map_or("", |c| ugot_core::lang::tr(c.label)), Do(cmd));
     cx.set_menus([
         Menu::new(TITLE).items([item(Cmd::Settings), #[cfg(not(any(feature = "store", feature = "trial")))] item(Cmd::Update), MenuItem::separator(), #[cfg(target_os = "macos")] MenuItem::action(t!("Hide Ugot"), commands::Hide), #[cfg(target_os = "macos")] MenuItem::separator(), MenuItem::action(t!("Quit Ugot"), commands::Quit)]),
-        Menu::new(t!("File||a menu")).items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action(t!("Close Window"), commands::CloseWindow)]),
+        Menu::new(t!("File||a menu")).items([item(Cmd::Compose), MenuItem::separator(), item(Cmd::SaveFiles), item(Cmd::SaveFilesAs), item(Cmd::SaveMail), item(Cmd::SavePdf), item(Cmd::Print), MenuItem::separator(), MenuItem::action(t!("Close Window"), commands::CloseWindow)]),
         Menu::new(t!("Edit||a menu")).items([item(Cmd::Undo), MenuItem::separator(), MenuItem::os_action(t!("Cut"), input::Cut, OsAction::Cut), MenuItem::os_action(t!("Copy"), input::Copy, OsAction::Copy), MenuItem::os_action(t!("Paste"), input::Paste, OsAction::Paste),
             MenuItem::os_action(t!("Select All"), input::SelectAll, OsAction::SelectAll), MenuItem::separator(), item(Cmd::Find), item(Cmd::FindNext), item(Cmd::FindPrevious), item(Cmd::Search), MenuItem::separator(), item(Cmd::CopyText)]),
         Menu::new(t!("Message||a menu")).items([item(Cmd::Reply), item(Cmd::ReplyAll), item(Cmd::Forward), item(Cmd::IntroReply), MenuItem::separator(), item(Cmd::SendLater), item(Cmd::Remind), item(Cmd::Snippets), item(Cmd::FreeTimes), MenuItem::separator(),

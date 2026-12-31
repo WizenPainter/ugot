@@ -18,7 +18,7 @@ use ugot_core::*;
 use ugot_core::{Result, Role, View};
 use futures::StreamExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Theme, WindowExt};
+use gpui_kit::component::{ActiveTheme, Theme, VirtualListScrollHandle, WindowExt};
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -62,6 +62,8 @@ pub struct Ugot {
     pub unread: Vec<UnreadCount>,
     pub drafts: Vec<Draft>,
     pub outbox: Vec<OutboxItem>,
+    /// Sent, but the copy is not in Sent yet.
+    pub unfiled: Vec<ugot_mail::SentCopy>,
     pub waiting: Vec<Reminder>,
     pub folders: crate::views::folders::Folders,
     pub place: Place,
@@ -79,6 +81,8 @@ pub struct Ugot {
     /// Conversations whose remote images the user asked for, until the app quits.
     pub images: HashSet<i64>,
     pub scroll: UniformListScrollHandle,
+    /// The same in a search, whose lines are not all of one height.
+    pub found_scroll: VirtualListScrollHandle,
     pub tab_scroll: ScrollHandle,
     pub search: Entity<InputState>,
     pub query: String,
@@ -102,6 +106,7 @@ pub struct Ugot {
     pub daily: crate::views::daily::Daily,
     pub cal: crate::views::calendar::Cal,
     pub(crate) fresh: crate::fresh::Fresh,
+    pub(crate) hunt: crate::views::search::Hunt,
     pub(crate) undo: Vec<(SharedString, Undoable)>,
     toasts: usize,
     shown: Option<(i64, usize, bool, u64, u64)>,
@@ -117,12 +122,10 @@ impl Ugot {
         let (clicks, mut clicked) = futures::channel::mpsc::unbounded();
         let page = MailPage::new(clicks, window, cx);
         let subs = vec![
-            cx.subscribe_in(&search, window, |this, input, e: &InputEvent, window, cx| match e {
-                InputEvent::Change => {
-                    let words = input.read(cx).value().trim().to_string();
-                    if words != this.query { this.typed(words, window, cx) }
-                }
-                InputEvent::PressEnter { .. } => this.focus.focus(window, cx),
+            cx.subscribe_in(&search, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => this.field_changed(window, cx),
+                InputEvent::Focus => this.suggest(cx),
+                InputEvent::Blur => this.no_ideas(cx),
                 _ => {}
             }),
             cx.observe_global_in::<Theme>(window, |this, _, cx| { this.shown = None; this.render_page(cx); cx.notify(); }),
@@ -168,11 +171,11 @@ impl Ugot {
             Self::follow_status(cx),
         ];
         let mut this = Self {
-            side: Side::new(&store), cal: crate::views::calendar::Cal::new(&store), daily: crate::views::daily::Daily::new(&store), services, store, focus: cx.focus_handle(), accounts: vec![], groups: vec![], unread: vec![], drafts: vec![], outbox: vec![], waiting: vec![], folders: Default::default(),
+            side: Side::new(&store), cal: crate::views::calendar::Cal::new(&store), daily: crate::views::daily::Daily::new(&store), services, store, focus: cx.focus_handle(), accounts: vec![], groups: vec![], unread: vec![], drafts: vec![], outbox: vec![], unfiled: vec![], waiting: vec![], folders: Default::default(),
             place: Place::Mail(View::Inbox), scope: Scope::All, category: Some(Category::Primary), only_unread: None, pinned: None,
             rows: vec![], next: None, at: 0, marked: Selection::default(), open: None, images: HashSet::new(),
-            scroll: UniformListScrollHandle::new(), tab_scroll: ScrollHandle::new(), search, query: String::new(), page, composer: None,
-            settings: None, connect: None, phone: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, #[cfg(target_os = "macos")] placed: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
+            scroll: UniformListScrollHandle::new(), found_scroll: VirtualListScrollHandle::new(), tab_scroll: ScrollHandle::new(), search, query: String::new(), page, composer: None,
+            settings: None, connect: None, phone: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, #[cfg(target_os = "macos")] placed: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), hunt: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
         };
         cx.on_app_quit(|this, _| { this.daily.close(); async {} }).detach();
         // Closing the window ends it here, so what is being written is kept first.
@@ -212,8 +215,9 @@ impl Ugot {
     }
 
     /// Another list, or the same one afresh.
-    fn start_over(&mut self) {
+    pub(crate) fn start_over(&mut self) {
         (self.at, self.rows, self.pinned) = (0, vec![], None);
+        self.hunt.again();
         self.daily.resting = false;
         if let Some(k) = &mut self.only_unread { k.clear() }
     }
@@ -221,9 +225,12 @@ impl Ugot {
     /// Bring the reader in line with the list. `read` marks it as read, which
     /// only happens when the user went there, not when the list moved.
     pub fn show(&mut self, read: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        // Of those only on a server, none is a line of the list.
+        if self.far_open() { self.daily.resting = true }
         let id = self.rows.get(self.at).map(|t| t.id).filter(|_| !self.daily.resting);
-        self.open = id.and_then(|id| self.check(self.store.thread_in(id, self.seen_as()).and_then(|t| if t.is_some() { Ok(t) } else { self.store.thread(id) }), cx).flatten());
+        self.open = id.and_then(|id| self.check(self.store.thread_in(id, self.lies(id)).and_then(|t| if t.is_some() { Ok(t) } else { self.store.thread(id) }), cx).flatten());
         self.turned();
+        self.watch_files(cx);
         self.render_page(cx);
         self.ask_blind(cx);
         if let (true, Some(t)) = (read, &self.open) {
@@ -239,18 +246,22 @@ impl Ugot {
     /// Opens a conversation from elsewhere. It becomes a line of the list, so that every command means this one.
     pub fn show_mail(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.marked.clear();
+        self.close_far();
         self.pinned = Some(id);
         self.reload(cx);
         let Some(i) = self.rows.iter().position(|t| t.id == id) else { return self.say(t!("That conversation is gone"), None, true, cx) };
         self.at = i;
         self.daily.resting = false;
-        self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+        self.scroll_to(i);
         self.focus.focus(window, cx);
         self.show(true, window, cx);
     }
 
+    /// What the page shows is not what is open any more.
+    pub(crate) fn clear_page(&mut self) { self.shown = None; self.daily.find = None; }
     pub fn render_page(&mut self, cx: &mut Context<Self>) {
-        let (Some(t), Some(page)) = (&self.open, &self.page) else { return };
+        if self.render_far(cx) { return }
+        let Some(t) = &self.open else { return };
         let images = self.images_shown(t.summary.id);
         let known = self.known();
         // Which messages, not only how many: one may have been deleted as another came.
@@ -258,10 +269,15 @@ impl Ugot {
         if self.shown == key { return }
         self.shown = key;
         self.daily.find = None;
+        self.load_page(&t.messages, images, cx);
+    }
+    pub(crate) fn load_page(&self, messages: &[Message], images: bool, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else { return };
+        let known = self.known();
         let c = cx.theme().colors;
         page.view.set_background(c.background, cx);
         use crate::theme::css;
-        page.load(&crate::html::conversation(&t.messages, images, &crate::html::Colors {
+        page.load(&crate::html::conversation(messages, images, &crate::html::Colors {
             text: css(c.foreground), muted: css(c.muted_foreground), border: css(c.border), accent: css(c.link), chip: css(c.muted),
         }, &crate::html::Around { accounts: &self.accounts, known: &known, unsure: &self.blind.unsure }));
         page.zoom(crate::theme::zoom());
@@ -277,10 +293,9 @@ impl Ugot {
         (self.place, self.scope) = (place, scope);
         // A folder belongs to one account; elsewhere there is only the inbox to show.
         if self.folder().is_some_and(|f| self.scope != Scope::Account(f.account_id)) { self.place = Place::Mail(View::Inbox) }
-        let hint = self.folder().map_or(t!("Search all mail").to_string(), |f| t!("Search in {}", f.leaf()));
-        self.search.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
         if self.place == Place::Mail(View::Inbox) && self.category.is_none() { self.category = Some(Category::Primary) }
         self.leave_search(window, cx);
+        self.placeholder(window, cx);
         self.remember_place();
         self.reset(window, cx);
     }
@@ -288,27 +303,40 @@ impl Ugot {
         self.category = Some(c);
         self.reset(window, cx);
     }
+    pub(crate) fn to_top(&self) { self.scroll.scroll_to_item(0, ScrollStrategy::Top); self.found_scroll.scroll_to_item(0, ScrollStrategy::Top) }
     /// The same search or place, listed afresh.
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_over();
         (self.settings, self.asking, self.status.open) = (None, false, false);
         self.put_away_composer(cx);
         self.marked.clear();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.to_top();
         self.focus.focus(window, cx);
         self.reload_list(cx);
         if let Some(i) = self.category.and_then(|c| self.tabs().iter().position(|t| *t == c)) { self.tab_scroll.scroll_to_item(i) }
         self.show(false, window, cx);
     }
-    fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.query.is_empty() { return }
+    pub(crate) fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hunt.leave();
         self.query.clear();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.placeholder(window, cx);
+    }
+    /// Back to the list the search was started from.
+    pub(crate) fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_search(window, cx);
+        (self.settings, self.asking, self.status.open) = (None, false, false);
+        self.put_away_composer(cx);
+        self.focus.focus(window, cx);
+        if !self.back_to_list(window, cx) { self.reset(window, cx) }
     }
     /// As if typed in the search field.
     pub fn search_for(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.query = query.trim().to_string();
-        self.search.update(cx, |s, cx| s.set_value(query.to_string(), window, cx));
+        if self.query.is_empty() { self.keep_list() }
+        self.hunt.leave();
+        // From Trash, a command that looks for somebody's mail means all of it.
+        self.hunt.anywhere = true;
+        self.put_query(query, window, cx);
         self.reset(window, cx);
     }
     pub fn select(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,10 +344,12 @@ impl Ugot {
         // Clicked in a list that is just being replaced: this conversation, wherever it is now.
         self.settle(window, cx);
         let i = if self.rows.get(i).is_some_and(|t| t.id == id) { i } else { match self.rows.iter().position(|t| t.id == id) { Some(i) => i, None => return } };
+        self.close_far();
         self.at = i;
         self.daily.resting = false;
         self.marked.moved();
-        self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+        self.scroll_to(i);
+        self.remember_search();
         self.focus.focus(window, cx);
         (self.settings, self.asking, self.status.open) = (None, false, false);
         self.put_away_composer(cx);
@@ -357,7 +387,13 @@ impl Ugot {
 
     // ------------------------------------------------------------ acting
 
+    /// What a command acts on. Of a selection in a search that reaches from mail into Trash or Spam it is only the mail.
     pub fn targets(&self) -> Vec<i64> {
+        let mut ids = self.picked();
+        if !self.query.is_empty() { let view = self.seen_as(); ids.retain(|id| self.lies(*id) == view) }
+        ids
+    }
+    pub(crate) fn picked(&self) -> Vec<i64> {
         if self.marked.is_empty() { self.rows.get(self.at).filter(|_| !self.daily.resting).map(|t| t.id).into_iter().collect() }
         else { self.marked.iter().collect() }
     }
@@ -367,7 +403,7 @@ impl Ugot {
         if ids.is_empty() { return }
         let was = self.order();
         let Some(undo) = self.check(self.store.act(action, &ids), cx) else { return };
-        let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
+        let text = self.done(done, ids.len());
         self.marked.clear();
         self.pinned = self.pinned.filter(|p| !ids.contains(p));
         self.say(text, Some(Undoable::Mail(undo, ids.clone())), false, cx);
@@ -376,6 +412,12 @@ impl Ugot {
         self.show(false, window, cx);
     }
 
+    /// What was done, to how many, and what of the selection was not touched.
+    pub(crate) fn done(&self, done: &str, n: usize) -> String {
+        let left = self.picked().len().saturating_sub(self.targets().len());
+        let text = if n == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(n)) };
+        if left == 0 { text } else { format!("{text}. {}", n!(left, "{n} in Trash or Spam was left alone", "{n} in Trash or Spam were left alone")) }
+    }
     pub fn say(&mut self, text: impl Into<SharedString>, undo: Option<Undoable>, bad: bool, cx: &mut Context<Self>) {
         let text = text.into();
         // As long as it can be taken back.
@@ -460,7 +502,7 @@ impl Ugot {
                 None => return false,
             },
             Undoable::Send(id) => match self.check(self.store.cancel_send(id), cx) {
-                Some(Some(d)) => { self.toast = None; self.compose(d, window, cx) }
+                Some(Some(d)) => { self.toast = None; self.compose_kept(d, window, cx) }
                 Some(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
                 None => return false,
             },
@@ -480,19 +522,27 @@ impl Ugot {
         let order: Vec<i64> = self.rows.iter().map(|t| t.id).collect();
         let Some(i) = self.marked.step(&order, self.at, down) else { return };
         self.at = i;
-        self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+        self.scroll_to(i);
         self.show(false, window, cx);
+    }
+    /// In a search that is the mail. What was found in Trash and Spam is not taken along, unless there is nothing else.
+    fn mark_all(&mut self, cx: &mut Context<Self>) {
+        let first = self.rows.first().map(|t| self.lies(t.id));
+        let ids: Vec<i64> = self.rows.iter().map(|t| t.id).filter(|id| Some(self.lies(*id)) == first).collect();
+        self.marked.set(ids);
+        cx.notify();
     }
     /// Also what is not loaded yet.
     pub fn mark_everything(&mut self, cx: &mut Context<Self>) {
+        if !self.query.is_empty() { return self.mark_all(cx) }
         let Some(q) = self.thread_query(0) else { return };
         if let Some(ids) = self.check(self.store.thread_ids(&q), cx) { self.marked.set(ids); self.fresh.epoch += 1; cx.notify() }
     }
 
     pub fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
         crate::timings::name(cmd);
-        if !matches!(cmd, Cmd::Back | Cmd::Search | Cmd::Palette) { self.settle(window, cx) }
-        if self.run_calendar(cmd, window, cx) || self.run_elsewhere(cmd, window, cx) { return }
+        if !matches!(cmd, Cmd::Back | Cmd::Search | Cmd::Palette | Cmd::Filters | Cmd::Everywhere) { self.settle(window, cx) }
+        if self.run_calendar(cmd, window, cx) || self.run_far(cmd, window, cx) || self.run_elsewhere(cmd, window, cx) { return }
         let one = self.rows.get(self.at).filter(|_| !self.daily.resting || !self.marked.is_empty()).cloned();
         match cmd {
             // Nothing is open: the next one is the one the list has come to.
@@ -510,7 +560,7 @@ impl Ugot {
             Cmd::PageDown | Cmd::PageUp => if let Some(p) = &self.page { p.scroll(cmd == Cmd::PageDown) },
             Cmd::MarkDown => self.mark_step(true, window, cx),
             Cmd::MarkUp => self.mark_step(false, window, cx),
-            Cmd::MarkAll => { self.marked.set(self.rows.iter().map(|t| t.id)); cx.notify() }
+            Cmd::MarkAll => self.mark_all(cx),
             Cmd::Scope(n) => if let Some((s, _)) = self.scopes().into_iter().nth(n as usize) { self.go(self.place, s, window, cx) },
             Cmd::Sidebar => self.toggle_sidebar(cx),
             Cmd::NewGroup => self.new_group(None, None, window, cx),
@@ -530,7 +580,7 @@ impl Ugot {
                 if self.daily.find.is_some() { return self.close_find(window, cx) }
                 if self.daily.chosen.take().is_some() { self.daily.look.close() }
                 else if !self.marked.is_empty() { self.marked.clear() }
-                else if !self.query.is_empty() { self.leave_search(window, cx); self.reset(window, cx) }
+                else if !self.query.is_empty() { self.end_search(window, cx) }
                 self.focus.focus(window, cx);
                 cx.notify();
             }
@@ -568,6 +618,9 @@ impl Ugot {
             },
             Cmd::Person | Cmd::Details | Cmd::CopySender | Cmd::CopyPeople | Cmd::CopySubject => self.run_person(cmd, window, cx),
             Cmd::Search => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            Cmd::Filters => self.toggle_filters(window, cx),
+            Cmd::Everywhere => self.search_everywhere(window, cx),
+            Cmd::AskServers => self.ask_servers(window, cx),
             Cmd::Unread => {
                 self.only_unread = if self.only_unread.is_some() { None } else { Some(HashSet::new()) };
                 self.reset(window, cx)
@@ -664,13 +717,19 @@ impl Ugot {
         cx.notify();
     }
 
+    /// For a text that is nowhere else, such as one taken back from the outbox. Closed at once, it is still in Drafts, and the user is told.
+    pub(crate) fn compose_kept(&mut self, mut d: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        if d.id == 0 { if let Some(id) = self.check(self.store.save_draft(&d), cx) { d.id = id } }
+        self.compose(d, window, cx);
+        if let Some(c) = &self.composer { c.update(cx, |c, _| c.keep()) }
+    }
+
     pub fn link_clicked(&mut self, c: Clicked, window: &mut Window, cx: &mut Context<Self>) {
         let lower = c.url.to_ascii_lowercase();
         if let (true, Some(rest)) = (c.ours, c.url.strip_prefix("ugot-person:")) { return self.person_clicked(rest, window, cx) }
         if self.in_spam() { return self.say(t!("Links and files are off in Spam. If you trust this message, choose Not spam"), None, false, cx) }
         if let (true, Some(rest)) = (c.ours, c.url.strip_prefix("ugot-file:")) {
-            let ids = rest.split_once('/').and_then(|(m, n)| Some((m.parse::<i64>().ok()?, n.parse::<usize>().ok()?)));
-            if let Some((message, n)) = ids { self.look(Some((message, n)), window, cx) }
+            self.file_clicked(rest, window, cx)
         } else if lower.starts_with("https://") || lower.starts_with("http://") {
             cx.open_url(&c.url);
         } else if lower.starts_with("mailto:") {

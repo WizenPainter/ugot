@@ -238,6 +238,8 @@ pub fn take_answer_back(s: &Store, out: i64, u: EventUndo) -> Result<bool> {
     let Some(d) = s.cancel_send(out)? else { return Ok(false) };
     // Where it cannot be taken back the answer stays, so the host has to hear it after all, when it would have gone.
     if let Err(e) = s.undo_event(u) { s.enqueue(&d, due.max(crate::now_ms()))?; return Err(e) }
+    // Ugot wrote it, so it is not kept as a draft either.
+    s.delete_draft(d.id)?;
     Ok(true)
 }
 

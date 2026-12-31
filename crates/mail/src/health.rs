@@ -20,6 +20,8 @@ pub struct Pace {
     pub grace: Duration,
     /// Longest silence accepted from a server that owes an answer.
     pub answer: Duration,
+    /// How long an account may be searched on its server.
+    pub search: Duration,
     /// How often the network and the clock are looked at.
     pub tick: Duration,
     /// How long mail does not come in, with the Mac awake and online, before the user is told.
@@ -32,7 +34,7 @@ pub struct Pace {
 impl Default for Pace {
     fn default() -> Self {
         let s = Duration::from_secs;
-        Self { poll: s(120), retry: s(5), longest: s(300), rejected: s(30 * 60), grace: s(10), answer: crate::net::IO, tick: s(3), alarm: s(15 * 60), send_alarm: s(5 * 60), network: Arc::new(way_out) }
+        Self { poll: s(120), retry: s(5), longest: s(300), rejected: s(30 * 60), grace: s(10), answer: crate::net::IO, search: s(90), tick: s(3), alarm: s(15 * 60), send_alarm: s(5 * 60), network: Arc::new(way_out) }
     }
 }
 impl std::fmt::Debug for Pace { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Pace") } }

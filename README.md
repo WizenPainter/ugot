@@ -150,6 +150,20 @@ There are three ready sets: Ugot, Superhuman and Gmail. Before a set is used you
 
 The usual keys are in `crates/app/src/commands.rs`, the sets and the rest in `crates/app/src/keys.rs`. Tests check for each set that no key is used twice, and that the `?` sheet is complete.
 
+## Search
+
+`/` goes to the search field. It looks through all mail on this computer with every letter, also in Trash and Spam: first the mail, then **In Trash (n)**, then one line that says how much more is in Spam. A conversation that is not in the inbox says where it is.
+
+- **Filters** (`cmd-shift-s`): from, to, subject, account, folder, dates, kinds of attachments, size, unread, starred, VIP. A second click leaves something out instead.
+- **Or typed**: `from:ana has:pdf after:2025-03 -in:trash "exact words"`. The others are `to:`, `with:`, `subject:`, `in:`, `filename:`, `on:`, `before:`, `older:`, `newer:`, `larger:`, `smaller:`, `is:unread`, `is:starred`, `is:vip` and `account:`. What is typed becomes a chip, and `backspace` at the start of the field takes the last one away.
+- Started in a folder, an account, Trash or Spam, it looks there. `cmd-shift-e` looks everywhere.
+- **Mail that is not on this computer**: `enter` also asks the mail servers, for older mail and for what was deleted elsewhere. They are never asked while you type. What they find can be read and moved to the inbox; then it is mail like any other.
+- Selecting all, archiving or deleting what was found means the mail, never Trash or Spam beside it, and never what is only on a server.
+
+With 100,000 messages the search itself takes about 48 ms for one letter and 36 ms for a word; until the list is drawn it is about 0.2 seconds (`crates/app/tests/bench.sh`).
+
+The last eight searches are offered again. They stay on this computer, and the `x` beside one forgets it. The query language is in `crates/core/src/search.rs`, asking the servers in `crates/mail/src/seek.rs`.
+
 ## An empty inbox
 
 - **Unsubscribe** (`cmd-u`): at once for one conversation, after one question for several senders. Lists that support one-click are left without opening anything. For others the sender's page opens in your browser, or a message to them opens for you to send. Not offered in Spam or Trash, where answering only proves that somebody reads.
@@ -227,6 +241,7 @@ Off until you turn them on in Settings › Scripts. Programs in `~/Library/Appli
     python3 crates/app/tests/keys.py                                             # changing shortcuts, sets, import, and a restart
     python3 crates/app/tests/webkeys.py                                          # real key presses while an open mail has the keyboard; needs an idle Mac
     python3 crates/app/tests/zero.py                                             # unsubscribe, newsletters, an empty inbox
+    python3 crates/app/tests/search.py                                           # the search: Trash, filters, keys, many at once, servers that work, are away or hang
     crates/app/tests/bench.sh                                                    # time from key to frame with 100,000 invented messages
     python3 crates/app/tests/window.py                                           # the window size survives a restart
     python3 crates/app/tests/onboarding.py imap                                  # adding an account; also pop, jmap

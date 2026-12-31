@@ -56,17 +56,18 @@ pub struct Daily {
     pub find: Option<Find>,
     pub(super) shelf: Rc<Shelf>,
     pub(super) kept: HashMap<super::files::Key, super::files::Kept>,
+    pub(super) saves: super::files::Saves,
     /// The attachment that Space and ⌘Y look at.
     pub(crate) chosen: Option<super::files::Key>,
     pub(crate) look: system::Look,
     #[cfg(target_os = "macos")]
     paper: Option<system::Paper>,
     /// Which conversation the attachments and the search belong to.
-    about: Option<i64>,
+    about: (Option<i64>, Option<String>),
 }
 impl Daily {
     pub fn new(store: &Store) -> Self {
-        Self { ways: store.setting("ways").ok().flatten().unwrap_or_default(), prefs: Prefs::load(store), badge: None, #[cfg(not(target_os = "macos"))] titled: None, resting: false, find: None, shelf: Rc::new(Shelf::new()), kept: HashMap::new(), chosen: None, look: Default::default(), #[cfg(target_os = "macos")] paper: None, about: None }
+        Self { ways: store.setting("ways").ok().flatten().unwrap_or_default(), prefs: Prefs::load(store), badge: None, #[cfg(not(target_os = "macos"))] titled: None, resting: false, find: None, shelf: Rc::new(Shelf::new()), kept: HashMap::new(), saves: Default::default(), chosen: None, look: Default::default(), #[cfg(target_os = "macos")] paper: None, about: (None, None) }
     }
     pub fn close(&mut self) { self.look.close(); self.shelf.clear() }
 }
@@ -86,12 +87,18 @@ impl Ugot {
     // ------------------------------------------------------------- the list
 
     /// Trash and Spam show only what is in them, also when it was found there by searching.
-    pub fn seen_as(&self) -> View {
-        if self.query.is_empty() { return if let Place::Mail(v) = self.place { v } else { View::Archive } }
-        let has = |w: &[&str]| self.query.split_whitespace().any(|t| t.to_lowercase().strip_prefix("in:").is_some_and(|x| w.contains(&x)));
-        if has(&["spam", "junk"]) { View::Spam } else if has(&["trash", "bin"]) { View::Trash } else { View::Archive }
+    pub(crate) fn lies(&self, id: i64) -> View {
+        if self.query.is_empty() { if let Place::Mail(v) = self.place { v } else { View::Archive } } else { self.hunt.spots.get(&id).map_or(View::Archive, |s| s.view) }
     }
-    pub fn in_spam(&self) -> bool { self.open.as_ref().is_some_and(|t| t.messages.first().is_some_and(|m| m.role == ugot_core::Role::Spam)) }
+    /// How a command sees what it is about: the open conversation, or what is selected. In a selection mail comes before what is in Trash, and that before Spam.
+    pub fn seen_as(&self) -> View {
+        if self.query.is_empty() || self.marked.is_empty() { return self.seen_here() }
+        let has = |v| self.marked.iter().any(|id| self.lies(id) == v);
+        if has(View::Archive) { View::Archive } else if has(View::Trash) { View::Trash } else { View::Spam }
+    }
+    /// How the open conversation is seen.
+    pub(crate) fn seen_here(&self) -> View { self.lies(self.rows.get(self.at).map_or(0, |t| t.id)) }
+    pub fn in_spam(&self) -> bool { self.far_in_spam() || self.open.as_ref().is_some_and(|t| t.messages.first().is_some_and(|m| m.role == ugot_core::Role::Spam)) }
 
     /// After `reload`: settings may have changed, and the number on the Dock icon.
     pub(crate) fn settle_ways(&mut self) {
@@ -107,16 +114,17 @@ impl Ugot {
         if self.daily.titled != Some(n) { self.daily.titled = Some(n); window.set_window_title(&if n == 0 { "Ugot".into() } else { t!("Ugot ({n})") }) }
     }
     /// Called before something leaves the list, for [`Ugot::move_on`].
-    pub(crate) fn order(&self) -> (Vec<i64>, usize) { (self.rows.iter().map(|t| t.id).collect(), self.at) }
+    pub(crate) fn order(&self) -> (Vec<(i64, View)>, usize) { (self.rows.iter().map(|t| (t.id, self.lies(t.id))).collect(), self.at) }
     /// Goes where the user wants to be once the open conversation has left the list.
-    pub(crate) fn move_on(&mut self, (was, at): (Vec<i64>, usize)) {
-        let here = |id: &i64| self.rows.iter().position(|t| t.id == *id);
-        let Some(open) = was.get(at) else { return };
-        if here(open).is_some() { return }
+    pub(crate) fn move_on(&mut self, (was, at): (Vec<(i64, View)>, usize)) {
+        let Some(&(open, view)) = was.get(at) else { return };
+        // A search still lists what went to Trash, further down. There the same key would erase it, so that is not where to go next.
+        let here = |x: &(i64, View)| self.rows.iter().position(|t| t.id == x.0).filter(|_| x.1 == view && self.lies(x.0) == view);
+        if let Some(i) = here(&(open, view)).or_else(|| self.rows.iter().position(|t| t.id == open).filter(|_| self.lies(open) == View::Archive)) { self.at = i; return }
         let (next, previous) = (was[at..].iter().find_map(here), was[..at].iter().rev().find_map(here));
         let to = if self.daily.ways.after == After::Previous { previous.or(next) } else { next.or(previous) };
         if let Some(i) = to { self.at = i }
-        self.daily.resting = self.daily.ways.after == After::List;
+        self.daily.resting = self.daily.ways.after == After::List || to.is_none() && !self.query.is_empty();
     }
     #[cfg(target_os = "macos")]
     pub(crate) fn come_back_here(&self) { self.keep_place(); let _ = self.store.set_setting(COME_BACK, &true); }
@@ -128,9 +136,10 @@ impl Ugot {
     }
     /// Another conversation is open: what belonged to the last one goes.
     pub(crate) fn turned(&mut self) {
-        let id = self.open.as_ref().map(|t| t.summary.id);
-        if self.daily.about == id { return }
-        self.daily.about = id;
+        let about = (self.open.as_ref().map(|t| t.summary.id), self.far_mail().map(|r| r.id()));
+        if self.daily.about == about { return }
+        self.daily.about = about;
+        self.forget_failed();
         (self.daily.find, self.daily.chosen) = (None, None);
         self.daily.look.close();
     }
@@ -141,9 +150,11 @@ impl Ugot {
     pub(crate) fn run_elsewhere(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ids = self.targets();
         let list = matches!(self.place, Place::Mail(_) | Place::Folder(_)) || !self.query.is_empty();
-        let seen = self.seen_as();
+        // These are about the open conversation, whatever is selected.
+        let seen = if matches!(cmd, Cmd::Reply | Cmd::ReplyAll | Cmd::Forward | Cmd::ShowImages) { self.seen_here() } else { self.seen_as() };
         match (seen, cmd) {
             _ if !list => return false,
+            (_, Cmd::MoveToInbox) if ids.len() < self.picked().len() => self.bring_back(window, cx),
             (View::Trash, Cmd::Trash) => self.erase(View::Trash, Some(ids), window, cx),
             (View::Trash, Cmd::MoveToInbox) => self.act(Act::Restore, t!("Restored"), window, cx),
             (View::Spam, Cmd::Trash) => self.trash_spam(&ids, window, cx),
@@ -164,6 +175,7 @@ impl Ugot {
             Cmd::Mute => { let ids = self.targets(); self.mute(&ids, window, cx) }
             Cmd::Block => if let Some(t) = self.rows.get(self.at) { let s = block(self, t.from_email.clone()); super::palette::show(self, s, window, cx) },
             Cmd::DeleteMessage => if let Some(s) = self.messages_step() { super::palette::show(self, s, window, cx) },
+            Cmd::ReadAll if !self.query.is_empty() => self.read_found(window, cx),
             Cmd::ReadAll => if let Place::Mail(v) = self.place { self.read_all(v, &self.scope.clone(), window, cx) } else if let Some(q) = self.thread_query(0) {
                 match self.store.thread_ids(&ThreadQuery { unread: Some(vec![]), ..q }) {
                     Ok(ids) if ids.is_empty() => self.say(t!("Everything here is read already"), None, false, cx),
@@ -180,7 +192,9 @@ impl Ugot {
             Cmd::GoSpam => self.go(Place::Mail(View::Spam), self.scope.clone(), window, cx),
             Cmd::WithFiles => self.search_for("has:attachment", window, cx),
             Cmd::Look => self.look(None, window, cx),
-            Cmd::SaveFiles => self.save_all(window, cx),
+            Cmd::Download => self.download_chosen(window, cx),
+            Cmd::SaveFiles => self.save_all(false, window, cx),
+            Cmd::SaveFilesAs => self.save_all(true, window, cx),
             Cmd::Find => self.start_find(window, cx),
             Cmd::FindNext | Cmd::FindPrevious => self.find_step(if cmd == Cmd::FindNext { 1 } else { -1 }, window, cx),
             Cmd::CopyText | Cmd::Source | Cmd::SaveMail => if let Some(id) = self.newest() { self.on_message(cmd, id, window, cx) },
@@ -196,7 +210,7 @@ impl Ugot {
     pub(crate) fn on_message(&mut self, cmd: Cmd, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.open.as_ref().and_then(|t| t.messages.iter().find(|m| m.id == id).cloned()) else { return };
         match cmd {
-            Cmd::DeleteMessage if self.seen_as() == View::Trash => self.erase_messages(vec![id], t!("Delete this message forever?").into(), window, cx),
+            Cmd::DeleteMessage if self.seen_here() == View::Trash => self.erase_messages(vec![id], t!("Delete this message forever?").into(), window, cx),
             Cmd::DeleteMessage => {
                 let was = self.order();
                 match self.store.trash_messages(&[id]) {
@@ -228,7 +242,7 @@ impl Ugot {
         let was = self.order();
         // Only what is spam: the rest of the conversation may be real mail.
         match self.store.discarded(View::Spam, None, Some(ids)).and_then(|(m, _)| self.store.trash_messages(&m)) {
-            Ok(u) => { self.marked.clear(); self.say(if ids.len() == 1 { t!("Deleted").to_string() } else { format!("{} · {}", t!("Deleted"), crate::words::conversations(ids.len())) }, Some(Undoable::Mail(u, ids.to_vec())), false, cx) }
+            Ok(u) => { let text = self.done(t!("Deleted"), ids.len()); self.marked.clear(); self.say(text, Some(Undoable::Mail(u, ids.to_vec())), false, cx) }
             Err(e) => self.say(e.to_string(), None, true, cx),
         }
         self.reload(cx);
@@ -241,13 +255,25 @@ impl Ugot {
         let name = if view == View::Spam { t!("Spam") } else { t!("Trash") };
         let accounts = self.ids(&self.scope);
         let (ids, _) = match self.store.discarded(view, accounts.as_deref().filter(|_| threads.is_none()), threads.as_deref()) { Ok(x) => x, Err(e) => return self.say(e.to_string(), None, true, cx) };
+        let more = threads.is_none() && self.more_in_trash(view);
+        if ids.is_empty() && more {
+            let text = t!("There is no deleted mail here. What other apps deleted may still be in Trash on the mail server.");
+            if self.services.engine.is_none() { return self.say(text, None, false, cx) }
+            return self.offer(text.into(), vec![(t!("Search on the mail servers").into(), Rc::new(|this, window, cx| this.trash_on_servers(window, cx)))], cx)
+        }
         if ids.is_empty() { return self.say(t!("{name} is empty"), None, false, cx) }
         let title = if threads.is_some() { n!(ids.len(), "Delete this message forever?", "Delete {n} messages forever?") } else { n!(ids.len(), "Delete the message in {name} forever?", "Delete the {n} messages in {name} forever?") };
-        self.erase_messages(ids, title, window, cx)
+        self.erase_these(ids, title, if more { t!(" What other apps deleted stays in Trash on the server.") } else { "" }, window, cx)
     }
+    /// Whether the server's Trash may hold what Ugot does not know: only mail that was here is followed there. A POP server has no Trash.
+    pub(super) fn more_in_trash(&self, view: View) -> bool {
+        let ids = self.ids(&self.scope);
+        view == View::Trash && self.accounts.iter().any(|a| a.settings.protocol != ugot_core::Protocol::Pop && ids.as_ref().is_none_or(|i| i.contains(&a.id)))
+    }
+    fn erase_messages(&mut self, ids: Vec<i64>, title: String, window: &mut Window, cx: &mut Context<Self>) { self.erase_these(ids, title, "", window, cx) }
     /// Exactly what was counted, even if more arrives while the question is open.
-    fn erase_messages(&mut self, ids: Vec<i64>, title: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm(title, n!(ids.len(), "It is deleted on the mail server too. This cannot be undone.", "They are deleted on the mail server too. This cannot be undone."), t!("Delete forever"), move |this, window, cx| {
+    fn erase_these(&mut self, ids: Vec<i64>, title: String, also: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(title, n!(ids.len(), "It is deleted on the mail server too. This cannot be undone.", "They are deleted on the mail server too. This cannot be undone.") + also, t!("Delete forever"), move |this, window, cx| {
             let was = this.order();
             match this.store.purge(&ids) {
                 Ok(n) => {
@@ -284,6 +310,19 @@ impl Ugot {
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(Button::new("empty").ghost().xsmall().label(if view == View::Spam { t!("Empty Spam") } else { t!("Empty Trash") }).on_click(cx.listener(move |this, _, window, cx| this.run(cmd, window, cx)))))
     }
+    /// Over a conversation in Trash, or one of which more was found there.
+    pub(super) fn trash_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let id = self.open.as_ref()?.summary.id;
+        let more = self.also_in_trash(id);
+        let (text, button) = if self.lies(id) == View::Trash && !self.in_spam() {
+            (t!("This is in Trash.").to_string(), Button::new("restore").ghost().small().label(t!("Move to inbox")).tooltip(key_label(Cmd::MoveToInbox)).on_click(cx.listener(|this, _, window, cx| { this.marked.clear(); this.run(Cmd::MoveToInbox, window, cx) })))
+        } else if more > 0 {
+            (n!(more, "{n} message of this conversation was found in Trash.", "{n} messages of this conversation were found in Trash."), Button::new("show-trash").ghost().small().label(t!("Show")).on_click(cx.listener(|this, _, window, cx| this.only_in(ugot_core::search::Place::Trash, window, cx))))
+        } else { return None };
+        let c = cx.theme().colors;
+        Some(h_flex().id("trash-banner").flex_none().mx_6().mb_2().px_3().py_1().gap_2().rounded_md().bg(c.muted)
+            .child(Icon::new(IconName::Trash).small().text_color(c.muted_foreground)).child(div().flex_1().min_w_0().child(text)).child(button)).map(|d| div().child(d))
+    }
     pub(super) fn spam_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.in_spam() { return None }
         let c = cx.theme().colors;
@@ -296,7 +335,7 @@ impl Ugot {
     // ------------------------------------------------------ finding on the page
 
     /// Nothing to find in: then it is the mailbox the user wants to search.
-    fn readable(&self) -> bool { self.open.is_some() && self.page.is_some() && self.composer.is_none() && self.settings.is_none() && !self.asking }
+    fn readable(&self) -> bool { (self.open.is_some() || self.far_message().is_some()) && self.page.is_some() && self.composer.is_none() && self.settings.is_none() && !self.asking }
     fn start_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.readable() { return self.run(Cmd::Search, window, cx) }
         if self.daily.find.is_none() {
@@ -522,6 +561,26 @@ mod tests {
             assert_eq!(this.rows.len(), left);
             this.run(Cmd::Next, window, cx);
             assert_eq!(shown(this), Some(ids[5]));
+        });
+    }
+
+    /// What other apps deleted is not known here.
+    #[gpui_kit::test]
+    fn an_empty_trash_is_only_that_of_ugot(cx: &mut TestAppContext) {
+        let (v, cx) = open(cx);
+        v.update_in(cx, |this, window, cx| {
+            this.run(Cmd::GoTrash, window, cx);
+            let (ids, _) = this.store.discarded(View::Trash, None, None).unwrap();
+            this.store.purge(&ids).unwrap();
+            let mut said = |this: &mut Ugot, cmd| { this.run(cmd, window, cx); this.toast.take().unwrap().text.to_string() };
+            assert!(said(this, Cmd::EmptyTrash).ends_with("What other apps deleted may still be in Trash on the mail server."));
+            // Only of the accounts that are shown, and with POP there is no other Trash.
+            for a in &mut this.accounts { a.settings.protocol = ugot_core::Protocol::Pop }
+            assert_eq!(said(this, Cmd::EmptyTrash), "Trash is empty");
+            this.accounts[1].settings.protocol = ugot_core::Protocol::Jmap;
+            assert!(this.more_in_trash(View::Trash) && !this.more_in_trash(View::Spam));
+            this.scope = crate::app::Scope::Account(this.accounts[0].id);
+            assert!(!this.more_in_trash(View::Trash));
         });
     }
 

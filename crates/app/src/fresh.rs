@@ -4,6 +4,8 @@
 //! else is read again in the background, and dropped if the user has done something in the meantime.
 
 use crate::app::{Ugot, Place, Scope};
+use crate::views::search::Spot;
+use ugot_core::search::{Counts, Look};
 use ugot_core::*;
 use ugot_core::{store::Lane, Result, View};
 use gpui_kit::*;
@@ -23,7 +25,11 @@ pub struct Fresh {
     busy: bool, again: bool,
     /// With nothing left in this tab of the inbox: another one that has something.
     pub rest: Option<Category>,
+    /// The list a search was started from, so that leaving it does not have to wait for a long one to be put together again.
+    before: Option<Before>,
 }
+struct Before { place: Place, scope: Scope, category: Option<Category>, ids: Vec<i64>, next: Option<ugot_core::Cursor>, /// Of more lines than these.
+    cut: bool }
 
 /// Everything beside the list.
 struct Around { accounts: Vec<Account>, groups: Vec<Group>, unread: Vec<UnreadCount>, drafts: Vec<Draft>, outbox: Vec<OutboxItem>, waiting: Vec<Reminder>, folders: Vec<UserFolder>, folder_unread: HashMap<i64, usize> }
@@ -33,26 +39,37 @@ impl Around {
 
 /// What the list is to show.
 #[derive(Clone, PartialEq)]
-struct Asked { query: String, list: Option<ThreadQuery>, pinned: Option<i64>, marked: Vec<i64> }
+struct Asked { look: Option<Look>, list: Option<ThreadQuery>, pinned: Option<i64>, marked: Vec<i64> }
 struct Found { rows: Vec<ThreadSummary>, next: Option<Cursor>, /// What was selected and is still there.
-    marked: HashSet<i64>, unpin: bool, rest: Option<Category> }
+    marked: HashSet<i64>, unpin: bool, rest: Option<Category>, /// Of a search: where each was found.
+    spots: HashMap<i64, Spot>, counts: Counts }
 impl Asked {
     fn read(&self, s: &Store) -> Result<Found> {
-        let (mut rows, next) = match &self.list {
-            _ if !self.query.is_empty() => {
-                let q = self.list.as_ref();
-                (s.search_in(&self.query, q.and_then(|q| q.accounts.as_deref()), q.and_then(|q| q.folder), q.and_then(|q| q.unread.as_deref()), 200)?, None)
+        let (mut spots, mut counts) = (HashMap::new(), Counts::default());
+        let (mut rows, next) = match (&self.look, &self.list) {
+            (Some(look), _) => {
+                let f = s.find(look)?;
+                counts = f.counts;
+                (f.mail.into_iter().chain(f.trash).chain(f.spam).map(|h| { let (t, spot) = Spot::of(h); spots.insert(t.id, spot); t }).collect(), None)
             }
-            Some(q) => { let p = s.threads(q)?; (p.threads, p.next) }
-            None => (vec![], None),
+            (_, Some(q)) => { let p = s.threads(q)?; (p.threads, p.next) }
+            _ => (vec![], None),
         };
         let mut unpin = false;
-        if let Some(id) = self.pinned.filter(|id| !rows.iter().any(|t| t.id == *id)) { match s.thread(id)? { Some(t) => rows.insert(0, t.summary), None => unpin = true } }
+        if let Some(id) = self.pinned.filter(|id| !rows.iter().any(|t| t.id == *id)) {
+            // It may be in Trash, which decides what can be done with it.
+            let mut there = None;
+            for v in [View::Archive, View::Trash, View::Spam] { if there.is_none() { there = s.summaries(&[id], v)?.pop().map(|t| (v, t)) } }
+            match there {
+                Some((v, t)) => { if self.look.is_some() { spots.insert(id, Spot::guest(v)); } rows.insert(0, t) }
+                None => match s.thread(id)? { Some(t) => rows.insert(0, t.summary), None => unpin = true },
+            }
+        }
         let mut marked: HashSet<i64> = self.marked.iter().copied().filter(|id| rows.iter().any(|t| t.id == *id)).collect();
         // Selected beyond what is loaded: ask the whole list.
         if let (true, true, Some(q)) = (marked.len() < self.marked.len(), next.is_some(), &self.list) { let all: HashSet<i64> = s.thread_ids(q)?.into_iter().collect(); marked.extend(self.marked.iter().filter(|id| all.contains(id))) }
-        let rest = match &self.list { Some(q) if rows.is_empty() && self.query.is_empty() && q.view == View::Inbox => s.threads(&ThreadQuery { category: None, limit: 1, ..q.clone() })?.threads.pop().map(|t| t.category), _ => None };
-        Ok(Found { rows, next, marked, unpin, rest })
+        let rest = match &self.list { Some(q) if rows.is_empty() && self.look.is_none() && q.view == View::Inbox => s.threads(&ThreadQuery { category: None, limit: 1, ..q.clone() })?.threads.pop().map(|t| t.category), _ => None };
+        Ok(Found { rows, next, marked, unpin, rest, spots, counts })
     }
 }
 
@@ -64,12 +81,14 @@ impl Ugot {
     fn asked(&mut self, limit: usize) -> Asked {
         // What is read now was not when it was listed. It must not disappear under the user.
         if let (false, Some(k)) = (self.fresh.late, &mut self.only_unread) { k.extend(self.rows.iter().map(|t| t.id)) }
-        let mut list = self.thread_query(limit);
-        // A search goes everywhere, also from Drafts.
-        if list.is_none() && !self.query.is_empty() { list = Some(ThreadQuery { accounts: self.ids(&self.scope), unread: self.kept(), ..ThreadQuery::new(View::Archive) }) }
+        let look = (!self.query.is_empty()).then(|| {
+            if !self.fresh.late && self.hunt.wants_unread() { self.hunt.kept.extend(self.rows.iter().map(|t| t.id)) }
+            self.question()
+        });
+        let list = if look.is_some() { None } else { self.thread_query(limit) };
         let mut marked: Vec<i64> = self.marked.iter().collect();
         marked.sort_unstable();
-        Asked { query: self.query.clone(), list, pinned: self.pinned, marked }
+        Asked { look, list, pinned: self.pinned, marked }
     }
 
     /// Run the current query again, keeping the place in the list, and everything around it.
@@ -93,6 +112,7 @@ impl Ugot {
 
     fn set_around(&mut self, a: Around, cx: &mut Context<Self>) {
         (self.accounts, self.groups, self.unread, self.drafts, self.outbox, self.waiting) = (a.accounts, a.groups, a.unread, a.drafts, a.outbox, a.waiting);
+        self.load_unfiled();
         self.settle_ways();
         self.load_status();
         let there = match self.scope { Scope::All => true, Scope::Group(id) => self.groups.iter().any(|g| g.id == id), Scope::Account(id) => self.accounts.iter().any(|a| a.id == id) };
@@ -102,13 +122,13 @@ impl Ugot {
         if matches!(self.place, Place::Folder(_)) && self.folder().is_none() { self.place = Place::Mail(View::Inbox) }
         // Its tab was switched off, or belongs to another account.
         if self.category.is_some_and(|c| !self.tabs().contains(&c)) { self.category = Some(Category::Primary) }
-        if self.place == Place::Outbox && self.outbox.is_empty() || self.place == Place::Reminders && self.waiting.is_empty() { self.place = Place::Mail(View::Inbox) }
+        if self.place == Place::Outbox && self.waiting_out() == 0 || self.place == Place::Reminders && self.waiting.is_empty() { self.place = Place::Mail(View::Inbox) }
         cx.notify();
     }
     fn set_list(&mut self, f: Found) {
         self.fresh.epoch += 1;
         let here = self.rows.get(self.at).map(|t| t.id);
-        (self.rows, self.next, self.fresh.rest) = (f.rows, f.next, f.rest);
+        (self.rows, self.next, self.fresh.rest, self.hunt.spots, self.hunt.counts) = (f.rows, f.next, f.rest, f.spots, f.counts);
         if f.unpin { self.pinned = None }
         self.stay(here);
         if self.marked.is_empty() { return }
@@ -124,8 +144,9 @@ impl Ugot {
     /// The user did something to these: only their lines change now. The rest follows with the event.
     pub(crate) fn patch(&mut self, ids: &[i64], cx: &mut Context<Self>) {
         if self.fresh.late || ids.len() > FEW { return self.reload_list(cx) }
+        if !self.query.is_empty() { return self.patch_found(ids, cx) }
         let asked = self.asked(self.rows.len().max(100));
-        let r = match asked.list { _ if !self.query.is_empty() => self.store.lane(Lane::Warm).summaries(ids, self.seen_as()), Some(q) => self.store.lane(Lane::Warm).threads(&ThreadQuery { among: Some(ids.to_vec()), after: None, limit: i64::MAX as usize, ..q }).map(|p| p.threads), None => return self.reload_list(cx) };
+        let r = match asked.list { Some(q) => self.store.lane(Lane::Warm).threads(&ThreadQuery { among: Some(ids.to_vec()), after: None, limit: i64::MAX as usize, ..q }).map(|p| p.threads), None => return self.reload_list(cx) };
         let Some(now) = self.check(r, cx) else { return };
         let mut now: HashMap<i64, ThreadSummary> = now.into_iter().map(|t| (t.id, t)).collect();
         if let Some(id) = self.pinned.filter(|id| ids.contains(id) && !now.contains_key(id)) {
@@ -137,6 +158,40 @@ impl Ugot {
         self.rows.retain_mut(|t| !ids.contains(&t.id) || now.remove(&t.id).map(|n| *t = n).is_some());
         self.stay(here);
         if self.rows.len() < SCREENFUL && self.next.is_some() { return self.reload_list(cx) }
+        self.wait_for(cx);
+        cx.notify();
+    }
+
+    /// The same in a search, where what is done may bring a conversation from one part of the list to another.
+    fn patch_found(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        let store = self.store.lane(Lane::Warm);
+        let r = [View::Archive, View::Trash, View::Spam].into_iter().map(|v| Ok((v, store.summaries(ids, v)?.into_iter().map(|t| (t.id, t)).collect()))).collect::<Result<Vec<(View, HashMap<i64, ThreadSummary>)>>>();
+        let Some(mut now) = self.check(r, cx) else { return };
+        self.fresh.epoch += 1;
+        let here = self.rows.get(self.at).map(|t| t.id);
+        let fits = self.question();
+        for id in ids {
+            let Some(i) = self.rows.iter().position(|t| t.id == *id) else { continue };
+            let was = self.lies(*id);
+            // Where it was, if there is still something of it.
+            now.sort_by_key(|x| x.0 != was);
+            match now.iter_mut().find_map(|(v, all)| all.remove(id).map(|t| (*v, t))) {
+                Some((v, t)) if v == was => self.rows[i] = t,
+                to => {
+                    self.rows.remove(i);
+                    self.hunt.count(was, -1);
+                    let Some((v, t)) = to else { self.hunt.spots.remove(id); if self.pinned == Some(*id) { self.pinned = None } continue };
+                    if !crate::views::search::reaches(&fits.query, v) { self.hunt.spots.remove(id); continue }
+                    self.hunt.count(v, 1);
+                    if v == View::Spam && !self.rows.iter().any(|t| self.lies(t.id) == v) { self.hunt.spots.remove(id); continue }
+                    self.hunt.spots.insert(*id, Spot::now_in(v));
+                    let rank = |v| [View::Archive, View::Trash, View::Spam].iter().position(|x| *x == v);
+                    let to = self.rows.iter().position(|x| (rank(self.lies(x.id)), -x.date) > (rank(v), -t.date)).unwrap_or(self.rows.len());
+                    self.rows.insert(to, t);
+                }
+            }
+        }
+        self.stay(here);
         self.wait_for(cx);
         cx.notify();
     }
@@ -169,13 +224,16 @@ impl Ugot {
     /// Another letter in the search field. The list stays as it is until the answer is there.
     pub(crate) fn typed(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         let since = std::time::Instant::now();
+        if self.query.is_empty() { self.keep_list() }
         self.query = query;
+        self.hunt.asked = ugot_core::search::Query::read(&self.query);
+        self.hunt.again();
         self.store.stop_search();
         self.marked.clear();
         self.pinned = None;
         if let Some(k) = &mut self.only_unread { k.clear() }
         (self.fresh.late, self.fresh.epoch) = (true, self.fresh.epoch + 1);
-        if self.query.is_empty() { return self.settle(window, cx) }
+        if self.query.is_empty() { if !self.back_to_list(window, cx) { self.settle(window, cx) } return }
         let (store, epoch, asked) = (self.store.lane(Lane::Search), self.fresh.epoch, self.asked(100));
         let work = cx.background_spawn(async move { asked.read(&store) });
         cx.spawn_in(window, async move |this, cx| {
@@ -187,7 +245,7 @@ impl Ugot {
                 this.marked.clear();
                 (this.rows, this.at, this.daily.resting) = (vec![], 0, false);
                 this.set_list(f);
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.to_top();
                 this.show(false, window, cx);
                 crate::timings::later("What the search found", since, window);
                 if this.fresh.again { this.refresh(window, cx) }
@@ -195,11 +253,35 @@ impl Ugot {
         }).detach();
         cx.notify();
     }
+    /// Before the first letter of a search.
+    pub(crate) fn keep_list(&mut self) {
+        let whole = !self.fresh.late && self.pinned.is_none() && self.only_unread.is_none() && !self.rows.is_empty();
+        self.fresh.before = whole.then(|| Before { place: self.place, scope: self.scope.clone(), category: self.category, ids: self.rows.iter().take(100).map(|t| t.id).collect(), next: self.next, cut: self.rows.len() > 100 });
+    }
+    /// The list from before the search, as those lines are now. What came meanwhile follows from the background. False if it has to be asked for as usual.
+    pub(crate) fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(b) = self.fresh.before.take() else { return false };
+        if (b.place, &b.scope, b.category) != (self.place, &self.scope, self.category) || self.only_unread.is_some() { return false }
+        let Some(q) = self.thread_query(b.ids.len()) else { return false };
+        let n = b.ids.len();
+        let Ok(p) = self.store.lane(Lane::Warm).threads(&ThreadQuery { among: Some(b.ids), ..q }) else { return false };
+        let all = p.threads.len() == n;
+        if !all && (b.cut || b.next.is_some() && p.threads.len() < SCREENFUL) || p.threads.is_empty() { return false }
+        self.start_over();
+        self.marked.clear();
+        (self.fresh.late, self.fresh.epoch, self.fresh.rest) = (false, self.fresh.epoch + 1, None);
+        (self.rows, self.next) = (p.threads, if b.cut { p.next } else { b.next });
+        self.to_top();
+        self.wait_for(cx);
+        self.show(false, window, cx);
+        self.refresh(window, cx);
+        true
+    }
     /// Before anything is done to the list: it has to be the one that was asked for.
     pub(crate) fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.fresh.late { return }
         self.reload_list(cx);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.to_top();
         self.show(false, window, cx);
         if self.fresh.again { self.refresh(window, cx) }
     }
@@ -208,7 +290,7 @@ impl Ugot {
         let view = match self.place { Place::Mail(v) => v, Place::Folder(_) => View::Archive, _ => return None };
         Some(ThreadQuery { category: self.category.filter(|_| view == View::Inbox), accounts: self.ids(&self.scope), unread: self.kept(), limit, folder: self.folder().map(|f| f.id), ..ThreadQuery::new(view) })
     }
-    fn kept(&self) -> Option<Vec<i64>> { self.only_unread.as_ref().map(|k| { let mut v: Vec<i64> = k.iter().copied().collect(); v.sort_unstable(); v }) }
+    pub(crate) fn kept(&self) -> Option<Vec<i64>> { self.only_unread.as_ref().or(self.hunt.wants_unread().then_some(&self.hunt.kept).filter(|_| !self.query.is_empty())).map(|k| { let mut v: Vec<i64> = k.iter().copied().collect(); v.sort_unstable(); v }) }
 
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
         if self.fresh.late { return }

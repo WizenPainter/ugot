@@ -318,6 +318,40 @@ mod tests {
         }
     }
 
+    /// By Undo, by Edit in the outbox and by Cancel there: closed without a change, the text is in Drafts, once.
+    #[gpui_kit::test]
+    fn what_is_taken_back_is_never_lost(cx: &mut TestAppContext) {
+        let (v, cx) = open(cx);
+        for way in 0..3 {
+            let had = v.update_in(cx, |this, window, cx| { new(this, "marta@studio.example", window, cx); this.composer.clone().unwrap().update(cx, |c, cx| c.send_for_test(cx)); this.store.drafts().unwrap().len() });
+            cx.run_until_parked();
+            v.update_in(cx, |this, window, cx| {
+                let id = this.outbox[0].id;
+                match way { 0 => this.undo_last(window, cx), 1 => this.take_back(id, window, cx), _ => this.cancel_waiting(id, cx) }
+                let kept = |this: &Ugot| this.store.drafts().unwrap().iter().filter(|d| d.body == "Text").count();
+                assert_eq!((kept(this), this.store.drafts().unwrap().len(), this.composer.is_some()), (1, had + 1, way < 2), "{way}");
+                this.put_away_composer(cx);
+                assert_eq!(kept(this), 1, "{way}");
+                if way < 2 { assert_eq!(this.toast.as_ref().unwrap().text, "Draft saved") }
+                for d in this.store.drafts().unwrap() { if d.body == "Text" { this.store.delete_draft(d.id).unwrap() } }
+            });
+        }
+    }
+
+    /// A letter that Ugot has written, such as an invitation.
+    #[gpui_kit::test]
+    fn what_ugot_wrote_is_kept_before_it_is_shown(cx: &mut TestAppContext) {
+        let (v, cx) = open(cx);
+        v.update_in(cx, |this, window, cx| {
+            let d = Draft { account_id: this.accounts[0].id, to: vec!["marta@studio.example".into()], body: "Invited".into(), ..Default::default() };
+            let kept = |this: &Ugot| this.store.drafts().unwrap().iter().filter(|d| d.body == "Invited").count();
+            this.compose_kept(d, window, cx);
+            assert_eq!(kept(this), 1);
+            this.put_away_composer(cx);
+            assert_eq!((kept(this), this.toast.as_ref().unwrap().text.as_ref()), (1, "Draft saved"));
+        });
+    }
+
     #[gpui_kit::test]
     fn a_snippet_with_a_hole_is_not_sent_unasked(cx: &mut TestAppContext) {
         let (v, cx) = open(cx);

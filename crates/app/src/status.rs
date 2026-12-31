@@ -337,7 +337,7 @@ pub fn report(k: &Known, accounts: &[Account], facts: &HashMap<i64, Facts>, hist
             s.push('\n');
         }
         let mine = |bad: bool| k.out.iter().filter(|o| o.account_id == a.id && (o.status == SendStatus::Failed) == bad).count();
-        s += &format!("  Last mail received {}, last sent {}. Changes waiting: {}. Outbox: {} waiting, {} failed\n", maybe(f.received), maybe(h.sent_at), f.changes, mine(false), mine(true));
+        s += &format!("  Last mail received {}, last sent {}. Changes waiting: {}. Outbox: {} waiting, {} failed. Sent, but not in Sent: {}\n", maybe(f.received), maybe(h.sent_at), f.changes, mine(false), mine(true), f.unfiled);
     }
     s += "\nRecent\n";
     for i in history.iter().take(50) {
@@ -347,7 +347,8 @@ pub fn report(k: &Known, accounts: &[Account], facts: &HashMap<i64, Facts>, hist
 }
 /// What is looked up only for the panel.
 #[derive(Clone, Copy, Default)]
-pub struct Facts { pub received: Option<i64>, pub changes: usize }
+pub struct Facts { pub received: Option<i64>, pub changes: usize, /// Copies that are not in Sent yet.
+    pub unfiled: usize }
 
 #[cfg(test)]
 mod tests {

@@ -21,6 +21,7 @@ pub mod later;
 pub mod people;
 mod remote;
 mod script;
+pub mod search;
 pub mod secrets;
 pub mod store;
 mod threads;

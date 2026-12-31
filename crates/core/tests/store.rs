@@ -174,6 +174,25 @@ fn outbox_sends_once_and_admits_uncertainty() {
 }
 
 #[test]
+fn what_is_taken_back_is_a_draft_at_once() {
+    let s = Store::open_in_memory().unwrap();
+    let a = account(&s);
+    let d = Draft { account_id: a, to: vec!["ana@people.dev".into()], subject: "Plan".into(), body: "A long text".into(), attachments: vec![OutgoingFile { filename: "a.txt".into(), mime: "text/plain".into(), data: b"abc".to_vec() }], ..Draft::default() };
+    let id = s.enqueue(&d, 100).unwrap();
+    let back = s.cancel_send(id).unwrap().unwrap();
+    let kept = s.drafts().unwrap();
+    assert!(s.outbox().unwrap().is_empty() && kept.len() == 1 && back.id != 0);
+    assert_eq!((kept[0].id, kept[0].body.as_str(), kept[0].attachments[0].data.as_slice()), (back.id, "A long text", &b"abc"[..]));
+    // Saved again it is the same one, and sent again it is no draft any more.
+    assert_eq!(s.save_draft(&back).unwrap(), back.id);
+    assert_eq!(s.drafts().unwrap().len(), 1);
+    let id = s.enqueue(&back, 100).unwrap();
+    assert!(s.drafts().unwrap().is_empty());
+    s.claim_due(100).unwrap();
+    assert!(s.cancel_send(id).unwrap().is_none() && s.drafts().unwrap().is_empty());
+}
+
+#[test]
 fn snooze_hides_wakes_and_replies_end_it() {
     let s = Store::open_in_memory().unwrap();
     let a = account(&s);
@@ -860,6 +879,36 @@ fn the_copy_in_sent_is_not_thrown_away_instead() {
     s.ingest(&msg(&s, a, Role::Sent, "1", &[], 1)).unwrap();
     let d = s.dirty(a).unwrap();
     assert_eq!((d.len(), d[0].folder_id, d[0].role), (1, place, Role::Trash));
+}
+
+#[test]
+fn says_what_is_lost_with_an_account() {
+    let s = Store::open_in_memory().unwrap();
+    for (n, protocol) in [Protocol::Pop, Protocol::Imap, Protocol::Jmap].into_iter().enumerate() {
+        let e = Endpoint::new("h", 1, Security::Tls);
+        let email = format!("me{n}@x.dev");
+        let a = s.save_account(NewAccount { email: email.clone(), name: "".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings { protocol, ..ServerSettings::imap(e.clone(), e, "me") } }).unwrap().id;
+        for r in &Role::NEEDED { s.add_folder(a, r.as_str(), *r).unwrap(); }
+        assert_eq!(s.lost_with_account(a).unwrap(), None);
+        // One from somebody, three from here: one of them archived since, and one that was sent to oneself and has arrived.
+        s.ingest(&msg(&s, a, Role::Inbox, "in", &[], 1)).unwrap();
+        for (id, to_self) in [("s1", false), ("s2", false), ("s3", true)] {
+            let m = s.ingest(&IncomingMessage { from: Address::new("", &email), ..msg(&s, a, Role::Sent, id, &[], 2) }).unwrap().unwrap();
+            if to_self { s.link_remote(a, "9", Some(m)).unwrap() }
+            if id == "s2" { let t = s.message(m).unwrap().unwrap().thread_id; s.act(Action::Archive, &[t]).unwrap(); }
+        }
+        assert_eq!(s.lost_with_account(a).unwrap(), (n == 0).then(|| "Only Ugot has this, so it is lost too: 2 sent messages.".to_string()), "{n}");
+        let d = Draft { account_id: a, to: vec!["ana@people.dev".into()], ..Draft::default() };
+        s.save_draft(&d).unwrap();
+        s.enqueue(&d, 100).unwrap();
+        s.schedule(&d, now_ms() + 86_400_000).unwrap();
+        let sent = if n == 0 { "2 sent messages, " } else { "" };
+        assert_eq!(s.lost_with_account(a).unwrap().unwrap(), format!("Only Ugot has this, so it is lost too: {sent}1 draft, 2 messages waiting to be sent."), "{n}");
+        // Its copy for Sent is still only here.
+        let (id, more) = (s.outbox().unwrap().iter().find(|o| o.draft.account_id == a).unwrap().id, "1 message waiting to be sent, 1 copy of a sent message that is not in Sent yet.");
+        s.sent_unfiled(id, b"Subject: x\r\n\r\nHello").unwrap();
+        assert_eq!(s.lost_with_account(a).unwrap().unwrap(), format!("Only Ugot has this, so it is lost too: {sent}1 draft, {more}"), "{n}");
+    }
 }
 
 /// What counts is how long it has been in the trash, not how old the mail is.

@@ -9,6 +9,7 @@ pub mod phone;
 pub mod daily;
 pub mod devices;
 pub mod entries;
+mod far;
 mod files;
 mod flighttab;
 pub mod folders;
@@ -22,6 +23,7 @@ pub(crate) mod menu;
 pub mod person;
 pub mod palette;
 mod reader;
+pub mod search;
 pub mod recipients;
 pub mod settings;
 mod sidebar;
@@ -101,7 +103,7 @@ impl Ugot {
     fn toast_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let t = self.toast.as_ref()?;
         let c = &cx.theme().colors;
-        Some(deferred(div().absolute().bottom(px(if self.has_files() { 200. } else { 72. })).left_0().right_0().flex().justify_center().child(
+        Some(deferred(div().absolute().bottom(self.above_files().max(px(72.))).left_0().right_0().flex().justify_center().child(
             h_flex().id("toast").occlude().gap_3().px_4().py_2().max_w(px(560.)).rounded_lg().shadow_lg()
                 .map(|d| if t.bad { d.bg(c.danger).text_color(c.danger_foreground) } else { d.bg(c.foreground).text_color(c.background) })
                 .child(div().id("toast-text").role(Role::Label).aria_label(t.text.clone()).min_w_0().child(t.text.clone()).test_support())

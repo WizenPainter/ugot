@@ -62,7 +62,7 @@ impl Ugot {
             for d in rest { let r = self.store.save_draft(&d); self.check(r, cx); }
             self.say(n!(n, "One more message to a guest is in your drafts", "{n} more messages to guests are in your drafts"), None, false, cx)
         }
-        if let Some(d) = letters.pop() { self.compose(d, window, cx) }
+        if let Some(d) = letters.pop() { self.compose_kept(d, window, cx) }
         cx.notify();
     }
 
@@ -234,7 +234,9 @@ mod tests {
             let id = store.enqueue(&d, at).unwrap();
             assert_eq!(waiting(&host), [at]);
             if gone { let o = store.occurrences(now_ms(), now_ms() + 30 * MS).unwrap().into_iter().find(|o| o.event.title == "Kitchen samples").unwrap(); store.remove_event(o.event_id, o.original_start, Scope::All).unwrap(); }
+            let drafts = store.drafts().unwrap().len();
             let done = v.update_in(cx, |this, window, cx| this.undo_it("Yes".into(), Undoable::Answer(id, u), window, cx));
+            assert_eq!(store.drafts().unwrap().len(), drafts, "an answer is no draft");
             assert_eq!((done, waiting(&host)), (!gone, if gone { vec![at] } else { vec![] }));
             v.update(cx, |this, _| assert_eq!(this.toast.as_ref().unwrap().text.starts_with("Undone"), !gone));
         }

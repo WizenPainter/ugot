@@ -42,6 +42,8 @@ async fn stuck() {
     let asked = async { match WAKE.try_with(Arc::clone) { Ok(w) => while !w.awaited.load(SeqCst) { w.hurry.notified().await }, Err(_) => std::future::pending().await } };
     tokio::select! { _ = asked => tokio::time::sleep_until(began + all / 12).await, _ = sleep(all / 3) => {} }
 }
+/// Somebody waits for this from the start, as for a search: see [`stuck`].
+pub(crate) async fn awaited<T>(f: impl std::future::Future<Output = T>) -> T { let w = Arc::new(Wake::default()); w.hurry(); WAKE.scope(w, f).await }
 /// Everything up to the sign-in, tried twice at most. A line that stays silent is given up once, long before the server has to
 /// answer. The second gets all the time there is, so that one who is always slow is still reached.
 pub(crate) async fn reach<T>(first: impl std::future::Future<Output = Result<T>>, second: impl std::future::Future<Output = Result<T>>) -> Result<T> {
@@ -262,7 +264,7 @@ impl Worker<'_> {
                 _ => match self.search_all(imap, folders, &m, last).await {
                     Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); continue; }
                     Err(e) => return Err(e),
-                    Ok(Some((f, at))) => { self.store.set_found(m.id, f, at.uid, at.validity)?; (m.validity, m.traced) = (at.validity, true); Some((f, at.uid)) }
+                    Ok(Some((f, at))) => { if !self.store.found_shown(m.id, f, at.uid, at.validity)? { self.again |= self.may_repeat(); continue; } (m.validity, m.traced) = (at.validity, true); Some((f, at.uid)) }
                     Ok(None) => None,
                 },
             };
@@ -380,7 +382,7 @@ impl Worker<'_> {
             let done = imap.copy_over(self.store, from, to, &batch, tag).await?;
             if !tag { self.store.set_copying(from.account_id, &Default::default())?; }
             // Not again and again, or each time leaves one more copy.
-            if let Some(why) = done.stuck { self.put_back(&why, from, batch)?; return Ok(arrived); }
+            if let Some(why) = done.stuck { let n = self.put_some_back(&why, from, batch)?; self.look_in(to, done.there.len().saturating_sub(n))?; return Ok(arrived); }
             (done.reply, done.there)
         } else {
             let set = uid_set(&batch.iter().map(|(u, _)| *u).collect::<Vec<_>>());
@@ -399,7 +401,7 @@ impl Worker<'_> {
         for p in batch {
             let (uid, m) = p;
             if let Some((new, validity, named)) = there.get(uid).copied() {
-                if named { self.store.set_place(m.id, to.id, Some(new), validity)?; } else { self.store.set_found(m.id, to.id, new, validity)?; }
+                if named { self.store.set_place(m.id, to.id, Some(new), validity)?; } else { self.found(m.id, to, new, validity)?; }
                 arrived.push((new, DirtyMessage { validity, traced: m.traced || !named, folder_id: Some(to.id), uid: Some(new), ..m.clone() }));
                 continue;
             }
@@ -408,7 +410,7 @@ impl Worker<'_> {
             // With UIDPLUS, silence means that nothing was there to move, so another app was faster: find out where it is now, then try again.
             if imap.has("UIDPLUS") && !mime::is_made_up(&m.message_id) { self.store.set_position(m.id, from.id, None)?; self.again = self.may_repeat(); continue; }
             match locate(imap, self.store, to, m.id, &m.message_id).await? {
-                Some(at) => { self.store.set_found(m.id, to.id, at.uid, at.validity)?; arrived.push((at.uid, DirtyMessage { validity: at.validity, traced: true, folder_id: Some(to.id), uid: Some(at.uid), ..m.clone() })); }
+                Some(at) => { self.found(m.id, to, at.uid, at.validity)?; arrived.push((at.uid, DirtyMessage { validity: at.validity, traced: true, folder_id: Some(to.id), uid: Some(at.uid), ..m.clone() })); }
                 None => { self.store.set_position(m.id, to.id, None)?; self.store.clear_dirty(m.id, m.version)?; }
             }
         }
@@ -453,11 +455,15 @@ impl Worker<'_> {
         }
         Ok(())
     }
+    fn found(&self, id: i64, to: &Folder, uid: u32, validity: Option<u32>) -> Result<()> {
+        if !self.store.found_shown(id, to.id, uid, validity)? { self.store.set_position(id, to.id, None)?; }
+        Ok(())
+    }
     /// Returns those that may have left something in the other folder.
     async fn finish<'b>(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, all: &[&'b Placed], c: &Copying) -> Result<Vec<&'b Placed>> {
         let r = imap.resume(self.store, from, to, all, c).await?;
         let (done, rest): (Vec<_>, Vec<_>) = all.iter().copied().zip(r.there).partition(|(p, _)| r.done.contains_key(&p.0));
-        if let Some(why) = r.stuck { self.put_back(&why, from, done.into_iter().map(|x| x.0))?; } else { for ((u, m), _) in done { self.store.set_place(m.id, to.id, Some(r.done[u]), Some(c.validity))?; } }
+        if let Some(why) = r.stuck { let (all, n) = (done.len(), self.put_some_back(&why, from, done.into_iter().map(|x| x.0))?); self.look_in(to, all - n)?; } else { for ((u, m), _) in done { self.store.set_place(m.id, to.id, Some(r.done[u]), Some(c.validity))?; } }
         // Moved by the server they are either gone from there or were never touched.
         let rest: Vec<(&Placed, There)> = rest.into_iter().filter(|(_, t)| c.next.is_some() || *t == There::Nothing).collect();
         if rest.is_empty() { return Ok(vec![]); }
@@ -474,7 +480,7 @@ impl Worker<'_> {
             // It went, and it is wanted where one with its id is now. Nothing has to be moved for that, least of all another one with its id.
             if let (There::Nothing, true, [.., (_, validity, uid)]) = (t, wants(to), &new[..]) {
                 // Deleted for good meanwhile: another app may have saved the chosen one, so every folder is asked first, see `find_again`.
-                if self.store.message(m.id)?.is_some_and(|m| m.role == Role::Gone) { self.store.set_position(m.id, to.id, None)?; } else { self.store.set_found(m.id, to.id, *uid, *validity)?; }
+                self.found(m.id, to, *uid, *validity)?;
                 continue;
             }
             // From one bin to the other, deleted for good meanwhile, and without an id to search for: it would pass for erased. From elsewhere `find_again` tells.
@@ -502,12 +508,14 @@ impl Worker<'_> {
     }
 
     /// The server will not file these, so they go back to where they are. Whatever else changed, it has.
-    fn put_back<'b>(&mut self, why: &str, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<()> {
+    fn put_back<'b>(&mut self, why: &str, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<()> { self.put_some_back(why, from, all).map(|_| ()) }
+    /// How many. One about which somebody has decided anew meanwhile is not among them.
+    fn put_some_back<'b>(&mut self, why: &str, from: &Folder, all: impl IntoIterator<Item = &'b Placed>) -> Result<usize> {
         let mut n = 0;
         for (_, m) in all { n += usize::from(self.store.put_back(m.id, m.version)?); }
         log::info!("account {}: {n} put back into a folder with the role {}", self.account.id, from.role.as_str());
         if n > 0 { self.took_back(not_accepted(&crate::one_line(why, 200), n)); self.changed = true; }
-        Ok(())
+        Ok(n)
     }
 
     /// Look for a message in every folder where it can be, starting with where it was.
@@ -672,7 +680,7 @@ impl Worker<'_> {
         let Some((id, role)) = self.store.find_message(self.account.id, &m.message_id)? else { return Ok(false) };
         // Of one that has no place yet, such as what was sent from here, this may be the copy on the server, and servers change things in it.
         if role != Role::Gone && self.store.location(id)?.is_none() && !self.store.is_shared(self.account.id, &m.message_id)? { return Ok(false); }
-        Ok(self.store.message(id)?.is_some_and(|known| !mime::same_content(&known, m)))
+        mime::is_taken(self.store, m)
     }
     /// A second copy in the same folder of a mail with files. While the first is there it stays the one that Ugot opens them from.
     async fn is_double(&self, imap: &mut Imap, folder: &Folder, m: &ugot_core::IncomingMessage) -> Result<bool> {
@@ -740,18 +748,18 @@ impl Worker<'_> {
 pub fn not_accepted(why: &str, n: usize) -> String { n!(n, "The mail server did not accept a change to {n} message: {why}", "The mail server did not accept a change to {n} messages: {why}") }
 
 /// Where a message was found by its id. Good enough to show, move or restore it, but not to erase it.
-struct At { uid: u32, validity: Option<u32> }
+pub struct At { pub uid: u32, pub validity: Option<u32> }
 impl At { fn of(&self, f: &Folder) -> Folder { Folder { uid_validity: self.validity, ..f.clone() } } }
-async fn locate(imap: &mut Imap, store: &Store, folder: &Folder, id: i64, message_id: &str) -> Result<Option<At>> {
+pub async fn locate(imap: &mut Imap, store: &Store, folder: &Folder, id: i64, message_id: &str) -> Result<Option<At>> {
     let made_up = mime::is_made_up(message_id);
     // One whose own id was taken is called by that on the server.
     let named = if made_up { store.message(id)?.and_then(|m| m.references.last().cloned()) } else { Some(message_id.to_string()) };
     let Some(named) = named else { return Ok(None) };
     let shared = store.is_shared(folder.account_id, &named)?;
-    if made_up && !shared { return Ok(None); }
     imap.enter(&folder.path).await?;
     match imap.search(Cmd::new("HEADER Message-ID ").string(&named)).await {
-        Ok(v) if shared => {
+        // Whether it was that id or only one it refers to shows what is there. The other one with it may be deleted already.
+        Ok(v) if shared || made_up => {
             let Some(known) = store.message(id)? else { return Ok(None) };
             let place = mime::Place { account_id: folder.account_id, folder_id: folder.id, role: folder.role };
             for u in v.iter().rev().take(20) {
@@ -789,7 +797,7 @@ async fn gmail_categories(imap: &mut Imap, uids: &[u32]) -> Result<HashMap<u32, 
     Ok(map)
 }
 
-fn find_folder(list: &[ListEntry], role: Role, taken: &[String]) -> Option<String> {
+pub fn find_folder(list: &[ListEntry], role: Role, taken: &[String]) -> Option<String> {
     if role == Role::Inbox { return Some(list.iter().find(|l| l.path.eq_ignore_ascii_case("INBOX")).map_or("INBOX", |l| &l.path).to_string()); }
     let (uses, names) = match role {
         Role::Archive => (&["\\Archive", "\\All"][..], names::ARCHIVE),
@@ -813,7 +821,7 @@ fn new_folder_path(list: &[ListEntry], role: Role) -> String {
 }
 
 /// 1-Feb-2026
-fn imap_date(ms: i64) -> String {
+pub fn imap_date(ms: i64) -> String {
     let d = mail_parser::DateTime::from_timestamp(ms.max(0) / 1000);
     let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(d.month.clamp(1, 12) - 1) as usize];
     format!("{}-{month}-{}", d.day, d.year)
@@ -850,8 +858,6 @@ pub async fn fetch_source(shared: &Shared, account: &Account, message_id: i64) -
 
 /// Fetch parts of one message over a connection of its own, so a long sync never delays it.
 pub async fn fetch_parts(shared: &Shared, account: &Account, message_id: i64, parts: &[String]) -> Result<Vec<Vec<u8>>> {
-    const CHUNK: usize = 1 << 20;
-    const MAX: usize = 150 << 20;
     // Sent over POP: the only copy is here.
     let kept = shared.store.source(message_id)?;
     if account.settings.protocol == Protocol::Jmap && kept.is_none() { return jmap_sync::attachments(shared, account, parts).await; }
@@ -864,8 +870,15 @@ pub async fn fetch_parts(shared: &Shared, account: &Account, message_id: i64, pa
     let (path, uid) = shared.store.location(message_id)?.ok_or_else(moving)?;
     let mut imap = shared.imap(account).await?;
     imap.examine(&path).await?;
+    parts_at(&mut imap, uid, |i| mime::answers_to(&known, envelope_id(i)), parts, moving).await
+}
+
+/// The same of a message in the open folder, if `is` recognises it there.
+pub async fn parts_at(imap: &mut Imap, uid: u32, is: impl Fn(&Item) -> bool, parts: &[String], other: impl Fn() -> Error) -> Result<Vec<Vec<u8>>> {
+    const CHUNK: usize = 1 << 20;
+    const MAX: usize = 150 << 20;
     let items = imap.fetch(&uid.to_string(), "(UID ENVELOPE BODYSTRUCTURE)").await?.0;
-    let item = items.iter().find(|i| i.uid() == uid && mime::answers_to(&known, envelope_id(i))).ok_or_else(moving)?;
+    let item = items.iter().find(|i| i.uid() == uid && is(i)).ok_or_else(other)?;
     let mut out = vec![];
     for part in parts {
         let (encoding, size) = item.get("BODYSTRUCTURE").and_then(|s| mime::encoding_of(s, part)).ok_or_else(|| Error::Server(t!("The mail server no longer has this attachment").into()))?;

@@ -27,6 +27,7 @@ pub mod pair;
 mod pop;
 mod pop_sync;
 pub mod rich;
+pub mod seek;
 pub mod server;
 mod smtp;
 mod sync;
@@ -94,6 +95,16 @@ impl Error {
             Error::Certificate(_) => "certificate not trusted",
             Error::Closed => "closed",
             Error::Core(_) => "store problem",
+        }
+    }
+    /// For the person, and what the program or the server said, if that is something else.
+    pub fn plainly(self) -> (String, Option<String>) {
+        let e = self.explained();
+        let said = e.to_string();
+        match e {
+            Error::Network(_) => (t!("The mail server is not answering").into(), Some(said)),
+            Error::Busy(_) => (t!("The mail server is busy. Try again in a few minutes").into(), Some(said)),
+            _ => (said, None),
         }
     }
     /// Refusals that providers word for administrators, in words that say what to do.
@@ -679,6 +690,32 @@ mod over {
             assert!(began.elapsed() < Duration::from_millis(500), "it held up the person for {:?}", began.elapsed());
             std::thread::sleep(Duration::from_millis(ms + 100));
             assert_eq!((FELL.load(SeqCst), secrets.1.load(SeqCst)), (0, 2), "after {ms} ms, dropped: {dropped}");
+        }
+    }
+    /// The same with a search on the servers. Its sign-in goes on by itself, and what it is at is over when the next engine begins.
+    #[test]
+    fn a_search_ends_before_the_clock() {
+        static FELL: AtomicUsize = AtomicUsize::new(0);
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| { if p.to_string().contains("being shutdown") { FELL.fetch_add(1, SeqCst); } before(p) }));
+        for (ms, left) in [(100, false), (600, false), (100, true)] {
+            let store = Store::open_in_memory().unwrap();
+            let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = Endpoint::new("127.0.0.1", door.local_addr().unwrap().port(), Security::None);
+            let secrets = Arc::new(Slow(Duration::from_millis(ms), AtomicUsize::new(0)));
+            let e = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services::default()).unwrap();
+            // Added past the engine, so nobody but the search asks for the password.
+            store.save_account(NewAccount { email: "me@test.dev".into(), name: "Jay".into(), provider: Provider::Imap, auth: AuthKind::Password, settings: ServerSettings::imap(at.clone(), at, "u") }).unwrap();
+            let search = e.search_server(ugot_core::search::Query::read("plan"), None).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            while secrets.1.load(SeqCst) == 0 { assert!(std::time::Instant::now() < end, "it never asked for the password"); std::thread::sleep(Duration::from_millis(1)); }
+            let search = (!left).then_some(search);
+            e.shutdown();
+            if ms < 300 { assert_eq!(secrets.1.load(SeqCst), 2, "the end did not wait for the sign-in, left: {left}"); }
+            std::thread::sleep(Duration::from_millis(ms + 100));
+            assert_eq!((FELL.load(SeqCst), secrets.1.load(SeqCst)), (0, 2), "after {ms} ms, left: {left}");
+            // Nothing begins any more, and nothing falls over that either.
+            if let Some(s) = search { for a in s.asked() { s.again(a.account_id) } }
         }
     }
 }

@@ -41,7 +41,12 @@ pub fn same_content(known: &Message, m: &IncomingMessage) -> bool {
     m.from.email.eq_ignore_ascii_case(&known.from.email) && nearly(&known.subject, &m.subject) && nearly(&known.text, &m.text) && files(&known.attachments) == files(&m.attachments)
         && (alike(&known.html, &m.html) || nearly(&seen(&known.html), &seen(&m.html)))
 }
-fn nearly(a: &str, b: &str) -> bool {
+/// Whether another mail that is here has the id of this one.
+pub fn is_taken(store: &ugot_core::Store, m: &IncomingMessage) -> crate::Result<bool> {
+    let Some((id, _)) = store.find_message(m.account_id, &m.message_id)? else { return Ok(false) };
+    Ok(store.message(id)?.is_some_and(|known| !same_content(&known, m)))
+}
+pub fn nearly(a: &str, b: &str) -> bool {
     let (a, b): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
     let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
     let start = short.iter().zip(&long).take_while(|(x, y)| x == y).count();

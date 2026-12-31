@@ -140,14 +140,20 @@ fn file_due(shared: &Arc<Shared>, slots: &Arc<Semaphore>) -> Duration {
     next
 }
 pub fn waiting(shared: &Shared) -> Result<Vec<SentCopy>> {
-    let mut all = vec![];
-    for id in shared.store.unfiled()? {
-        let Some(c) = shared.store.unfiled_copy(id)? else { continue };
-        let m = mime::read_whole(&mime::Place { account_id: c.account_id, folder_id: 0, role: Role::Sent }, &c.raw);
-        let trying = crate::lock(&shared.filing).get(&id).is_some_and(|f| f.at.is_none() && f.since.is_none());
-        all.push(SentCopy { id, account_id: c.account_id, subject: c.subject, to: m.to.into_iter().chain(m.cc).map(|a| a.email).collect(), date: m.date, size: c.raw.len(), trying });
-    }
+    let mut all = SentCopy::all(&shared.store)?;
+    let filing = crate::lock(&shared.filing);
+    for c in &mut all { c.trying = filing.get(&c.id).is_some_and(|f| f.at.is_none() && f.since.is_none()); }
     Ok(all)
+}
+impl SentCopy {
+    /// As the store has them, for when no engine runs.
+    pub fn all(store: &ugot_core::Store) -> Result<Vec<SentCopy>> {
+        Ok(store.unfiled_heads()?.into_iter().map(|(id, c, size)| {
+            let head = c.raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(&c.raw[..], |n| &c.raw[..n + 4]);
+            let m = mime::read_whole(&mime::Place { account_id: c.account_id, folder_id: 0, role: Role::Sent }, head);
+            SentCopy { id, account_id: c.account_id, subject: c.subject, to: m.to.into_iter().chain(m.cc).map(|a| a.email).collect(), date: m.date, size, trying: false }
+        }).collect())
+    }
 }
 pub fn file_again(shared: &Shared, id: i64) {
     if let Some(f) = crate::lock(&shared.filing).get_mut(&id).filter(|f| f.at.is_some() || f.since.is_some()) { (f.at, f.since) = (Some(Instant::now()), None); }

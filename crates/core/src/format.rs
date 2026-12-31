@@ -72,10 +72,16 @@ pub fn future_date(ms: i64, now: i64) -> String {
 
 pub fn size(bytes: u64) -> String {
     match bytes {
-        0..=1023 => format!("{bytes} B"),
-        1024..=1_048_575 => format!("{} KB", bytes / 1024),
-        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+        0..=1023 => t!("{} B||bytes", bytes),
+        1024..=1_048_575 => t!("{} KB", bytes / 1024),
+        _ => t!("{} MB", decimal(bytes as f64 / 1_048_576.0)),
     }
+}
+/// With one place, unless that is a zero, as the language writes it.
+fn decimal(n: f64) -> String {
+    let s = format!("{n:.1}");
+    let s = s.strip_suffix(".0").unwrap_or(&s);
+    if matches!(lang::now().code, "es-ES" | "pt-BR" | "fr" | "de" | "it") { s.replace('.', ",") } else { s.into() }
 }
 
 /// Choices offered for snooze and send later. Only ever in the future.
@@ -228,6 +234,6 @@ mod tests {
     fn subjects() {
         assert_eq!(prefixed("Re:", "RE: hi"), "RE: hi");
         assert_eq!(prefixed("Re:", "é"), "Re: é");
-        assert_eq!(size(1536), "1 KB");
+        assert_eq!([size(12), size(1536), size(1 << 20), size(3 << 19), size((10 << 20) + 9)], ["12 B", "1 KB", "1 MB", "1.5 MB", "10 MB"]);
     }
 }

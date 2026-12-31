@@ -229,10 +229,14 @@ impl Composer {
         self.draft.body = self.body.read(cx).value().to_string();
     }
 
+    /// Saved when it is closed, although nobody has typed.
+    pub fn keep(&mut self) { self.edited = true }
     /// Keep what was typed. Something merely opened leaves no draft behind.
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
         self.autosave = None;
         self.read(cx);
+        // Closed while the model still writes, half of its text must not replace what the user had.
+        if let Some(b) = self.before.as_ref().filter(|b| self.writing.is_some() && !b.trim().is_empty()) { self.draft.body = b.to_string() }
         let d = &self.draft;
         let blank = d.body.trim().is_empty() && d.attachments.is_empty() && d.source_id.is_none() && d.to.is_empty() && d.subject.trim().is_empty();
         if !self.edited || blank { return false }
@@ -333,7 +337,7 @@ impl Composer {
             let mut out = String::new();
             while let Some(chunk) = reply.next().await {
                 let ok = this.update_in(cx, |this, window, cx| match chunk {
-                    Ok(Chunk::Text(t)) => { out.push_str(&t); this.set_body(out.trim_start().to_string(), window, cx); true }
+                    Ok(Chunk::Text(t)) => { out.push_str(&t); this.edited = true; this.set_body(out.trim_start().to_string(), window, cx); true }
                     Ok(_) => true,
                     // Cut short, but what is there is worth keeping; Undo still takes it back.
                     Err(e @ ugot_ai::Error::Truncated) => { this.writing = None; this.changed(cx); this.error = Some(e.to_string().into()); cx.notify(); false }
@@ -487,5 +491,29 @@ impl Render for Composer {
                 .child(Button::new("free-times").ghost().small().icon(IconName::CalendarDays).tooltip(format!("{}  {}", t!("Offer free times"), key_label(Cmd::FreeTimes))).accessibility_label(t!("Offer free times")).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Ask(Cmd::FreeTimes)))))
                 .child(Button::new("attach").ghost().small().icon(IconName::Paperclip).tooltip(t!("Attach files")).on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))))
                 .child(Button::new("discard").ml_auto().ghost().small().icon(IconName::Trash).tooltip(t!("Discard")).on_click(cx.listener(|this, _, _, cx| this.discard(cx)))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    /// Closed while the model writes.
+    #[gpui_kit::test]
+    fn half_an_answer_does_not_replace_the_text(cx: &mut TestAppContext) {
+        let store = crate::demo::store().unwrap();
+        cx.update(|cx| { gpui_kit::init(cx); crate::theme::start(store.clone(), cx) });
+        let accounts = store.accounts().unwrap();
+        for (mine, kept) in [("Mine, all of it", "Mine, all of it"), ("", "Half of")] {
+            let d = Draft { account_id: accounts[0].id, to: vec!["marta@studio.example".into()], subject: format!("Test {mine}"), body: mine.into(), ..Default::default() };
+            let (c, cx) = cx.add_window_view(|window, cx| Composer::new(d.clone(), store.clone(), accounts.clone(), None, window, cx));
+            c.update_in(cx, |c, window, cx| {
+                (c.before, c.writing, c.edited) = (Some(mine.into()), Some(Task::ready(())), true);
+                c.set_body("Half of".into(), window, cx);
+                assert!(c.save(cx));
+                assert_eq!(store.drafts().unwrap().iter().find(|x| x.subject == d.subject).unwrap().body, kept);
+            });
+        }
     }
 }

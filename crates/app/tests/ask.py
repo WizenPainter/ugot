@@ -1,9 +1,14 @@
 """Asking the mailbox and having it do things, in the real window with the demo mail and a made-up model on this computer.
-Build first: ./check.sh build --features driver.   Usage: ask.py [SCREENSHOT_DIR]"""
-import json, os, subprocess, sys, threading, time
+Build first: ./check.sh build --features driver.   Usage: ask.py [SCREENSHOT_DIR]
+It copies for real, so on a Mac it keeps everything on the clipboard and puts it back."""
+import json, os, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
+MAC = sys.platform == "darwin"
+if MAC:
+    from clip import clip
+    kept = tempfile.mkdtemp() + "/clip"; assert clip("save", kept) == "true"
 seen, answers = [], []
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -103,5 +108,6 @@ try:
     check("deleting asks too", lambda: has("Delete") and has("No thanks")); shot("delete")
     click("No thanks"); check("and can be turned down", lambda: has("Bring back"))
 finally:
+    if MAC: clip("load", kept); os.remove(kept)
     app.kill(); srv.shutdown()
 print("all good" if not failed else f"{failed} failed"); sys.exit(failed > 0)

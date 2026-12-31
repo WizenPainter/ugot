@@ -19,7 +19,7 @@ const BATCH: usize = 25;
 const RARELY: Duration = Duration::from_secs(600);
 
 /// A stand-in for the UID that servers without numbers do not give.
-fn number(remote_id: &str) -> u32 { let h = Sha256::digest(remote_id); u32::from_be_bytes([h[0], h[1], h[2], h[3]]).max(1) }
+pub fn number(remote_id: &str) -> u32 { let h = Sha256::digest(remote_id); u32::from_be_bytes([h[0], h[1], h[2], h[3]]).max(1) }
 
 /// Returns only when the connection is lost.
 pub async fn session(shared: &Shared, account: &Account, wake: &Wake, passes: &mut usize) -> Result<std::convert::Infallible> {
@@ -55,16 +55,15 @@ struct Worker<'a> { shared: &'a Shared, store: &'a Store, account: &'a Account, 
 struct Seen { id: String, role: Option<Role>, seen: bool, flagged: bool, draft: bool, /// The mailboxes of the user it is in.
     filed: BTreeSet<i64> }
 
-fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect() }
-fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server(t!("the server gave an incomplete answer").into())) }
+pub fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(Into::into)).collect() }
+pub fn text(v: &Value) -> Result<String> { v.as_str().map(Into::into).ok_or_else(|| Error::Server(t!("the server gave an incomplete answer").into())) }
+pub fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(t!("the server could not do this: {e}"))) }
 /// What Ugot itself has changed since its last look, or it would take that for the doing of another app.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Since { /// The state of that look. After the next one all of this is over.
     look: String, /// Up to here there was nothing but Ugot's own changes.
     ours: String, /// Messages that Ugot has moved, and the state right after. It was where Ugot put it then, whatever others did to other mail before.
     moved: Vec<(String, String)> }
-
-fn said(a: Answer) -> Result<Value> { a.map_err(|e| Error::Server(t!("the server could not do this: {e}"))) }
 
 impl Worker<'_> {
     async fn pass(&mut self) -> Result<()> {
@@ -249,7 +248,7 @@ impl Worker<'_> {
         let left: Vec<Seen> = if others.is_empty() { vec![] } else { self.get(&others).await?.0.into_iter().filter(|s| s.role.is_some()).collect() };
         match left.first() {
             // Another copy is still there, so follow that one from now on.
-            Some(s) => { let f = self.place(s).unwrap_or(self.folder(Role::Archive)); self.store.set_found(id, f.id, number(&s.id), None)?; self.store.moved_elsewhere(id, f, number(&s.id))?; self.store.set_filed(id, &s.filed)?; }
+            Some(s) => { let f = self.place(s).unwrap_or(self.folder(Role::Archive)); if !self.store.found_shown(id, f.id, number(&s.id), None)? { return Ok(self.store.purged(id)?); } self.store.moved_elsewhere(id, f, number(&s.id))?; self.store.set_filed(id, &s.filed)?; }
             None => {
                 if let Some(d) = self.store.dirty(self.account.id)?.into_iter().find(|d| d.id == id) { self.store.clear_dirty(id, d.version)?; }
                 self.store.removed_elsewhere(id)?;
@@ -265,7 +264,7 @@ impl Worker<'_> {
                 let Some(s) = self.look(e) else { continue };
                 let Some(role) = s.role.filter(|r| *r != Role::Trash && !s.draft) else { continue };
                 let Some(folder_id) = self.place(&s).map(|f| f.id) else { continue };
-                let source = match self.source(e).await {
+                let source = match built(self.jmap, e).await {
                     Ok(s) => s,
                     // One damaged message must not hold up the others.
                     Err(Error::Server(_)) => { log::warn!("account {}: the server cannot deliver a message", self.account.id); continue }
@@ -276,6 +275,10 @@ impl Worker<'_> {
                 let (files, inline) = files(&e["attachments"]);
                 let mut m = mime::read_described(&place, &source, received, files, inline);
                 (m.uid, m.seen, m.flagged) = (number(&s.id), s.seen, s.flagged);
+                // Another mail with an id that is known here is shown as well. Without a name on the server, that one may be this, sent from here.
+                if let Some((id, _)) = self.store.find_message(self.account.id, &m.message_id)? {
+                    if (!self.store.remote_of(id)?.is_empty() || self.store.is_shared(self.account.id, &m.message_id)?) && mime::is_taken(self.store, &m)? { mime::rename(&mut m, mime::made_up(&source)); }
+                }
                 let new = self.store.ingest(&m)?;
                 let row = new.or(self.store.find_message(self.account.id, &m.message_id)?.map(|(id, _)| id));
                 self.store.link_remote(self.account.id, &s.id, row)?;
@@ -290,25 +293,6 @@ impl Worker<'_> {
             if self.wake.local_changes() { self.push().await?; }
         }
         Ok(())
-    }
-
-    /// The message itself, or without its attachments when it is large.
-    async fn source(&self, e: &Value) -> Result<Vec<u8>> {
-        if e["size"].as_u64().unwrap_or(0) <= MAX_SOURCE as u64 { return self.jmap.download(&text(&e["blobId"])?, MAX_SOURCE * 2).await; }
-        let v = self.jmap.one("Email/get", json!({ "ids": [e["id"]], "properties": ["headers", "textBody", "htmlBody", "bodyValues"], "bodyProperties": ["partId", "type"], "fetchTextBodyValues": true, "fetchHTMLBodyValues": true, "maxBodyValueBytes": MAX_SOURCE })).await?;
-        let v = &v["list"][0];
-        let mut out = String::new();
-        for h in v["headers"].as_array().into_iter().flatten() {
-            let (name, value) = (h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default());
-            if name.get(..8).is_some_and(|n| n.eq_ignore_ascii_case("content-")) || name.eq_ignore_ascii_case("mime-version") { continue; }
-            out += &format!("{name}:{}\r\n", value.trim_end());
-        }
-        out += "Content-Type: multipart/alternative; boundary=ugot\r\n";
-        for (list, kind) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
-            let body: Vec<&str> = v[list].as_array().into_iter().flatten().filter(|p| p["type"] == kind).filter_map(|p| v["bodyValues"][p["partId"].as_str()?]["value"].as_str()).filter(|t| !t.trim().is_empty()).collect();
-            if !body.is_empty() { out += &format!("\r\n--ugot\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", BASE64_STANDARD.encode(body.join("\n"))); }
-        }
-        Ok((out + "\r\n--ugot--\r\n").into_bytes())
     }
 
     // ----------------------------------------------------------------- push
@@ -546,13 +530,32 @@ impl Worker<'_> {
         let v = self.jmap.one("Email/get", json!({ "ids": [copy], "properties": ["id", "blobId", "mailboxIds", "keywords", "receivedAt", "size", "attachments"], "bodyProperties": ["blobId", "name", "type", "size", "cid", "disposition"] })).await?;
         let (e, Some(known)) = (&v["list"][0], self.store.message(m.id)?) else { return Ok(false) };
         if e["id"] != copy { return Ok(false); }
-        let source = self.source(e).await?;
+        let source = built(self.jmap, e).await?;
         let received = e["receivedAt"].as_str().and_then(mail_parser::DateTime::parse_rfc3339).map(|d| d.to_timestamp() * 1000);
         let (files, inline) = files(&e["attachments"]);
         let r = mime::read_described(&mime::Place { account_id: self.account.id, folder_id: 0, role: Role::Trash }, &source, received, files, inline);
         // Without a Message-ID it has one made of all that is in it. The same one means that not a byte is different.
         Ok(mime::is_chosen(m, &known, &r) || mime::is_made_up(&m.message_id) && r.message_id == m.message_id)
     }
+}
+
+/// The message itself, or without its attachments when it is large.
+pub async fn built(jmap: &Jmap, e: &Value) -> Result<Vec<u8>> {
+    if e["size"].as_u64().unwrap_or(0) <= MAX_SOURCE as u64 { return jmap.download(&text(&e["blobId"])?, MAX_SOURCE * 2).await; }
+    let v = jmap.one("Email/get", json!({ "ids": [e["id"]], "properties": ["headers", "textBody", "htmlBody", "bodyValues"], "bodyProperties": ["partId", "type"], "fetchTextBodyValues": true, "fetchHTMLBodyValues": true, "maxBodyValueBytes": MAX_SOURCE })).await?;
+    let v = &v["list"][0];
+    let mut out = String::new();
+    for h in v["headers"].as_array().into_iter().flatten() {
+        let (name, value) = (h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default());
+        if name.get(..8).is_some_and(|n| n.eq_ignore_ascii_case("content-")) || name.eq_ignore_ascii_case("mime-version") { continue; }
+        out += &format!("{name}:{}\r\n", value.trim_end());
+    }
+    out += "Content-Type: multipart/alternative; boundary=ugot\r\n";
+    for (list, kind) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
+        let body: Vec<&str> = v[list].as_array().into_iter().flatten().filter(|p| p["type"] == kind).filter_map(|p| v["bodyValues"][p["partId"].as_str()?]["value"].as_str()).filter(|t| !t.trim().is_empty()).collect();
+        if !body.is_empty() { out += &format!("\r\n--ugot\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", BASE64_STANDARD.encode(body.join("\n"))); }
+    }
+    Ok((out + "\r\n--ugot--\r\n").into_bytes())
 }
 
 /// The whole message.
@@ -566,7 +569,7 @@ pub async fn source(shared: &Shared, account: &Account, message_id: i64) -> Resu
     jmap.download(v["list"][0]["blobId"].as_str().ok_or_else(gone)?, 150 << 20).await
 }
 
-fn files(v: &Value) -> (Vec<Attachment>, Vec<(String, Attachment)>) {
+pub fn files(v: &Value) -> (Vec<Attachment>, Vec<(String, Attachment)>) {
     let (mut out, mut inline) = (vec![], vec![]);
     for a in v.as_array().into_iter().flatten().take(200) {
         let Some(blob) = a["blobId"].as_str() else { continue };
@@ -644,7 +647,7 @@ pub async fn file_sent(shared: &Shared, account: &Account, raw: &[u8]) -> Result
 pub async fn may_send(shared: &Shared, account: &Account) -> Result<()> { let jmap = shared.jmap(account).await?; identity(&jmap, &account.email).await.map(drop) }
 
 impl Shared {
-    async fn jmap(&self, a: &Account) -> Result<Jmap> {
+    pub async fn jmap(&self, a: &Account) -> Result<Jmap> {
         let auth = self.auth(a, false).await?.0;
         self.jmap_with(&a.settings, &auth, true).await
     }

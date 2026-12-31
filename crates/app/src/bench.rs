@@ -132,12 +132,14 @@ impl Times {
 /// What each question to the database costs, to see where a slow key comes from.
 fn parts(s: &Store) {
     let q = |v, category, limit| ThreadQuery { category, limit, ..ThreadQuery::new(v) };
+    let find = |q| drop(s.find(&ugot_core::search::Look { query: ugot_core::search::Query::read(q), limit: 200, excerpts: 30, ..Default::default() }));
     let each: &[(&str, &dyn Fn())] = &[
         ("accounts", &|| drop(s.accounts())), ("groups", &|| drop(s.groups())), ("unread_counts", &|| drop(s.unread_counts())), ("user_folders", &|| drop(s.user_folders())), ("folder_unread", &|| drop(s.folder_unread())),
         ("drafts, outbox", &|| { let _ = (s.drafts(), s.outbox()); }), ("setting", &|| drop(s.setting::<bool>("always_images"))),
         ("inbox tab, 100", &|| drop(s.threads(&q(View::Inbox, Some(Category::Primary), 100)))), ("inbox tab, 1 (the scan)", &|| drop(s.threads(&q(View::Inbox, Some(Category::Primary), 1)))), ("inbox tab, all ids", &|| drop(s.thread_ids(&q(View::Inbox, Some(Category::Primary), 0)))),
         ("archive, 100", &|| drop(s.threads(&q(View::Archive, None, 100)))), ("archive, 1", &|| drop(s.threads(&q(View::Archive, None, 1)))), ("sent, 1", &|| drop(s.threads(&q(View::Sent, None, 1)))),
         ("search 'i'", &|| drop(s.search("i", None, 200))), ("search 'inv'", &|| drop(s.search("inv", None, 200))), ("search 'invoice'", &|| drop(s.search("invoice", None, 200))), ("search 'the'", &|| drop(s.search("the", None, 200))),
+        ("find 'i'", &|| find("i")), ("find 'inv'", &|| find("inv")), ("find 'invoice -meeting'", &|| find("invoice -meeting")), ("find 'has:pdf'", &|| find("has:pdf")),
     ];
     let big = s.search("re", None, 100_000).unwrap().into_iter().max_by_key(|t| t.count).unwrap();
     let c = crate::html::Colors { text: "#000".into(), muted: "#000".into(), border: "#000".into(), accent: "#000".into(), chip: "#000".into() };

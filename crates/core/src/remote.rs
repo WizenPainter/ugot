@@ -37,6 +37,21 @@ impl Store {
         Ok(self.write().query_row("SELECT id, role FROM messages WHERE account_id = ? AND message_id = ?", params![account_id, message_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
+    /// All that the server calls by this Message-ID: the one that goes by it here, and then those that got another because it was taken.
+    pub fn all_called(&self, account_id: i64, message_id: &str) -> Result<Vec<i64>> {
+        let mut all: Vec<i64> = self.find_message(account_id, message_id)?.map(|m| m.0).into_iter().collect();
+        let c = self.write();
+        let mut s = c.prepare_cached("SELECT o.id FROM messages o WHERE o.thread_id IN (SELECT thread_id FROM message_refs WHERE account_id = ?1 AND ref = ?2)
+            AND o.account_id = ?1 AND o.message_id LIKE '%@ugot.local>' AND json_extract(o.refs, '$[#-1]') = ?2 ORDER BY o.id")?;
+        for id in s.query_map(params![account_id, message_id], |r| r.get(0))? { all.push(id?); }
+        Ok(all)
+    }
+
+    /// A stored message by its number in a folder.
+    pub fn message_at(&self, account_id: i64, path: &str, validity: u32, uid: u32) -> Result<Option<(i64, Role)>> {
+        Ok(self.write().query_row("SELECT m.id, m.role FROM messages m JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ? AND f.path = ? AND f.uid_validity = ? AND m.uid = ?", params![account_id, path, validity, uid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
     /// Whether what came over POP is this message. Its time is that of its arrival, which one that was sent from here does not have.
     /// The files, with their sizes, and the HTML with its pictures count where they were read the way POP does it. A forgery may differ in nothing else.
     pub fn is_it(&self, id: i64, m: &IncomingMessage) -> Result<bool> {

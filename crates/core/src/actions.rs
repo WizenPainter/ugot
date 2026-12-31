@@ -195,6 +195,11 @@ impl Store {
         self.write().execute(&format!("UPDATE messages SET folder_id = ?, uid = ?, validity = ?, {FOUND} WHERE id = ?"), params![folder_id, uid, validity, id])?;
         Ok(())
     }
+    /// The same for one that the server was asked about for another wish. False if it was deleted for good meanwhile: then a place outside the bins says that
+    /// somebody has saved it, and it has to be looked for anew.
+    pub fn found_shown(&self, id: i64, folder_id: i64, uid: u32, validity: Option<u32>) -> Result<bool> {
+        Ok(self.write().execute(&format!("UPDATE messages SET folder_id = ?, uid = ?, validity = ?, {FOUND} WHERE id = ? AND role != 'gone'"), params![folder_id, uid, validity, id])? > 0)
+    }
     /// Before the server is asked to erase these for good, so that this is known even if the answer never comes.
     pub fn erasing(&self, ids: &[i64], on: bool) -> Result<()> {
         self.transact(|c| { for id in ids { c.prepare_cached("UPDATE messages SET erasing = ? WHERE id = ?")?.execute(params![on, id])?; } Ok(()) })
@@ -349,6 +354,13 @@ impl Store {
         let v = s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
+    /// The same to be listed, without reading what may be many megabytes: the message with only its beginning, and its size.
+    pub fn unfiled_heads(&self) -> Result<Vec<(i64, Unfiled, usize)>> {
+        let c = self.read();
+        let mut s = c.prepare_cached("SELECT id, account_id, message_id, subject, substr(raw, 1, 65536), length(raw) FROM unfiled ORDER BY id")?;
+        let v = s.query_map([], |r| Ok((r.get(0)?, Unfiled { account_id: r.get(1)?, message_id: r.get(2)?, subject: r.get(3)?, raw: r.get(4)? }, r.get::<_, i64>(5)? as usize)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
     pub fn unfiled_copy(&self, id: i64) -> Result<Option<Unfiled>> {
         Ok(self.write().query_row("SELECT account_id, message_id, subject, raw FROM unfiled WHERE id = ?", [id], |r| Ok(Unfiled { account_id: r.get(0)?, message_id: r.get(1)?, subject: r.get(2)?, raw: r.get(3)? })).optional()?)
     }
@@ -367,11 +379,17 @@ impl Store {
         self.emit(Event::Changed);
         Ok(())
     }
-    /// Take a message back as a draft, unless it is already leaving.
+    /// Take a message back, unless it is already leaving. It is among the drafts then, so nothing of it is lost if nobody saves it.
     pub fn cancel_send(&self, id: i64) -> Result<Option<Draft>> {
-        let j: Option<String> = self.write().query_row("DELETE FROM outbox WHERE id = ? AND status != 'sending' RETURNING json", [id], |r| r.get(0)).optional()?;
+        let d = self.transact(|c| {
+            let j: Option<String> = c.query_row("DELETE FROM outbox WHERE id = ? AND status != 'sending' RETURNING json", [id], |r| r.get(0)).optional()?;
+            let Some(j) = j else { return Ok(None) };
+            let d = Draft { id: 0, updated_at: now_ms(), ..serde_json::from_str(&j)? };
+            c.execute("INSERT INTO drafts (account_id, json, author, updated_at) VALUES (?, ?, ?, ?)", params![d.account_id, serde_json::to_string(&d)?, d.author, d.updated_at])?;
+            Ok(Some(Draft { id: c.last_insert_rowid(), ..d }))
+        })?;
         self.emit(Event::Changed);
-        Ok(j.map(|j| serde_json::from_str::<Draft>(&j)).transpose()?.map(|d| Draft { id: 0, ..d }))
+        Ok(d)
     }
     /// At startup: a send cut off by a crash may have gone out, so say so rather than risk sending twice.
     pub fn recover_outbox(&self) -> Result<()> {

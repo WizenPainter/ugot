@@ -26,7 +26,8 @@ net = os.path.join(tempfile.mkdtemp(), "network"); open(net, "w").close()
 def start(ports, **env):
     return subprocess.Popen([ROOT + "/target/app/debug/ugot", "--test-server", str(ports["imap"]), str(ports["smtp"])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, env={**os.environ, "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": "1320x840", "UGOT_TEST_NETWORK": net, **env})
-app = start(ports)
+saved = tempfile.mkdtemp()
+app = start(ports, UGOT_TEST_SAVE=saved)
 def do(line):
     app.stdin.write(line + "\n"); app.stdin.flush()
     while not (r := app.stdout.readline()).startswith('{"ok"'):
@@ -88,6 +89,17 @@ try:
     check("and all is well", line("Up to date"), 20)
     time.sleep(3)
     check("it was sent once", lambda: len(ask("received")) == 1, 0)
+    # It leaves, but the server takes no copy for Sent.
+    ask("refuse", command="APPEND", answer="NO [OVERQUOTA] Full")
+    do("key c"); do("frame 3"); do("type ana@people.dev"); do("key tab"); do("type Lunch"); do("key cmd-enter")
+    check("what is not in Sent is no secret", lambda: len(ask("received")) == 2 and click("Outbox"), 30)
+    check("the outbox shows it with a way out", says("Try again", "Save as file…"))
+    shot("unfiled")
+    click("Save as file…")
+    check("the file is the whole message", lambda: "ana@people.dev" in "".join(open(os.path.join(saved, f)).read() for f in os.listdir(saved) if f == "Lunch.eml"))
+    ask("refuse"); click("Try again")
+    check("then the copy is there, once", lambda: len(ask("raws", path="Sent")) == 2 and "Save as file…" not in labels(), 20)
+    check("and it was not sent again", lambda: len(ask("received")) == 2, 0)
     do("key cmd-k"); do("type sync status"); do("frame 3"); do("key enter")
     check("the panel opens from the palette", says("Copy report", "Check all"))
     shot("panel")

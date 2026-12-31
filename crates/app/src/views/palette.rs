@@ -380,7 +380,7 @@ mod tests {
         let p = palette(&v, cx);
         write(&p, "jonas", cx);
         choose(&p, "Mail from", cx);
-        v.read_with(cx, |v, _| assert!(v.rows.len() == 1 && v.query == "from:\"jonas@weber.example\""));
+        v.read_with(cx, |v, _| assert!(v.rows.len() == 1 && v.query == "from:jonas@weber.example"));
         let p = palette(&v, cx);
         write(&p, "jonas", cx);
         choose(&p, "Write to", cx);

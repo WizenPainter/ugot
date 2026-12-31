@@ -32,7 +32,7 @@ impl Ugot {
             (Place::Mail(View::Snoozed), t!("Snoozed"), IconName::Clock, 0),
             (Place::Drafts, t!("Drafts"), IconName::Pencil, self.drafts.len()),
         ];
-        if !self.outbox.is_empty() { places.push((Place::Outbox, t!("Outbox"), IconName::Send, self.outbox.len())) }
+        if self.waiting_out() > 0 { places.push((Place::Outbox, t!("Outbox"), IconName::Send, self.waiting_out())) }
         if !self.waiting.is_empty() { places.push((Place::Reminders, t!("Waiting for a reply"), IconName::Bell, self.waiting.iter().filter(|r| r.due).count())) }
         places.extend([
             (Place::Mail(View::Sent), t!("Sent"), IconName::Forward, 0),

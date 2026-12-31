@@ -26,7 +26,7 @@ type Me = WeakEntity<Ugot>;
 const SHOWN: &str = "folders_shown";
 
 #[derive(Default)]
-pub struct Folders { list: Vec<UserFolder>, /// Accounts where folders and labels are two things.
+pub struct Folders { pub(super) list: Vec<UserFolder>, /// Accounts where folders and labels are two things.
     both: BTreeSet<i64>, unread: HashMap<i64, usize>, shown: (BTreeSet<i64>, BTreeSet<i64>), read: bool }
 impl Folders {
     pub fn get(&self, id: i64) -> Option<&UserFolder> { self.list.iter().find(|f| f.id == id) }
@@ -136,7 +136,7 @@ impl Ugot {
     pub(super) fn file_into(&mut self, folder: i64, ids: &[i64], window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.folders.get(folder).cloned() else { return };
         if self.place == Place::Folder(folder) || ids.is_empty() { return }
-        if self.seen_as() == ugot_core::View::Spam { return self.say(t!("Move it to the inbox first"), None, false, cx) }
+        if ids.iter().any(|id| self.lies(*id) == ugot_core::View::Spam) { return self.say(t!("Move it to the inbox first"), None, false, cx) }
         if f.kind == Kind::Label && self.folders.both.contains(&f.account_id) { return self.label(folder, true, ids, window, cx) }
         let from = self.folder().filter(|x| self.query.is_empty() && x.account_id == f.account_id && self.has_labels(f.account_id)).map(|x| x.id);
         self.file(ids, &std::iter::once(Act::Move(folder)).chain(from.map(Act::Unlabel)).collect::<Vec<_>>(), &t!("Moved to {}", f.leaf()), window, cx)
@@ -152,8 +152,8 @@ impl Ugot {
             }
         }
         if let Some(u) = undo {
+            let text = self.done(done, ids.len());
             self.marked.clear();
-            let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
             self.say(text, Some(Undoable::Mail(u, ids.to_vec())), false, cx);
         }
         self.patch(ids, cx);

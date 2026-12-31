@@ -132,6 +132,13 @@ impl Cmd {
     pub fn new(s: impl Into<String>) -> Self { Self(vec![s.into().into_bytes()]) }
     fn last(&mut self) -> &mut Vec<u8> { self.0.last_mut().expect("never empty") }
     pub fn raw(mut self, s: &str) -> Self { self.last().extend_from_slice(s.as_bytes()); self }
+    pub fn join(mut self, mut other: Cmd) -> Self {
+        let first = other.0.remove(0);
+        self.last().extend(first);
+        self.0.append(&mut other.0);
+        self
+    }
+    pub fn is_ascii(&self) -> bool { self.0.iter().all(|p| p.is_ascii()) }
     pub fn string(mut self, s: &str) -> Self {
         if !s.bytes().all(|b| (b' '..=b'~').contains(&b)) || s.len() > 900 { return self.literal(s.as_bytes()); }
         let q = format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));

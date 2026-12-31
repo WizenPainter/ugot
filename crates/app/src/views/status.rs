@@ -48,8 +48,10 @@ impl Ugot {
         let s = self.store.clone();
         self.status.known = Known { health: self.accounts.iter().map(|a| (a.id, s.health(a.id))).collect(), network: s.network(), out: s.outgoing().unwrap_or_default() };
         self.follow_check(check);
+        // Whether one is being tried right now is said by nobody.
+        if !self.unfiled.is_empty() { self.load_unfiled() }
         if !self.status.open { return }
-        self.status.facts = self.accounts.iter().map(|a| (a.id, Facts { received: s.last_received(a.id).ok().flatten(), changes: if a.settings.protocol == Protocol::Pop { 0 } else { s.waiting_changes(a.id).unwrap_or(0) } })).collect();
+        self.status.facts = self.accounts.iter().map(|a| (a.id, Facts { received: s.last_received(a.id).ok().flatten(), changes: if a.settings.protocol == Protocol::Pop { 0 } else { s.waiting_changes(a.id).unwrap_or(0) }, unfiled: self.unfiled.iter().filter(|c| c.account_id == a.id).count() })).collect();
         self.status.history = s.incidents();
     }
 
@@ -105,7 +107,7 @@ impl Ugot {
         else { return false }
         true
     }
-    pub(super) fn open_outbox(&mut self, window: &mut Window, cx: &mut Context<Self>) { let to = if self.outbox.is_empty() { Place::Mail(View::Sent) } else { Place::Outbox }; self.go(to, self.scope.clone(), window, cx) }
+    pub(super) fn open_outbox(&mut self, window: &mut Window, cx: &mut Context<Self>) { let to = if self.waiting_out() == 0 { Place::Mail(View::Sent) } else { Place::Outbox }; self.go(to, self.scope.clone(), window, cx) }
 
     /// One account, or all of them.
     pub fn check_now(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
@@ -276,7 +278,7 @@ impl Ugot {
         let (sign, servers) = (a.clone(), a.clone());
         v_flex().id(("status-of", id as usize)).gap_2().pb_4().border_b_1().border_color(c.border).text_size(px(13.))
             .child(h_flex().flex_wrap().gap_2().child(div().flex_none().size(px(9.)).rounded_full().bg(tint(id))).child(div().flex_1().min_w(px(120.)).truncate().font_weight(FontWeight::MEDIUM).child(a.title().to_string()))
-                .when(!failed.is_empty() || !waiting.is_empty(), |d| d.child(Button::new(("status-outbox", id as usize)).small().ghost().label(t!("Open outbox")).on_click(cx.listener(|this, _, window, cx| this.open_outbox(window, cx)))))
+                .when(!failed.is_empty() || !waiting.is_empty() || facts.unfiled > 0, |d| d.child(Button::new(("status-outbox", id as usize)).small().ghost().label(t!("Open outbox")).on_click(cx.listener(|this, _, window, cx| this.open_outbox(window, cx)))))
                 .when(a.auth == AuthKind::Password, |d| d.child(Button::new(("status-servers", id as usize)).small().ghost().label(t!("Servers")).on_click(cx.listener(move |this, _, window, cx| this.connect_account(Purpose::Servers(servers.clone()), window, cx)))))
                 .child(Button::new(("status-check", id as usize)).small().outline().map(|b| if busy { b.label(t!("Checking…")).loading(true).disabled(true) } else { b.label(t!("Check now")) }).accessibility_label(t!("Check {} now", a.title())).on_click(cx.listener(move |this, _, _, cx| this.check_now(Some(id), cx))))
                 .when(refused, |d| d.child(Button::new(("status-sign", id as usize)).small().primary().label(t!("Sign in")).on_click(cx.listener(move |this, _, window, cx| this.connect_account(Purpose::SignIn(sign.clone()), window, cx))))))
@@ -289,17 +291,44 @@ impl Ugot {
             .child(row(t!("Last mail sent")).child(when(h.sent_at)))
             .when(a.settings.protocol != Protocol::Pop, |d| d.child(row(t!("Changes not yet there")).child(if facts.changes == 0 { t!("None").to_string() } else { facts.changes.to_string() })))
             .child(row(t!("Messages waiting")).child(div().when(!failed.is_empty(), |d| d.text_color(c.danger)).child(out)))
+            .when(facts.unfiled > 0, |d| d.child(row(t!("Sent, but not yet in Sent")).child(facts.unfiled.to_string())))
     }
 
     // ------------------------------------------------------------- outbox
 
+    pub(crate) fn load_unfiled(&mut self) {
+        let Ok(all) = self.services.engine.as_ref().map_or_else(|| ugot_mail::SentCopy::all(&self.store), |e| e.unfiled()) else { return };
+        // Mostly the copy is there within a second after sending, and nobody has to hear of that.
+        self.unfiled = all.into_iter().filter(|c| !c.trying || self.unfiled.iter().any(|o| o.id == c.id)).collect();
+    }
+    /// All that the outbox lists.
+    pub(crate) fn waiting_out(&self) -> usize { self.outbox.len() + self.unfiled.len() }
+    pub(super) fn file_again(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(e) = &self.services.engine { e.file_again(id) }
+        if let Some(c) = self.unfiled.iter_mut().find(|c| c.id == id) { c.trying = true }
+        cx.notify()
+    }
+    pub(super) fn save_unfiled(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = match self.store.unfiled_copy(id) {
+            Ok(Some(c)) => c,
+            Ok(None) => { self.say(t!("The copy is in Sent by now"), None, false, cx); return self.reload(cx) }
+            Err(e) => return self.say(e.to_string(), None, true, cx),
+        };
+        let chosen = self.ask_path(&format!("{}.eml", if raw.subject.trim().is_empty() { t!("Message") } else { &raw.subject }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = chosen.await else { return };
+            let p = path.clone();
+            let r = cx.background_executor().spawn(async move { crate::files::write(&p, &raw.raw, true) }).await;
+            let _ = this.update(cx, |this, cx| match r { Ok(()) => this.saved(t!("Saved the message").into(), path, cx), Err(e) => this.say(e, None, true, cx) });
+        }).detach();
+    }
     pub(super) fn send_again(&mut self, id: i64, cx: &mut Context<Self>) {
         if let Err(e) = self.store.send_again(id) { self.say(e.to_string(), None, true, cx) }
         self.reload(cx)
     }
     /// Not sent, but not lost either.
     pub(super) fn cancel_waiting(&mut self, id: i64, cx: &mut Context<Self>) {
-        match self.store.cancel_send(id).and_then(|d| d.map(|d| self.store.save_draft(&d)).transpose()) {
+        match self.store.cancel_send(id) {
             Ok(Some(_)) => self.say(t!("Not sent. It is in Drafts"), None, false, cx),
             Ok(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
             Err(e) => self.say(e.to_string(), None, true, cx),
@@ -408,6 +437,37 @@ mod tests {
             let drafts = this.drafts.len();
             this.cancel_waiting(waiting, cx);
             assert_eq!((this.outbox.len(), this.drafts.len(), this.outbox[0].status), (1, drafts + 1, SendStatus::Queued));
+        });
+    }
+
+    /// The outbox lists it although nothing is waiting to be sent, and the last one gone closes that place.
+    #[gpui_kit::test]
+    fn what_is_not_in_sent_yet_is_shown(cx: &mut TestAppContext) {
+        cx.update(|cx| { gpui_kit::init(cx); crate::commands::bind(cx) });
+        let store = crate::demo::store().unwrap();
+        for o in store.outbox().unwrap() { store.cancel_send(o.id).unwrap(); }
+        let (services, _) = Services::start(store.clone(), std::sync::Arc::new(MemorySecrets::default()), true);
+        let (v, cx) = cx.add_window_view(|window, cx| Ugot::new(services, window, cx));
+        v.update_in(cx, |this, window, cx| {
+            assert_eq!((this.waiting_out(), this.accounts.is_empty()), (0, false));
+            this.open_outbox(window, cx);
+            assert!(this.place == Place::Mail(View::Sent));
+            let a = this.accounts[0].id;
+            let raw = b"From: me@test.dev\r\nTo: Ana <ana@people.dev>\r\nCc: dan@people.dev\r\nSubject: Lunch\r\nDate: Mon, 5 Jan 2026 12:00:00 +0000\r\n\r\nTo: nobody@x.dev";
+            let id = store.keep_unfiled(&Unfiled { account_id: a, message_id: "<c@x>".into(), subject: "Lunch".into(), raw: raw.to_vec() }).unwrap();
+            this.reload(cx);
+            let c = &this.unfiled[0];
+            assert_eq!((c.id, c.to.join(" ").as_str(), c.size, c.date, c.trying), (id, "ana@people.dev dan@people.dev", raw.len(), 1_767_614_400_000, false));
+            this.open_outbox(window, cx);
+            assert!(this.place == Place::Outbox && this.waiting_out() == 1);
+            this.open_status(window, cx);
+            assert_eq!((this.status.facts[&a].unfiled, this.status.facts.values().map(|f| f.unfiled).sum::<usize>()), (1, 1));
+            store.filed_copy(id).unwrap();
+            this.reload(cx);
+            assert!(this.place == Place::Mail(View::Inbox) && this.waiting_out() == 0);
+            // Gone in the moment of the click: it says so and asks for no place.
+            this.save_unfiled(id, window, cx);
+            assert_eq!(this.toast.as_ref().unwrap().text, "The copy is in Sent by now");
         });
     }
 }

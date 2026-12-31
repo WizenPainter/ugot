@@ -35,7 +35,7 @@ text_enum!(
 );
 impl Role {
     /// What the person calls it. A folder of theirs has its own name.
-    pub fn name(self) -> Option<&'static str> { Some(match self { Role::Inbox => t!("Inbox"), Role::Sent => t!("Sent"), Role::Archive => t!("Archive"), Role::Trash => t!("Trash"), Role::Spam => t!("Spam"), Role::Folder | Role::Gone => return None }) }
+    pub fn name(self) -> Option<&'static str> { Some(match self { Role::Inbox => t!("Inbox"), Role::Sent => t!("Sent"), Role::Archive => t!("Archive||the folder"), Role::Trash => t!("Trash"), Role::Spam => t!("Spam"), Role::Folder | Role::Gone => return None }) }
     pub const NEEDED: [Role; 4] = [Role::Inbox, Role::Archive, Role::Sent, Role::Trash];
 }
 text_enum!(

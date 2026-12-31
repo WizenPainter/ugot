@@ -198,7 +198,9 @@ def mails():
         a.do('click label:"Attachment invoice.txt" right', "wait 300"); a.shot("file-menu"); a.do("key escape")
         a.do('click label:"Attachment setup.exe"', "wait 300"); a.shot("file-risky"); a.do("key escape")
         size = lambda n: os.path.getsize(os.path.join(OUT, n)) if os.path.exists(os.path.join(OUT, n)) else 0
-        a.command("save all att"); check("all are saved", lambda: size("invoice.txt") == 7 and size("setup.exe") == 5, 10); a.shot("files-saved")
+        a.command("download all att"); a.do("wait 400", "frame 3"); a.shot("files-ask")
+        check("one of them can be a program, so it asks", a.seen("Download anyway") and not size("setup.exe")); a.do('click label:"Download anyway"')
+        check("all are saved", lambda: size("invoice.txt") == 7 and size("setup.exe") == 5, 10); a.shot("files-saved")
         if WIN: check("marked as downloaded", "ZoneId=3" in open(os.path.join(OUT, "setup.exe") + ":Zone.Identifier").read())
         a.command("save as pdf"); ok = check("a PDF", lambda: size("Your invoice.pdf") > 1500, 25)
         if ok: shutil.copy(os.path.join(OUT, "Your invoice.pdf"), SHOTS)

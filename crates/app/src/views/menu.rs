@@ -43,7 +43,7 @@ pub(super) fn conversation(id: i64, me: &Me) -> impl Fn(PopupMenu, &mut Window, 
         let filing = super::folders::Filing::of(this, &ids);
         let act = |label: &'static str, key: Cmd, action: Act, done: &'static str| { let ids = ids.clone(); item(&me, label, Some(key), move |this, window, cx| this.act_on(&ids, action, done, window, cx)) };
 
-        let (seen, muted) = (this.seen_as(), picked.iter().all(|t| t.muted));
+        let (seen, muted) = (this.lies(id), picked.iter().all(|t| t.muted));
         let (trash, spam) = (seen == View::Trash, seen == View::Spam);
         let mut menu = if ids.len() > 1 { menu.label(crate::words::conversations(ids.len())) } else {
             let answer = |label: &'static str, cmd: Cmd| item(&me, label, Some(cmd), move |this, window, cx| if this.go_to(id, window, cx) { this.run(cmd, window, cx) });
@@ -176,7 +176,7 @@ pub(super) fn waiting(o: &OutboxItem, me: &Me) -> impl Fn(PopupMenu, &mut Window
 
 impl Ugot {
     /// What a right click on this row is about.
-    pub(super) fn clicked(&self, id: i64) -> Vec<i64> { if self.marked.contains(id) { self.targets() } else { vec![id] } }
+    pub(super) fn clicked(&self, id: i64) -> Vec<i64> { if self.marked.contains(id) { let view = self.lies(id); self.picked().into_iter().filter(|x| self.lies(*x) == view).collect() } else { vec![id] } }
 
     /// Shows a conversation of the list, not yet as read.
     fn go_to(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -190,9 +190,9 @@ impl Ugot {
         let was = self.order();
         match self.store.act(action, ids) {
             Ok(undo) => {
+                let text = if ids.len() == self.targets().len() { self.done(done, ids.len()) } else if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
                 let rest: HashSet<i64> = self.marked.iter().filter(|m| !ids.contains(m)).collect();
                 self.marked.retain(&rest);
-                let text = if ids.len() == 1 { done.to_string() } else { format!("{done} · {}", crate::words::conversations(ids.len())) };
                 self.say(text, Some(Undoable::Mail(undo, ids.to_vec())), false, cx);
             }
             Err(e) => self.say(e.to_string(), None, true, cx),
@@ -217,7 +217,7 @@ impl Ugot {
 
     pub(super) fn take_back(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.cancel_send(id) {
-            Ok(Some(d)) => { self.compose(d, window, cx); self.reload(cx) }
+            Ok(Some(d)) => { self.compose_kept(d, window, cx); self.reload(cx) }
             Ok(None) => self.say(t!("Too late: it has already been sent"), None, true, cx),
             Err(e) => self.say(e.to_string(), None, true, cx),
         }

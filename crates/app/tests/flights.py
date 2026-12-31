@@ -127,7 +127,8 @@ for size, text, lang, theme in () if {"settings", "fill", "airline"} & set(sys.a
         a.check("and names for all that can be pressed", lambda: all(e["label"] for e in a.find("role:button within=event-panel")))
         a.check("a short connection, booked together", lambda: a.find("id:flight-next-0") and a.find("id:flight-together"))
         if a.wide > 1000: a.check("the events of the trip stand beside the panel", lambda: all(e["bounds"]["x"] + e["bounds"]["width"] <= a.one("id:event-panel")["x"] + 1 for t in ("ZZ 214", "ZZ 88") for e in a.events(t)))
-        a.press("id:flight-copy")
+        # Not pressed: it would write to the clipboard of whoever works here.
+        a.check("the reservation code can be copied", lambda: len(a.find("id:flight-copy")) == 1 and a.label("id:flight-copy"))
         a.check("news is shown and not taken in by itself", lambda: a.find("id:flight-news") and "16:45" in a.label("id:trip-fly"))
         a.press("id:flight-take"); a.check("one click does that", lambda: not a.find("id:flight-news") and "17:10" in a.label("id:trip-fly")); a.shot("taken")
         a.press("id:flight-edit"); a.check("it can be changed in the same fields", lambda: a.field(0) == "ZZ 214" and a.find("id:flight-save")); a.shot("edit")

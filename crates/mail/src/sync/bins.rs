@@ -170,8 +170,18 @@ impl Worker<'_> {
 
     /// Erases what is in a bin. Proton keeps what has a star or a label, so those come off first.
     async fn erase(&mut self, imap: &mut Imap, folders: &[Folder], bin: &Folder, bins: &[Folder], all: &[Placed]) -> Result<()> {
-        let all: Vec<&Placed> = all.iter().collect();
+        let mut all: Vec<&Placed> = all.iter().collect();
         let (mut proof, mut there) = imap.prove(self.store, bin, bins, &all).await?;
+        // What was only found by its id may be another one just like it. If one is outside the bins, that may be the chosen one, which somebody has saved, so both
+        // stay. The bins were asked before: what left them since is found here.
+        let traced: Vec<DirtyMessage> = all.iter().zip(&there).filter(|((_, m), t)| m.traced && **t == There::Same).map(|((_, m), _)| m.clone()).collect();
+        if !traced.is_empty() {
+            let (single, asked) = self.rescue(imap, folders, traced.clone()).await?;
+            let sure = |m: &DirtyMessage| !traced.iter().any(|x| x.id == m.id) || asked && single.iter().any(|x| x.id == m.id);
+            if !asked { self.unsure(bin, all.iter().copied().filter(|(_, m)| single.iter().any(|x| x.id == m.id)))?; }
+            all.retain(|(_, m)| sure(m));
+            (proof, there) = imap.prove(self.store, bin, bins, &all).await?;
+        }
         if self.own.bridge() {
             let sure: Vec<&Placed> = all.iter().zip(&there).filter(|(_, t)| **t == There::Same).map(|(p, _)| *p).collect();
             if !sure.is_empty() {

@@ -217,6 +217,17 @@ impl Store {
         if n > 0 { self.emit(Event::Changed); }
         Ok(())
     }
+    /// What is on no server and goes with the account, in words. Waiting for its time counts as not sent.
+    pub fn lost_with_account(&self, id: i64) -> Result<Option<String>> {
+        // A POP server has no place for sent mail. What a user sent to themselves has arrived there as well.
+        let (sent, drafts, waiting, copies): (usize, usize, usize, usize) = self.read().query_row("SELECT
+            (SELECT COUNT(*) FROM messages m JOIN accounts a ON a.id = m.account_id WHERE a.id = ?1 AND json_extract(a.settings, '$.protocol') = 'pop' AND m.role NOT IN ('trash', 'spam', 'gone')
+                AND (m.role = 'sent' OR m.from_email = a.email COLLATE NOCASE) AND NOT EXISTS (SELECT 1 FROM remote r WHERE r.message_id = m.id)),
+            (SELECT COUNT(*) FROM drafts WHERE account_id = ?1), (SELECT COUNT(*) FROM outbox WHERE account_id = ?1), (SELECT COUNT(*) FROM unfiled WHERE account_id = ?1)", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let all = [(sent, n!(sent, "{n} sent message", "{n} sent messages")), (drafts, n!(drafts, "{n} draft", "{n} drafts")), (waiting, n!(waiting, "{n} message waiting to be sent", "{n} messages waiting to be sent")), (copies, n!(copies, "{n} copy of a sent message that is not in Sent yet", "{n} copies of sent messages that are not in Sent yet"))];
+        let all: Vec<String> = all.into_iter().filter(|x| x.0 > 0).map(|x| x.1).collect();
+        Ok((!all.is_empty()).then(|| t!("Only Ugot has this, so it is lost too: {}.", all.join(", "))))
+    }
     /// Removes the account and its local mail. The caller deletes its secret.
     pub fn delete_account(&self, id: i64) -> Result<()> {
         self.write().execute("DELETE FROM accounts WHERE id = ?", [id])?;
@@ -365,7 +376,7 @@ mod tests {
             INSERT INTO settings VALUES ('looks', '"mine"'); CREATE TABLE much (x); INSERT INTO much VALUES (randomblob(3000000));"#).unwrap();
         c
     }
-    /// The first 14 steps are those of 0.1.6. Everything in its database is there afterwards, to the letter, by way of step 15 and at once.
+    /// The first 14 steps are those of 0.1.6. Everything in its database is there afterwards, to the letter, by way of step 15, by way of 0.1.9 and at once.
     /// What it did not read about events is filled in from what the service had said, but only on the way from 14.
     #[test]
     fn a_calendar_from_0_1_6_is_kept() {
@@ -399,7 +410,7 @@ mod tests {
         let secret = r#"INSERT INTO calendars (id, origin, remote_id, name, color) VALUES (77, 'google', 'r', 'Me', 0);
             INSERT INTO events (id, calendar_id, uid, remote_id, first, last, words, json, raw) SELECT 77, 77, 'secret', 'r', first, last, '', json_remove(json, '$.draft.private'), '{"visibility":"private"}' FROM events WHERE ends IS NULL LIMIT 1;"#;
         let private = |s: &Store| -> Option<bool> { s.write().query_row("SELECT json_extract(json, '$.draft.private') FROM events WHERE id = 77", [], |r| r.get(0)).unwrap() };
-        for (from, extra) in [(14, ""), (15, STEPS[14])] {
+        for (from, extra) in [(14, String::new()), (15, STEPS[14].into()), (16, STEPS[14..16].concat())] {
             for more in ["", secret] {
                 let old = dir.path().join(format!("{from}-{}.db", more.len()));
                 std::fs::copy(&path, &old).unwrap();

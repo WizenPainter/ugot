@@ -107,7 +107,7 @@ jobs:
     runs-on: ubuntu-24.04
     # WebKit puts its parts in a sandbox of their own, which a plain container does not allow.
     container: { image: '${{ matrix.image }}', options: --privileged }
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults: { run: { shell: bash } }
     steps:
       - name: Tools
@@ -145,9 +145,10 @@ jobs:
         run: |
           export UGOT_APP=$PWD/target/app/debug/ugot
           bad=0
-          for t in list folders palette sidebar zero keys status "later time" "later text" "onboarding imap" "onboarding pop" "onboarding jmap"; do
+          for t in list folders palette sidebar zero keys status downloads "search use" "search fits" "later time" "later text" "onboarding imap" "onboarding pop" "onboarding jmap"; do
             set -- $t; d=$PWD/shots/mac-$1$2; mkdir -p $d; echo "== $t"; args="$2 $d"; [ $1 != later ] || { export LATER_PART=$2; args=$d; }
-            timeout 300 crates/app/tests/session.sh $d python3 crates/app/tests/run.py $1.py $args > $d/said.log 2>&1 || { bad=1; echo "FAILED"; }
+            [ $1 != search ] || { export SEARCH_PART=$2; args=$d; }
+            timeout $([ $1 = search ] || [ $1 = downloads ] && echo 900 || echo 300) crates/app/tests/session.sh $d python3 crates/app/tests/run.py $1.py $args > $d/said.log 2>&1 || { bad=1; echo "FAILED"; }
             grep -v "libEGL\|MESA\|pw.conf\|dbus\|portal\|^$" $d/said.log | tail -15
           done; exit $bad
       - uses: actions/upload-artifact@v4
@@ -265,6 +266,7 @@ jobs:
           - { name: fits, tests: 'calendar_fits|meetings' }
           - { name: sharing, tests: 'sharing|status|sidebar|palette' }
           - { name: flights, tests: 'flights' }
+          - { name: search, tests: 'search|downloads' }
           # An ordinary laptop, then the smallest window with the largest text.
           - { name: pages, tests: 'pages en light laptop|pages de dark laptop|pages en light' }
           # As on a laptop with a sharp screen. The window has fewer points than there are on the screen.

@@ -34,6 +34,8 @@ pub struct Own {
     listed: Option<Instant>,
     relist: bool,
     swept: Option<Instant>,
+    /// All of these were looked through once.
+    whole: bool,
     queue: VecDeque<i64>,
     status: HashMap<i64, (String, Instant)>,
     /// Looked at and left out: drafts, and copies of what is shown elsewhere.
@@ -46,8 +48,8 @@ pub struct Own {
 }
 impl Own {
     pub fn get(&self, id: i64) -> Option<&Folder> { self.list.iter().find(|f| f.id == id) }
-    /// Mail without a place may still turn up in a folder.
-    pub fn unsettled(&self) -> bool { !self.labels && (self.swept.is_none() || !self.queue.is_empty()) }
+    /// Mail without a place may still turn up in a folder. To be asked for new mail again and again does not change that, or nothing would ever be given up.
+    pub fn unsettled(&self) -> bool { !self.labels && (!self.whole || !self.queue.is_empty()) }
     /// Proton Mail Bridge, where some things mean something else.
     pub fn bridge(&self) -> bool { !self.style.labels.is_empty() }
     /// Forgets how those folders were that still miss mail after they were renumbered.
@@ -78,7 +80,7 @@ impl Worker<'_> {
             self.store.set_folder_style(self.account.id, &style, self.own.labels)?;
             self.own.style = style;
             // New folders are read at once.
-            if self.store.found_folders(self.account.id, &found)? { self.own.swept = None; }
+            if self.store.found_folders(self.account.id, &found)? { (self.own.swept, self.own.whole) = (None, false); }
             (self.own.relist, self.own.listed) = (false, Some(Instant::now()));
         }
         self.reload()
@@ -162,6 +164,7 @@ impl Worker<'_> {
         self.show();
         // There is more, but the inbox comes first.
         if !self.own.queue.is_empty() { self.again = true; return Ok(()); }
+        self.own.whole = true;
         self.hunt(imap, folders).await
     }
 

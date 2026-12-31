@@ -11,10 +11,10 @@ pub enum Cmd {
     Archive, Trash, ToggleRead, ToggleStar, Snooze, MoveToInbox, MoveTo, Label, NewFolder, GoFolder, Undo,
     Compose, Reply, ReplyAll, Forward,
     Person, Details, CopySender, CopyPeople, CopySubject, CopyText,
-    Search, Unread, Palette, ShowImages, Refresh, Unsubscribe,
+    Search, Filters, Everywhere, AskServers, Unread, Palette, ShowImages, Refresh, Unsubscribe,
     GoInbox, GoStarred, GoSnoozed, GoDrafts, GoSent, GoArchive, GoTrash,
     MarkRead, MarkUnread,
-    Spam, Block, Mute, DeleteMessage, EmptyTrash, EmptySpam, ReadAll, GoSpam, WithFiles, Look, SaveFiles,
+    Spam, Block, Mute, DeleteMessage, EmptyTrash, EmptySpam, ReadAll, GoSpam, WithFiles, Look, Download, SaveFiles, SaveFilesAs,
     Newsletters, Zero, Timings,
     Find, FindNext, FindPrevious, Print, SavePdf, Source, SaveMail,
     Categorize, ToggleTheme, Larger, Smaller, NormalSize, Summarize, Ask, Settings, Status, Update, Shortcuts, Switch, Sidebar, NewGroup,
@@ -84,13 +84,18 @@ pub const COMMANDS: &[Command] = &[
     c(Cmd::CopySubject, "Copy subject", &[], "clipboard title"),
     c(Cmd::Undo, "Undo", &["z", "cmd-z"], "revert back"),
     c(Cmd::Search, "Search mail", SEARCH, "find"),
+    c(Cmd::Filters, "Search with filters…", &["cmd-shift-s"], "find advanced from to date attachment size account folder trash deleted"),
+    c(Cmd::Everywhere, "Search everywhere", &["cmd-shift-e"], "find all accounts folders wider trash"),
+    c(Cmd::AskServers, "Search on the mail servers", &[], "find server older deleted online imap"),
     c(Cmd::Unread, "Show only unread", &["shift-u"], "filter new unseen"),
     c(Cmd::WithFiles, "Show mail with attachments", &[], "filter files paperclip"),
     c(Cmd::Find, "Find in this conversation", &["cmd-f"], "words message page"),
     c(Cmd::FindNext, "Find next", &["cmd-g"], "again"),
     c(Cmd::FindPrevious, "Find previous", &["cmd-shift-g"], "again"),
     c(Cmd::Look, if cfg!(target_os = "macos") { mark("Quick Look at the attachment") } else { mark("Open the attachment") }, &["cmd-y"], "preview file"),
-    c(Cmd::SaveFiles, "Save all attachments…", &[], "download files"),
+    c(Cmd::Download, "Download the attachment", &[], "save file"),
+    c(Cmd::SaveFiles, "Download all attachments", &[], "save files"),
+    c(Cmd::SaveFilesAs, "Save all attachments as…", &[], "download files folder"),
     c(Cmd::CopyText, "Copy message text", &[], "clipboard body"),
     c(Cmd::Print, "Print…", &["cmd-p"], "paper printer"),
     c(Cmd::SavePdf, "Save as PDF…", &[], "export print file"),
@@ -171,10 +176,10 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// About the one open conversation, so only offered while there is one.
-pub const ABOUT_ONE: &[Cmd] = &[Cmd::Block, Cmd::DeleteMessage, Cmd::Find, Cmd::Look, Cmd::SaveFiles, Cmd::CopyText, Cmd::Print, Cmd::SavePdf, Cmd::Source, Cmd::SaveMail];
+pub const ABOUT_ONE: &[Cmd] = &[Cmd::Block, Cmd::DeleteMessage, Cmd::Find, Cmd::Look, Cmd::Download, Cmd::SaveFiles, Cmd::SaveFilesAs, Cmd::CopyText, Cmd::Print, Cmd::SavePdf, Cmd::Source, Cmd::SaveMail];
 
 /// Work from anywhere, including while typing.
-pub const EVERYWHERE: &[Cmd] = &[Cmd::Palette, Cmd::Compose, Cmd::Search, Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Refresh, Cmd::Ask, Cmd::Settings, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize, Cmd::SendLater, Cmd::Remind, Cmd::FreeTimes];
+pub const EVERYWHERE: &[Cmd] = &[Cmd::Palette, Cmd::Compose, Cmd::Search, Cmd::Filters, Cmd::Everywhere, Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Refresh, Cmd::Ask, Cmd::Settings, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize, Cmd::SendLater, Cmd::Remind, Cmd::FreeTimes];
 
 /// Only while the calendar is shown, where single keys mean something else.
 pub fn in_calendar(cmd: Cmd) -> bool {
@@ -220,7 +225,7 @@ pub const SHEET: &[(&str, &[Cmd])] = &[
     (mark("People"), &[Cmd::Person, Cmd::Details, Cmd::CopySender]),
     (mark("Select"), &[Cmd::Mark, Cmd::MarkRange, Cmd::MarkDown, Cmd::MarkUp, Cmd::MarkAll]),
     (mark("Write"), &[Cmd::Compose, Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::IntroReply, Cmd::InviteYes, Cmd::InviteMaybe, Cmd::InviteNo, Cmd::SendLater, Cmd::Remind, Cmd::Snippets, Cmd::FreeTimes]),
-    ("Ugot", &[Cmd::Palette, Cmd::Search, Cmd::Refresh, Cmd::Summarize, Cmd::Ask, Cmd::Settings, Cmd::Shortcuts, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize]),
+    ("Ugot", &[Cmd::Palette, Cmd::Search, Cmd::Filters, Cmd::Everywhere, Cmd::AskServers, Cmd::Refresh, Cmd::Summarize, Cmd::Ask, Cmd::Settings, Cmd::Shortcuts, Cmd::Sidebar, Cmd::Larger, Cmd::Smaller, Cmd::NormalSize]),
     (mark("Read"), &[Cmd::Find, Cmd::FindNext, Cmd::FindPrevious, Cmd::Look, Cmd::Print, Cmd::Source]),
     (mark("Calendar"), &[Cmd::CalCreate, Cmd::CalNew, Cmd::CalFlight, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrevious, Cmd::CalDate, Cmd::CalDay, Cmd::CalWeek, Cmd::CalMonth, Cmd::CalZones, Cmd::CalAdd, Cmd::CalJoin, Cmd::CalDown, Cmd::CalUp, Cmd::CalEdit, Cmd::CalDelete, Cmd::CalCopy, Cmd::CalCut, Cmd::CalPaste, Cmd::CalDuplicate, Cmd::CalEarlier, Cmd::CalLater, Cmd::CalDayBefore, Cmd::CalDayAfter, Cmd::CalShorter, Cmd::CalLonger]),
 ];

@@ -26,6 +26,28 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
     changed('created', id)
     return id
   }
+  // A query as RFC 8621 has it. Words in quotes are one phrase.
+  const people = (v) => (v?.value ?? []).map((x) => ({ name: x.name || null, email: x.address }))
+  const said = (v) => (v ?? []).map((x) => `${x.name ?? ''} ${x.email}`).join(' ')
+  const seen = (e) => ({ subject: e.p.subject ?? null, from: people(e.p.from), to: people(e.p.to), cc: people(e.p.cc), sentAt: e.p.date?.toISOString() ?? null, preview: (e.p.text ?? '').slice(0, 100), messageId: e.messageId ? [e.messageId.replace(/^<|>$/g, '')] : null })
+  const fits = (e, f) => {
+    if (f.operator) { const r = f.conditions.map((c) => fits(e, c)); if (!r.length) fail('invalidArguments', 'conditions'); return f.operator === 'AND' ? r.every(Boolean) : f.operator === 'OR' ? r.some(Boolean) : f.operator === 'NOT' ? !r.some(Boolean) : fail('invalidArguments', 'operator') }
+    const s = seen(e), has = (text, v) => { const m = v.match(/^"([^"]*)"$/) ?? fail('unsupportedFilter', v); return (text ?? '').toLowerCase().includes(m[1].toLowerCase()) }
+    return Object.entries(f).every(([k, v]) => {
+      switch (k) {
+        case 'inMailbox': return !!e.mailboxIds[v]
+        case 'after': case 'before': if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(v)) fail('invalidArguments', k); return k === 'after' ? e.receivedAt >= v : e.receivedAt < v
+        case 'minSize': return e.size >= v
+        case 'hasAttachment': return !!e.attachments.length === v
+        case 'hasKeyword': return !!e.keywords[v]
+        case 'notKeyword': return !e.keywords[v]
+        case 'text': return has([s.subject, said(s.from), said(s.to), said(s.cc), e.p.text].join('\n'), v)
+        case 'subject': return has(s.subject, v)
+        case 'from': case 'to': case 'cc': return has(said(s[k]), v)
+        default: return fail('unsupportedFilter', k)
+      }
+    })
+  }
   const fail = (type, description) => { throw { type, description } }
   const bodies = (e, a) => {
     if (!a.fetchTextBodyValues) return {}
@@ -65,12 +87,11 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       const list = a.ids.map((i) => emails.get(i)).filter(Boolean)
       // What another app does right after the look that decides about the erasing.
       if (o.looked && a.properties.join() === 'id,mailboxIds,keywords' && list.some((e) => e.messageId === o.looked[0])) { const [id, p] = o.looked; o.looked = null; setImmediate(() => { for (const e of byId(id)) patch(e, p) }) }
-      return { state: `${changes.length}`, notFound: a.ids.filter((i) => !emails.has(i)), list: list.map((e) => { const all = { ...e, ...bodies(e, a) }; return Object.fromEntries(['id', ...a.properties].map((p) => { if (!(p in all)) fail('invalidArguments', p); return [p, all[p]] })) }) }
+      return { state: `${changes.length}`, notFound: a.ids.filter((i) => !emails.has(i)), list: list.map((e) => { const all = { ...e, ...seen(e), ...bodies(e, a) }; return Object.fromEntries(['id', ...a.properties].map((p) => { if (!(p in all)) fail('invalidArguments', p); return [p, all[p]] })) }) }
     },
     'Email/query': (a) => {
-      const f = a.filter
-      if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(f.after)) fail('invalidArguments', 'after')
-      const all = [...emails.values()].filter((e) => e.mailboxIds[f.inMailbox] && e.receivedAt >= f.after).sort((x, y) => (x.receivedAt < y.receivedAt ? 1 : -1))
+      if (o.noSearch && a.filter.operator) fail('unsupportedFilter')
+      const all = [...emails.values()].filter((e) => fits(e, a.filter)).sort((x, y) => (x.receivedAt < y.receivedAt ? 1 : -1))
       return { queryState: `${changes.length}`, ids: all.slice(a.position, a.position + Math.min(a.limit, 7)).map((e) => e.id), position: a.position }
     },
     'Email/changes': (a) => {
@@ -89,6 +110,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
       if ((a.update || a.destroy) && o.loseAt && !--o.loseAt) { await new Promise((r) => setTimeout(r, o.loseAfter ?? 700)); throw 'vanish' }
       // What another app does at the worst moment, after the look and before the erasing.
       if (a.destroy && o.between) { const [id, p] = o.between; o.between = null; for (const e of byId(id)) patch(e, p) }
+      if (a.ifInState != null && o.busy) fail('stateMismatch')
       if (a.ifInState != null && a.ifInState !== `${changes.length}`) fail('stateMismatch')
       const oldState = `${changes.length}`
       const [updated, notUpdated] = await each(a.update, (id, p) => { const e = emails.get(id) ?? fail('notFound'); if (o.refuse) fail('forbidden', o.refuse); patch(e, p); return null })
@@ -180,6 +202,7 @@ export const makeJmap = (raws, me = 'me@test.dev') => {
     jmapBoxes: () => boxes.map((b) => [...(b.parentId ? [boxes.find((x) => x.id === b.parentId).name] : []), b.name].join('/')),
     jmapAdd: ({ raw, to = 'Pi', keywords, received }) => add(raw, { [boxes.find((b) => b.name === to)?.id ?? to]: true }, keywords, received),
     // Of those with this id the first is gone.
+    jmapGone: ({ id }) => { changed('destroyed', id); return emails.delete(id) },
     jmapFirst: ({ id }) => { const e = byId(id)[0]; changed('destroyed', e.id); return emails.delete(e.id) },
     jmapPatch: ({ id, patch: p }) => { for (const e of byId(id)) patch(e, p) },
     jmapDestroy: ({ id }) => { for (const e of byId(id)) { emails.delete(e.id); changed('destroyed', e.id) } },

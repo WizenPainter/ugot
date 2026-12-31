@@ -78,9 +78,9 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
             Cmd::InviteYes | Cmd::InviteMaybe | Cmd::InviteNo if !this.may_answer() => continue,
             Cmd::IntroReply if one.is_none() || this.intro().is_none() => continue,
             Cmd::Reply | Cmd::ReplyAll | Cmd::Forward | Cmd::Summarize | Cmd::Person | Cmd::Details | Cmd::CopySender | Cmd::CopyPeople | Cmd::CopySubject | Cmd::BlockTime if one.is_none() => continue,
-            x if ABOUT_ONE.contains(&x) && one.is_none() => continue,
+            x if ABOUT_ONE.contains(&x) && one.is_none() && !(this.far_open() && matches!(x, Cmd::Look | Cmd::Download | Cmd::SaveFiles | Cmd::SaveFilesAs)) => continue,
             Cmd::FindNext | Cmd::FindPrevious if this.daily.find.is_none() => continue,
-            Cmd::Look | Cmd::SaveFiles if !this.has_files() || this.in_spam() => continue,
+            Cmd::Look | Cmd::Download | Cmd::SaveFiles | Cmd::SaveFilesAs if !this.has_files() || this.in_spam() => continue,
             Cmd::Reply | Cmd::ReplyAll | Cmd::Forward | Cmd::Archive | Cmd::Snooze | Cmd::MoveTo | Cmd::Label | Cmd::Mute | Cmd::ShowImages | Cmd::Unsubscribe if seen == View::Spam => continue,
             Cmd::Archive | Cmd::Snooze | Cmd::Spam | Cmd::Mute if seen == View::Trash => continue,
             Cmd::Spam if seen == View::Spam => t!("Not spam"),
@@ -94,6 +94,8 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
             Cmd::Archive if this.query.is_empty() && this.place == Place::Mail(View::Archive) => continue,
             Cmd::MoveToInbox if this.query.is_empty() && this.place == Place::Mail(View::Inbox) => continue,
             // They have a list of their own.
+            Cmd::Everywhere if this.narrow().is_none() => continue,
+            Cmd::AskServers if !this.can_ask() => continue,
             Cmd::Snooze => { let ids = ids.clone(); on_mail.push(Entry { hint: key_label(c.cmd).into(), ..Entry::step(about.clone(), t!("Snooze…"), move |_, _| snooze(ids.clone())).words(c.words).id(c.label) }); continue }
             Cmd::Categorize => { if let Some(t) = one { let email = t.from_email.clone(); on_mail.push(Entry::step(about.clone(), t!("Always put this sender in…"), move |_, _| sender(email.clone())).hint(key_label(c.cmd)).words(c.words).id(c.label)) } continue }
             Cmd::MoveTo | Cmd::Label => {
@@ -109,7 +111,7 @@ pub(super) fn root(this: &Ugot, cx: &App) -> Step {
         };
         let cmd = c.cmd;
         if mail { on_mail.push(on(&ids, &about, label, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label)); continue }
-        let section = match (group, cmd) { (_, Cmd::Compose | Cmd::Undo | Cmd::ReadAll | Cmd::EmptyTrash | Cmd::EmptySpam | Cmd::WithFiles | Cmd::Unread | Cmd::Search | Cmd::Refresh | Cmd::Ask) => t!("Mail"), ("Go to", _) => t!("Go to"), ("Calendar", _) => t!("Calendar"), ("Move||through the list" | "Select", _) => t!("In the list"), _ => "Ugot" };
+        let section = match (group, cmd) { (_, Cmd::Compose | Cmd::Undo | Cmd::ReadAll | Cmd::EmptyTrash | Cmd::EmptySpam | Cmd::WithFiles | Cmd::Unread | Cmd::Search | Cmd::Filters | Cmd::Everywhere | Cmd::AskServers | Cmd::Refresh | Cmd::Ask) => t!("Mail"), ("Go to", _) => t!("Go to"), ("Calendar", _) => t!("Calendar"), ("Move||through the list" | "Select", _) => t!("In the list"), _ => "Ugot" };
         entries.push(Entry::new(section, label, move |this, window, cx| this.run(cmd, window, cx)).hint(key_label(cmd)).words(c.words).id(c.label));
     }
     if let Some(t) = one {

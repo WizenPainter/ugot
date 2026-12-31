@@ -205,7 +205,7 @@ impl Ugot {
     fn linked(&self, link: &str) -> Option<Address> {
         let mut p = link.split('/');
         let (id, line, n) = (p.next()?.parse::<i64>().ok()?, p.next()?, p.next()?.parse::<usize>().ok()?);
-        let m = self.open.as_ref()?.messages.iter().find(|m| m.id == id)?;
+        let m = match self.far_message() { Some(m) => m, None => self.open.as_ref()?.messages.iter().find(|m| m.id == id)? };
         let all = match line { "f" => std::slice::from_ref(&m.from), "t" => &m.to, "c" => &m.cc, "r" => &m.reply_to, "b" => m.bcc.as_deref()?, _ => return None };
         all.get(n).cloned()
     }

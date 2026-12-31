@@ -1,4 +1,4 @@
-use super::{empty, menu, tick::check_box, tint, tool};
+use super::{empty, menu, search::Line, tick::check_box, tint, tool};
 use crate::app::{Ugot, Place, Scope};
 use crate::commands::Cmd;
 use crate::format;
@@ -8,10 +8,9 @@ use ugot_core::View;
 use gpui_kit::Role;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{h_flex, v_flex, v_virtual_list, ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use crate::theme::px;
 use gpui_kit::*;
@@ -23,13 +22,10 @@ const COMPACT: f32 = 52.;
 const GUTTER: f32 = 34.;
 
 impl Ugot {
-    pub(super) fn list_column(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn list_column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let marked = self.marked.len();
         v_flex().id("list-column").test_support().w(crate::theme::column(392.)).flex_none().h_full().border_l_1().border_color(cx.theme().border)
-            .child(h_flex().h(px(52.)).flex_none().px_3().gap_1()
-                .child(div().id("search-field").flex_1().on_hover(|over, _, _| crate::system::movable(!over)).child(Input::new(&self.search).small().cleanable(true).prefix(Icon::new(IconName::Search).small()).aria_label(t!("Search mail"))))
-                .when(matches!(self.place, Place::Mail(_) | Place::Folder(_)) || !self.query.is_empty(), |d| d.child(self.unread_toggle(cx)))
-                .child(tool("refresh", IconName::RefreshCw, t!("Sync now"), Cmd::Refresh, cx)))
+            .child(self.search_head(window, cx))
             .child(v_flex().flex_1().min_h_0().key_context("Mail").track_focus(&self.focus)
                 .when(marked > 0, |d| d.child(self.marked_bar(marked, cx)))
                 .children(self.empty_bar(cx))
@@ -44,7 +40,7 @@ impl Ugot {
                 }))
     }
 
-    fn unread_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn unread_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (c, on) = (cx.theme().colors, self.only_unread.is_some());
         let tip = crate::keys::tip(if on { t!("Show all mail") } else { t!("Show only unread") }, &crate::keys::id(Cmd::Unread));
         h_flex().id("only-unread").role(Role::Button).aria_label(t!("Show only unread")).aria_toggled(if on { Toggled::True } else { Toggled::False }).flex_none().h(px(24.)).px_2().gap(px(5.)).rounded_md().cursor_pointer().text_xs()
@@ -72,17 +68,20 @@ impl Ugot {
 
     fn marked_bar(&self, n: usize, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors;
-        let all = self.rows.iter().all(|t| self.marked.contains(t.id));
+        let first = self.rows.first().map(|t| self.lies(t.id));
+        let all = self.rows.iter().filter(|t| Some(self.lies(t.id)) == first).all(|t| self.marked.contains(t.id));
         let more = all && self.next.is_some();
+        // Out of Trash or Spam first: then it can be archived or put off.
+        let away = matches!(self.seen_as(), View::Trash | View::Spam);
         v_flex().flex_none().border_b_1().border_color(c.border)
             .child(h_flex().h(px(35.)).pr_3().gap_1()
                 .child(h_flex().id("mark-all").role(Role::CheckBox).aria_label(t!("Select all")).aria_toggled(if all { Toggled::True } else { Toggled::Mixed }).flex_none().w(px(GUTTER)).h_full().justify_center().cursor_pointer()
                     .child(check_box(Some(all), cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.run(if all { Cmd::Back } else { Cmd::MarkAll }, window, cx))))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(t!("{n} selected")))
-                .child(tool("m-archive", IconName::Archive, t!("Archive"), Cmd::Archive, cx))
+                .child(if away { tool("m-archive", IconName::Inbox, t!("Move to inbox"), Cmd::MoveToInbox, cx) } else { tool("m-archive", IconName::Archive, t!("Archive"), Cmd::Archive, cx) })
                 .child(tool("m-trash", IconName::Trash, t!("Delete"), Cmd::Trash, cx))
-                .child(tool("m-snooze", IconName::Clock, t!("Snooze"), Cmd::Snooze, cx))
+                .when(!away, |d| d.child(tool("m-snooze", IconName::Clock, t!("Snooze"), Cmd::Snooze, cx)))
                 .child(tool("m-read", IconName::Mail, t!("Mark read or unread"), Cmd::ToggleRead, cx))
                 .child(tool("m-clear", IconName::X, t!("Clear selection"), Cmd::Back, cx)))
             .when(more || all && n > self.rows.len(), |d| d.child(h_flex().h(px(30.)).justify_center().bg(c.muted).text_xs().map(|d| if n > self.rows.len() {
@@ -94,31 +93,50 @@ impl Ugot {
     }
 
     fn threads(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.rows.is_empty() && self.only_unread.is_some() && !self.accounts.is_empty() {
+        if self.rows.is_empty() && !self.asked_servers() && self.only_unread.is_some() && !self.accounts.is_empty() {
             let hint = if self.query.is_empty() { t!("You have read everything here") } else { t!("No unread conversation matches your search") };
             return v_flex().flex_1().items_center().justify_center().gap_1().p_8().child(div().font_weight(FontWeight::MEDIUM).child(t!("No unread mail")))
                 .child(div().text_color(cx.theme().muted_foreground).text_center().child(hint))
                 .child(div().pt_2().child(Button::new("show-all").small().label(t!("Show all mail")).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::Unread, window, cx))))).into_any_element();
         }
-        if self.rows.is_empty() {
+        let lines = if self.query.is_empty() { None } else { Some(std::rc::Rc::new(self.found_lines())) };
+        // Of a search there may be more to say than what is here.
+        let asked = self.asked_servers();
+        if self.rows.is_empty() && !asked {
+            if !self.query.is_empty() { return self.nothing_found(cx) }
             if let Some(d) = self.elsewhere(cx) { return d.into_any_element() }
             let (t, h) = match self.place {
-                _ if !self.query.is_empty() => (t!("Nothing found"), t!("Try fewer words, or from:name, subject:word, has:attachment")),
                 _ if self.accounts.is_empty() => (t!("No accounts yet"), t!("Add one to see your mail here")),
                 Place::Mail(View::Inbox) => (t!("All done"), if self.at_zero() { "" } else { t!("Nothing left in this tab") }),
                 Place::Mail(View::Snoozed) => (t!("Nothing snoozed"), t!("Snooze a conversation to bring it back later")),
                 Place::Mail(View::Spam) => (t!("No spam"), t!("What your mail server sorts out shows here for 30 days")),
+                Place::Mail(View::Trash) if self.more_in_trash(View::Trash) => (t!("Nothing here"), t!("What other apps deleted may still be in Trash on the mail server.")),
                 Place::Folder(_) => (t!("Nothing here yet"), t!("Drag mail onto it, or move it there with the command palette. Only mail of the last months is shown")),
                 _ => (t!("Nothing here"), ""),
             };
-            return empty(t, h, cx).into_any_element();
+            let servers = self.services.engine.is_some() && self.place == Place::Mail(View::Trash) && self.more_in_trash(View::Trash);
+            return empty(t, h, cx).when(servers, |d| d.child(div().pt_2().child(Button::new("trash-on-servers").small().outline().label(t!("Search on the mail servers")).on_click(cx.listener(|this, _, window, cx| this.trash_on_servers(window, cx)))))).into_any_element();
         }
-        uniform_list("threads", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+        let height = px(if self.daily.ways.compact { COMPACT } else { ROW });
+        if let Some(lines) = lines {
+            let sizes = std::rc::Rc::new(lines.iter().map(|l| size(px(0.), self.tall(*l, height))).collect::<Vec<_>>());
+            return v_virtual_list(cx.entity(), "threads", sizes.clone(), move |this, range, _, cx| {
+                let (now, me) = (now_ms(), cx.weak_entity());
+                range.filter_map(|n| Some(match *lines.get(n)? {
+                    Line::Row(i) => { let t = this.rows.get(i)?; this.thread_row(i, t, now, cx).context_menu(menu::conversation(t.id, &me)).into_any_element() }
+                    l => this.note(l, sizes[n].height, cx),
+                })).collect::<Vec<_>>()
+            }).track_scroll(&self.found_scroll).flex_1().min_h_0().into_any_element();
+        }
+        uniform_list("threads", self.rows.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
             if range.end + 30 > this.rows.len() && this.next.is_some() {
                 this.load_more(cx);
             }
             let (now, me) = (now_ms(), cx.weak_entity());
-            range.filter_map(|i| { let t = this.rows.get(i)?; Some(this.thread_row(i, t, now, cx).context_menu(menu::conversation(t.id, &me))) }).collect::<Vec<_>>()
+            range.filter_map(|i| {
+                let t = this.rows.get(i)?;
+                Some(this.thread_row(i, t, now, cx).context_menu(menu::conversation(t.id, &me)).into_any_element())
+            }).collect::<Vec<_>>()
         })).track_scroll(&self.scroll).flex_1().min_h_0().into_any_element()
     }
 
@@ -153,11 +171,11 @@ impl Ugot {
                     .when(t.starred, |d| d.child(Icon::new(gpui_kit::component::IconName::StarFill).xsmall().text_color(c.primary)))
                     .when(t.has_attachments, |d| d.child(Icon::new(IconName::Paperclip).xsmall().text_color(c.muted_foreground)))
                     .child(div().flex_none().text_xs().text_color(c.muted_foreground).child(date)))
-                .child(h_flex().gap_2().child(div().flex_1().min_w_0().truncate().when(t.unread, |d| d.font_weight(FontWeight::MEDIUM)).child(if t.subject.is_empty() { t!("(no subject)").into() } else { t.subject.clone() }))
-                    .when(compact, |d| d.text_size(px(13.)).children(self.due_mark(t.id, cx)).children(self.folder_chips(t, 1, cx)).children(account.clone().map(|(_, tint)| div().flex_none().size(px(7.)).rounded_full().bg(tint)))))
+                .child(h_flex().gap_2().child(div().flex_1().min_w_0().truncate().when(t.unread, |d| d.font_weight(FontWeight::MEDIUM)).child(self.subject_line(&t.subject, cx)))
+                    .when(compact, |d| d.text_size(px(13.)).children(self.place_chip(t.id, cx)).children(self.due_mark(t.id, cx)).children(self.folder_chips(t, 1, cx)).children(account.clone().map(|(_, tint)| div().flex_none().size(px(7.)).rounded_full().bg(tint)))))
                 .when(!compact, |d| d.child(h_flex().gap_2().text_xs().text_color(c.muted_foreground)
-                    .child(div().flex_1().min_w_0().truncate().child(t.snippet.clone()))
-                    .children(self.due_mark(t.id, cx)).children(self.folder_chips(t, 2, cx))
+                    .child(div().flex_1().min_w_0().truncate().child(self.excerpt_line(t, cx)))
+                    .children(self.place_chip(t.id, cx)).children(self.due_mark(t.id, cx)).children(self.folder_chips(t, 2, cx))
                     .children(account.map(|(name, tint)| h_flex().flex_none().max_w(px(130.)).gap_1().px(px(5.)).rounded_sm().bg(tint.opacity(0.16)).child(div().flex_none().size(px(6.)).rounded_full().bg(tint)).child(div().min_w_0().truncate().child(name)))))))
             .on_drag(super::folders::Carried { id, text: if marked && self.marked.len() > 1 { crate::words::conversations(self.marked.len()) } else { t.subject.clone() }.into() }, |d, _, _, cx| { cx.stop_propagation(); cx.new(|_| super::folders::Carried { id: d.id, text: d.text.clone() }) })
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -206,6 +224,16 @@ impl Ugot {
                     .child(Button::new(("edit", id as usize)).xsmall().outline().label(t!("Edit")).on_click(cx.listener(move |this, _, window, cx| this.take_back(id, window, cx))))
                     .child(Button::new(("cancel", id as usize)).xsmall().ghost().label(t!("Cancel")).tooltip(t!("Keeps it in Drafts")).on_click(cx.listener(move |this, _, _, cx| this.cancel_waiting(id, cx))))))
                 .context_menu(menu::waiting(o, &cx.weak_entity()))
+        })).children(self.unfiled.iter().map(|o| {
+            let id = o.id;
+            v_flex().id(("unfiled", id as usize)).px_3().py_2().gap_1().border_b_1().border_color(c.border)
+                .child(h_flex().gap_2().child(div().flex_1().min_w_0().truncate().child(o.to.join(", "))).child(div().flex_none().text_xs().text_color(c.muted_foreground).child(format::short_date(o.date, now))))
+                .child(div().truncate().text_color(c.muted_foreground).child(if o.subject.is_empty() { t!("(no subject)").to_string() } else { o.subject.clone() }))
+                .child(h_flex().gap_2().text_xs().child(div().flex_none().size(px(7.)).rounded_full().bg(Self::level_color(crate::status::Level::Trouble, cx))).child(div().flex_1().child(t!("Sent, but not yet in Sent"))))
+                .child(div().text_xs().text_color(c.muted_foreground).child(if o.trying { t!("Putting the copy in Sent…") } else { t!("The message has left. Only the copy in Sent is still missing, and Ugot keeps trying.") }))
+                .child(h_flex().flex_wrap().pt_1().gap_2()
+                    .child(Button::new(("file-again", id as usize)).xsmall().outline().label(t!("Try again")).disabled(o.trying).on_click(cx.listener(move |this, _, _, cx| this.file_again(id, cx))))
+                    .child(Button::new(("save-unfiled", id as usize)).xsmall().outline().label(t!("Save as file…")).on_click(cx.listener(move |this, _, window, cx| this.save_unfiled(id, window, cx)))))
         })).into_any_element()
     }
 }

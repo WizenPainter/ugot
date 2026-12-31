@@ -38,6 +38,8 @@ pub struct Settings {
     f: Fields,
     editing: Option<i64>,
     removing: Option<i64>,
+    /// What would be lost with it.
+    losing: Option<String>,
     grouping: Option<Grouping>,
     /// The devices of the server of one account.
     devices: Option<Entity<Devices>>,
@@ -82,7 +84,7 @@ impl Settings {
         focus.focus(window, cx);
         let config = services.assistant.as_ref().and_then(|a| a.config().ok().flatten());
         let accounts = services.store.accounts().unwrap_or_default();
-        let mut this = Self { flights: Default::default(), groups: services.store.groups().unwrap_or_default(), services, tab, accounts, f, editing: None, removing: None, grouping: None, devices: None, focus, connecting: None,
+        let mut this = Self { flights: Default::default(), groups: services.store.groups().unwrap_or_default(), services, tab, accounts, f, editing: None, removing: None, losing: None, grouping: None, devices: None, focus, connecting: None,
             preset: String::new(), models: vec![], note: None, work: None, pickers: None, snippets: None, keying: None };
         if let Some(c) = config { this.choose_preset(&c.preset, Some(&c), window, cx) }
         this
@@ -105,6 +107,11 @@ impl Settings {
 
     // ---------------------------------------------------------- accounts
 
+    /// The second press removes it.
+    fn ask_remove(&mut self, id: i64, cx: &mut Context<Self>) {
+        match self.services.store.lost_with_account(id) { Ok(l) => (self.removing, self.losing) = (Some(id), l), Err(e) => self.fail(e, cx) }
+        cx.notify()
+    }
     fn remove(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(engine) = self.services.engine.clone() else { return self.fail(t!("Not available in the demo mailbox"), cx) };
         self.removing = None;
@@ -267,9 +274,10 @@ impl Settings {
                         .child(Button::new(("edit", id as usize)).small().ghost().label(if editing { t!("Cancel") } else { t!("Edit") }).accessibility_label(format!("{} {}", if editing { t!("Cancel") } else { t!("Edit") }, a.title()))
                             .on_click(cx.listener(move |this, _, window, cx| this.edit_account((!editing).then_some(id), window, cx))))
                         .child(Button::new(("remove", id as usize)).small().map(|b| if removing { b.danger().label(t!("Remove from {here}", here = crate::words::here())) } else { b.ghost().label(t!("Remove")) }).on_click(cx.listener(move |this, _, _, cx| {
-                            if removing { this.remove(id, cx) } else { this.removing = Some(id); cx.notify() }
+                            if removing { this.remove(id, cx) } else { this.ask_remove(id, cx) }
                         })))))
                     .when(removing, |d| d.child(div().text_xs().text_color(c.muted_foreground).child(t!("Mail on the server is kept. Changes that have not reached the server yet are lost."))))
+                    .when_some(self.losing.clone().filter(|_| removing), |d, l| d.child(div().id("losing").test_support().text_xs().text_color(c.danger).child(l)))
                     .children(devices)
                     .when(editing, |d| {
                         let row = |label: &'static str, f: &Entity<InputState>| v_flex().flex_1().min_w_0().gap_1().child(div().text_xs().text_color(c.muted_foreground).child(label)).child(Input::new(f).small().aria_label(label));
@@ -529,8 +537,23 @@ impl Render for Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::regroup;
+    use super::{regroup, Services, Settings, Tab};
+    use core::prelude::v1::test;
+    use gpui_kit::TestAppContext;
     use ugot_core::*;
+
+    #[gpui_kit::test]
+    fn tells_what_goes_with_an_account(cx: &mut TestAppContext) {
+        let store = crate::demo::store().unwrap();
+        cx.update(|cx| { gpui_kit::init(cx); crate::theme::start(store.clone(), cx) });
+        let (services, _) = Services::start(store.clone(), std::sync::Arc::new(MemorySecrets::default()), true);
+        for d in store.drafts().unwrap() { store.delete_draft(d.id).unwrap() }
+        let account_id = store.accounts().unwrap()[0].id;
+        let (v, cx) = cx.add_window_view(|window, cx| Settings::new(services, Tab::Accounts, window, cx));
+        v.update(cx, |this, cx| { this.ask_remove(account_id, cx); assert_eq!((this.removing, this.losing.clone()), (Some(account_id), None)) });
+        store.save_draft(&Draft { account_id, subject: "Plan".into(), ..Default::default() }).unwrap();
+        v.update(cx, |this, cx| { this.ask_remove(account_id, cx); assert_eq!(this.losing.as_deref(), Some("Only Ugot has this, so it is lost too: 1 draft.")) });
+    }
     #[test]
     fn groups_can_be_renamed_changed_and_dissolved() {
         let s = Store::open_in_memory().unwrap();

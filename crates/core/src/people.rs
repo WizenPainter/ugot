@@ -106,6 +106,13 @@ impl Store {
 
     /// The user's own name for someone; empty goes back to theirs.
     pub fn rename_person(&self, email: &str, alias: &str) -> Result<()> { self.set_person(email, "alias", &alias.trim()) }
+    /// Their addresses, in small letters.
+    pub fn vips(&self) -> Result<Vec<String>> {
+        let c = self.read();
+        let mut s = c.prepare_cached("SELECT email FROM contacts WHERE vip")?;
+        let v = s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
     pub fn set_vip(&self, email: &str, vip: bool) -> Result<()> { self.set_person(email, "vip", &vip) }
     fn set_person(&self, email: &str, column: &str, value: &dyn rusqlite::ToSql) -> Result<()> {
         self.write().execute(&format!("INSERT INTO contacts (email, name, {column}) VALUES (?1, '', ?2) ON CONFLICT(email) DO UPDATE SET {column} = ?2"), params![email.to_lowercase(), value])?;

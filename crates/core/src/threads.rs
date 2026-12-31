@@ -76,7 +76,7 @@ pub fn alike(a: &str, b: &str) -> bool { a.split_whitespace().eq(b.split_whitesp
 pub(crate) enum Of { Live, Trash, Spam, Any }
 impl Of {
     fn view(v: View) -> Of { match v { View::Trash => Of::Trash, View::Spam => Of::Spam, _ => Of::Live } }
-    fn sql(self) -> &'static str { match self { Of::Live => "m.role NOT IN ('trash', 'spam', 'gone')", Of::Trash => "m.role = 'trash'", Of::Spam => "m.role = 'spam'", Of::Any => "m.role != 'gone'" } }
+    pub(crate) fn sql(self) -> &'static str { match self { Of::Live => "m.role NOT IN ('trash', 'spam', 'gone')", Of::Trash => "m.role = 'trash'", Of::Spam => "m.role = 'spam'", Of::Any => "m.role != 'gone'" } }
 }
 
 impl Store {
@@ -292,65 +292,6 @@ impl Store {
         Ok(self.read().query_row("SELECT CASE WHEN f.was = '' THEN f.path ELSE f.was END, m.uid FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ? AND m.uid IS NOT NULL", [message_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
-    /// Words match by prefix and ignore accents. Also `from: to: with: subject: is:unread is:starred is:vip has:attachment in:folder in:spam in:trash` and "quoted phrases".
-    pub fn search(&self, query: &str, accounts: Option<&[i64]>, limit: usize) -> Result<Vec<ThreadSummary>> { self.search_in(query, accounts, None, None, limit) }
-    /// The same within one of the user's folders. `only_unread`: as [`ThreadQuery::unread`].
-    pub fn search_in(&self, query: &str, accounts: Option<&[i64]>, folder: Option<i64>, only_unread: Option<&[i64]>, limit: usize) -> Result<Vec<ThreadSummary>> {
-        let (mut wheres, mut args, mut terms) = (vec![format!("m.role NOT IN {HIDDEN}")], Vec::<Value>::new(), Vec::new());
-        let mut of = Of::Live;
-        for (op, v) in search_terms(query) {
-            let col = match (op.as_str(), v.as_str()) {
-                ("is", "unread") => { wheres.push("m.seen = 0".into()); continue }
-                ("is", "starred") => { wheres.push("m.flagged = 1".into()); continue }
-                ("is", "vip") => { wheres.push("m.from_email IN (SELECT email FROM contacts WHERE vip)".into()); continue }
-                // To or from exactly this address, or with it in copy.
-                ("with", _) => {
-                    let v = v.to_lowercase();
-                    wheres.push("m.id IN (SELECT id FROM messages WHERE from_email = ? UNION SELECT message_id FROM written WHERE email = ? UNION SELECT rowid FROM fts WHERE fts MATCH ?)".into());
-                    args.extend([v.clone().into(), v.clone().into(), format!("recipients : \"{}\"", v.replace('"', "")).into()]);
-                    continue
-                }
-                ("has", _) => { wheres.push("m.attachments != '[]'".into()); continue }
-                // Only for those who ask for it.
-                ("in", _) if matches!(v.to_lowercase().as_str(), "spam" | "junk" | "trash" | "bin") => {
-                    of = if matches!(v.to_lowercase().as_str(), "spam" | "junk") { Of::Spam } else { Of::Trash };
-                    wheres[0] = of.sql().into();
-                    wheres.push("1".into());
-                    continue
-                }
-                ("in", _) => {
-                    let (v, all) = (v.to_lowercase(), self.user_folders()?);
-                    let ids: Vec<String> = all.iter().filter(|f| { let n = f.name.to_lowercase(); n == v || n.ends_with(&format!("/{v}")) }).map(|f| within(f.id)).collect();
-                    wheres.push(if ids.is_empty() { "0".into() } else { format!("({})", ids.join(" OR ")) });
-                    continue
-                }
-                ("from", _) => "sender : ",
-                ("to", _) => "recipients : ",
-                ("subject", _) => "subject : ",
-                _ => "",
-            };
-            if v.chars().any(char::is_alphanumeric) { terms.push(format!("{col}\"{}\"*", apart(&v.replace('"', "")))); }
-        }
-        if terms.is_empty() && wheres.len() == 1 { return Ok(vec![]); }
-        if !terms.is_empty() { wheres.push("m.id IN (SELECT rowid FROM fts WHERE fts MATCH ?)".into()); args.push(terms.join(" AND ").into()); }
-        if let Some(a) = accounts { wheres.push(only(a)); }
-        if let Some(keep) = only_unread { wheres.push(unread(keep, match of { Of::Spam => View::Spam, Of::Trash => View::Trash, _ => View::Archive })); }
-        if let Some(f) = folder { wheres.push(within(f)); }
-        let c = self.read();
-        // Common words are in most messages. Finding the latest of each conversation here takes half as long as with GROUP BY.
-        let mut latest: std::collections::HashMap<i64, i64> = Default::default();
-        {
-            let mut s = c.prepare_cached(&format!("SELECT m.thread_id, m.date FROM messages m {} WHERE {}", if terms.is_empty() { "" } else { "INDEXED BY messages_brief" }, wheres.join(" AND ")))?;
-            let mut rows = s.query(params_from_iter(args))?;
-            while let Some(r) = rows.next()? { let (id, date): (i64, i64) = (r.get(0)?, r.get(1)?); latest.entry(id).and_modify(|d| *d = date.max(*d)).or_insert(date); }
-        }
-        let mut found: Vec<(i64, i64)> = latest.into_iter().map(|(id, d)| (d, id)).collect();
-        if found.len() > limit { found.select_nth_unstable_by(limit, |a, b| b.cmp(a)); found.truncate(limit); }
-        found.sort_unstable_by(|a, b| b.cmp(a));
-        let ids: Vec<i64> = found.into_iter().map(|f| f.1).collect();
-        Self::summarize(&c, &ids, of)
-    }
-
     /// Unread inbox conversations per account and tab.
     pub fn unread_counts(&self) -> Result<Vec<UnreadCount>> {
         let c = self.read();
@@ -374,32 +315,16 @@ impl Store {
 }
 
 /// No accounts match nothing, which is not the same as no filter.
-fn only(accounts: &[i64]) -> String { format!("m.account_id IN ({})", list(accounts)) }
+pub(crate) fn only(accounts: &[i64]) -> String { format!("m.account_id IN ({})", list(accounts)) }
 fn list(ids: &[i64]) -> String { ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",") }
 
 /// What the list shows as unread: a message nobody has seen anywhere in the conversation. Naming
 /// the roles lets SQLite answer from the index alone.
-fn unread(keep: &[i64], view: View) -> String {
+pub(crate) fn unread(keep: &[i64], view: View) -> String {
     format!("(m.thread_id IN (SELECT u.thread_id FROM messages u WHERE u.role IN ('inbox', 'archive', 'sent', 'folder'{}) AND u.seen = 0) OR m.thread_id IN ({}))", match view { View::Trash => ", 'trash'", View::Spam => ", 'spam'", _ => "" }, list(keep))
 }
 
-fn within(folder: i64) -> String { format!("m.id IN (SELECT message_id FROM filed WHERE folder_id = {folder} AND change >= 0)") }
-
-/// `from:ana "two words" plain` → [("from","ana"), ("","two words"), ("","plain")]
-fn search_terms(q: &str) -> Vec<(String, String)> {
-    let mut out = vec![];
-    let mut rest = q.trim_start();
-    while !rest.is_empty() {
-        let mut op = String::new();
-        for k in ["from", "to", "with", "subject", "is", "has", "in"] {
-            if rest.get(..k.len()).is_some_and(|h| h.eq_ignore_ascii_case(k)) && rest[k.len()..].starts_with(':') { op = k.into(); rest = &rest[k.len() + 1..]; break; }
-        }
-        let (v, next) = if let Some(r) = rest.strip_prefix('"') { r.split_once('"').unwrap_or((r, "")) } else { rest.split_once(char::is_whitespace).unwrap_or((rest, "")) };
-        if !v.trim().is_empty() { out.push((op, v.trim().to_string())); }
-        rest = next.trim_start();
-    }
-    out
-}
+pub(crate) fn within(folder: i64) -> String { format!("m.id IN (SELECT message_id FROM filed WHERE folder_id = {folder} AND change >= 0)") }
 
 fn message_row(r: &Row) -> rusqlite::Result<Message> {
     Ok(Message { id: r.get("id")?, thread_id: r.get("thread_id")?, account_id: r.get("account_id")?, role: r.get("role")?, seen: r.get("seen")?, starred: r.get("flagged")?,
