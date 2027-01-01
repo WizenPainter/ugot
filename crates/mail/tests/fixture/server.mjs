@@ -172,6 +172,10 @@ const front = net.createServer((c) => {
     const no = refuse && (!refuse[2] || refuse[2] === open) && lines.find((l) => new RegExp(`^\\S+ (?:${refuse[0]})`).test(l))
     // The line drops when this is asked, before or after the server does it. With DOWN there is no other line until the gate opens.
     if (no) tell(`${line} answered with ${refuse[1]}`)
+    // Never answers, and the line stays.
+    if (no && refuse[1] === 'SILENT') return
+    // The app stands still, as on a phone that has put it aside. When it goes on, the line is gone.
+    if (no && refuse[1] === 'ASIDE') { process.kill(process.ppid, 'SIGSTOP'); setTimeout(() => { c.destroy(); process.kill(process.ppid, 'SIGCONT') }, 4500); return }
     if (no && refuse[1].startsWith('CUT')) { const after = refuse[1].startsWith('CUT AFTER'), down = refuse[1].endsWith('DOWN'), cut = async () => { c.destroy(); if (down) { await setGate({ what: 'imap', mode: 'down' }); cuts += 1 } }; if (!refuse[1].endsWith('ALWAYS')) refuse = null; s.unpipe(c); if (after) { s.write(d); return setTimeout(cut, 100) } return cut() }
     // Does it, and nobody ever hears that it is done.
     if (no && refuse[1] === 'MUTE') { const tag = no.split(' ')[0]; refuse = null; s.unpipe(c); s.on('data', (d) => { if (!d.toString('latin1').split('\r\n').some((l) => l.startsWith(tag + ' '))) c.write(d) }); s.resume(); return s.write(d) }

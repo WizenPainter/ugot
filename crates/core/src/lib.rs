@@ -27,6 +27,7 @@ pub mod store;
 mod threads;
 pub use threads::alike;
 pub mod types;
+mod untold;
 pub mod when;
 pub mod who;
 pub mod zones;
@@ -40,6 +41,7 @@ pub use people::{Person, PersonFile};
 pub use secrets::{KeychainSecrets, MemorySecrets, SecretStore};
 pub use store::Store;
 pub use types::*;
+pub use untold::Untold;
 pub use zero::{Keep, Newsletter, Sender};
 
 #[derive(Debug, thiserror::Error)]

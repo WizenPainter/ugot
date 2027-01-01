@@ -2840,6 +2840,7 @@
  "{n} more messages to guests are in your drafts": "참석자에게 보낼 메시지 {n}개가 임시보관함에 더 있어요",
  "{n} more on the server of {name}": "{name} 서버에 {n}개 더 있음",
  "{n} new messages": "새 메일 {n}개",
+ "{n} notices about your mail": "메일 관련 알림 {n}개",
  "{n} private ones are only “Busy”": "비공개 {n}개는 ‘바쁨’으로만 표시",
  "{n} repeat in a way that Ugot cannot work out to the end, so later times are missing": "{n}개는 Ugot이 끝까지 계산할 수 없는 반복 방식이라 이후 날짜가 빠져 있어요",
  "{n} runs on {}. Your mail does not leave it.": "{n}: {}에서 실행돼요. 메일이 밖으로 나가지 않아요.",

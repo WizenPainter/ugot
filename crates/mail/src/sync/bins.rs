@@ -158,7 +158,6 @@ impl Worker<'_> {
         for f in elsewhere {
             if all.is_empty() { break; }
             if begin.elapsed() > LONGEST && (self.wake.local.load(SeqCst) || self.news(imap, folders).await? != news) { why = Some(unread().into()); break; }
-            if self.deadly(&f)? { why = Some(self.unread(&f)); continue; }
             // Under a label of Proton is what is in the bin as well.
             let label = self.own.bridge() && (f.id == 0 || self.own.tags.contains(&f.id));
             let found = async {
@@ -171,7 +170,6 @@ impl Worker<'_> {
                 if !uids.is_empty() { imap.enter(&f.path).await?; }
                 Ok((found, imap.own_names(&uids).await?))
             }.await;
-            self.opened(imap, &f, found.as_ref().err())?;
             let (found, theirs) = match found {
                 Err(Error::Server(_)) if f.role == Role::Folder && !imap.lost => { self.own.look_again(); why = Some(self.unread(&f)); continue; }
                 r => r?,
@@ -215,12 +213,6 @@ impl Worker<'_> {
     async fn into_bin(&mut self, imap: &mut Imap, from: &Folder, bins: &[Folder], all: &[Placed]) -> Result<()> {
         let Some(bin) = bins.iter().find(|f| f.role == Role::Trash) else { return Ok(()) };
         let all: Vec<&Placed> = all.iter().collect();
-        if from.role == Role::Folder {
-            if self.deadly(from)? { return self.put_back(&self.unread(from), from, all); }
-            let r = imap.enter(&from.path).await;
-            self.opened(imap, from, r.as_ref().err())?;
-            r?;
-        }
         // Found by its id it has to be the only one here as well.
         let near: Vec<Folder> = bins.iter().filter(|b| b.id != from.id).chain([from]).cloned().collect();
         let twins = imap.everywhere(&near, &all.iter().filter(|(_, m)| m.traced).map(|(_, m)| m.message_id.clone()).collect()).await?;

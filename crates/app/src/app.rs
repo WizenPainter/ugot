@@ -47,7 +47,7 @@ pub enum Undoable { Mail(Undo, Vec<i64>), Send(i64), /// Back to the time it had
 
 pub struct Toast { pub text: SharedString, pub undo: bool, pub bad: bool, /// A file just saved.
     pub show: Option<std::path::PathBuf>, /// What to do next, if the user likes.
-    pub offers: Vec<(SharedString, crate::views::palette::Run)>, id: usize }
+    pub offers: Vec<(SharedString, crate::views::palette::Run)>, pub(crate) id: usize }
 
 /// What a model says about the open conversation.
 pub struct Summary { pub thread: i64, pub text: String, pub error: bool, pub done: bool, _task: Task<()> }
@@ -108,7 +108,9 @@ pub struct Ugot {
     pub(crate) fresh: crate::fresh::Fresh,
     pub(crate) hunt: crate::views::search::Hunt,
     pub(crate) undo: Vec<(SharedString, Undoable)>,
-    toasts: usize,
+    pub(crate) toasts: usize,
+    /// Tells this window from others that show the same mail.
+    pub(crate) me: u64,
     shown: Option<(i64, usize, bool, u64, u64)>,
     pub composer_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
@@ -152,6 +154,8 @@ impl Ugot {
                     }).await;
                     let ok = this.update_in(cx, |this, window, cx| {
                         this.wake_reminders(cx);
+                        // What waits for its turn, came while this window did not listen, or is from another time or process.
+                        this.tell_refused(window, cx);
                         this.tick_calendar(cx);
                         // Another process, such as an AI client over MCP, wrote to the store.
                         if seen.is_some() && seen != v { this.on_events(vec![Event::Changed], window, cx) }
@@ -175,9 +179,11 @@ impl Ugot {
             place: Place::Mail(View::Inbox), scope: Scope::All, category: Some(Category::Primary), only_unread: None, pinned: None,
             rows: vec![], next: None, at: 0, marked: Selection::default(), open: None, images: HashSet::new(),
             scroll: UniformListScrollHandle::new(), found_scroll: VirtualListScrollHandle::new(), tab_scroll: ScrollHandle::new(), search, query: String::new(), page, composer: None,
-            settings: None, connect: None, phone: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, #[cfg(target_os = "macos")] placed: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), hunt: Default::default(), undo: vec![], toasts: 0, shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
+            settings: None, connect: None, phone: None, ask: None, asking: false, summary: None, status: Status::default(), update: None, #[cfg(target_os = "macos")] placed: None, toast: None, card: None, blind: Default::default(), fresh: Default::default(), hunt: Default::default(), undo: vec![], toasts: 0, me: crate::views::told::window_id(), shown: None, composer_sub: None, _subs: subs, _tasks: tasks,
         };
         cx.on_app_quit(|this, _| { this.daily.close(); async {} }).detach();
+        cx.on_release(|this, _| this.store.let_go_untold(this.me)).detach();
+        cx.on_app_quit(|this, _| { this.store.let_go_untold(this.me); async {} }).detach();
         // Closing the window ends it here, so what is being written is kept first.
         #[cfg(not(target_os = "macos"))]
         {
@@ -196,7 +202,7 @@ impl Ugot {
 
     fn on_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         for e in &events {
-            if let Event::Refused { text, .. } = e { self.say(text.clone(), None, true, cx) }
+            if let Event::Refused { .. } = e { self.tell_refused(window, cx) }
             if let Event::Alert { tag, title, text } = e {
                 crate::notify::show(SystemNotification { tag: tag.clone().into(), title: title.clone().into(), body: text.clone().into(), actions: vec![] }, cx);
                 if tag.starts_with("unsent:") { self.say(title.clone(), None, true, cx) }

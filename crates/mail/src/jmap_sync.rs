@@ -221,6 +221,8 @@ impl Worker<'_> {
             let v = self.jmap.one("Email/get", json!({ "ids": some, "properties": ["id", "messageId"] })).await?;
             for e in v["list"].as_array().into_iter().flatten() {
                 let (Some(id), Some(name)) = (e["id"].as_str(), strings(&e["messageId"]).first().and_then(|m| mime::message_id(m))) else { continue };
+                // One with a row of its own keeps it. Without a name on the server that row could not be deleted there, and nobody would be told (seed 55472).
+                if self.store.remote_message(self.account.id, id)?.is_some() { continue; }
                 if let Some((row, _)) = self.store.find_message(self.account.id, &name)? { self.store.link_remote(self.account.id, id, Some(row))?; }
             }
         }

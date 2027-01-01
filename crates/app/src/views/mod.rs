@@ -29,6 +29,7 @@ pub mod settings;
 mod sidebar;
 pub mod snippets;
 pub mod status;
+pub(crate) mod told;
 mod tick;
 mod zero;
 

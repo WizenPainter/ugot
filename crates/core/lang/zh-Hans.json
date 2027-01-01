@@ -2840,6 +2840,7 @@
  "{n} more messages to guests are in your drafts": "草稿箱中还有 {n} 封给参加者的邮件",
  "{n} more on the server of {name}": "{name} 的服务器上还有 {n} 封",
  "{n} new messages": "{n} 封新邮件",
+ "{n} notices about your mail": "{n} 条邮件通知",
  "{n} private ones are only “Busy”": "{n} 个私密日程仅显示为“忙碌”",
  "{n} repeat in a way that Ugot cannot work out to the end, so later times are missing": "{n} 项的重复方式 Ugot 无法完整计算，因此缺少之后的日期",
  "{n} runs on {}. Your mail does not leave it.": "{n} 在{}上运行。你的邮件不会离开本机。",

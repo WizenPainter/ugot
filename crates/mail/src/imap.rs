@@ -203,7 +203,10 @@ pub struct Imap { conn: Conn, tag: u32, caps: HashSet<String>, exists: Option<u3
     pub validity: Option<u32>, /// Proton Mail Bridge names its engine in the greeting.
     pub gluon: bool, /// An answer was left half read, so what comes next cannot be told apart from it.
     pub lost: bool, /// The last list of folders had lines that could not be read.
-    pub unclear: bool }
+    pub unclear: bool, /// Folders that are not opened for now, and what to say instead. They cost the line each time.
+    pub shut: HashMap<String, String>, /// The folder that the server was asked to open, or to tell about, and has not answered yet.
+    pub opening: Option<String>, /// Those that it has opened, or refused to.
+    pub opened: HashSet<String> }
 
 impl Imap {
     pub async fn connect(ep: &Endpoint, user: &str, auth: &Auth) -> Result<Self> {
@@ -215,7 +218,7 @@ impl Imap {
     /// Everything up to the sign-in, encrypted as `ep` asks.
     pub async fn reach(ep: &Endpoint) -> Result<Self> { crate::sync::reach(Self::reached(ep), Self::reached(ep)).await }
     async fn reached(ep: &Endpoint) -> Result<Self> {
-        let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: None, current: None, validity: None, gluon: false, lost: false, unclear: false };
+        let mut c = Self { conn: Conn::open(ep).await?, tag: 0, caps: HashSet::new(), exists: None, current: None, validity: None, gluon: false, lost: false, unclear: false, shut: HashMap::new(), opening: None, opened: HashSet::new() };
         let greeting = match c.response().await? {
             Some(Response::Status { status, text, code, .. }) => {
                 if status == "BYE" { return Err(Error::Busy(t!("the server is not taking connections: {text}"))); }
@@ -360,12 +363,25 @@ impl Imap {
     }
     async fn open(&mut self, verb: &str, path: &str) -> Result<Selected> {
         (self.current, self.validity) = (None, None);
-        let r = self.run(Cmd::new(format!("{verb} ")).string(path)).await?.expect("Could not open a folder")?;
+        let r = self.ask(path, Cmd::new(format!("{verb} ")).string(path)).await?;
+        self.opened.insert(path.into());
+        let r = r.expect("Could not open a folder")?;
         self.current = Some(path.into());
         let code = |n| r.code(n).and_then(|c| c.first()).and_then(Val::num);
         self.exists = r.data.iter().rev().find(|d| d.get(1).is_some_and(|v| v.is("EXISTS"))).and_then(|d| d[0].num());
         self.validity = code("UIDVALIDITY");
         Ok(Selected { validity: self.validity.unwrap_or(1), next: code("UIDNEXT"), exists: self.exists })
+    }
+
+    /// How a folder is, without opening it.
+    pub async fn status(&mut self, path: &str, items: &str) -> Result<Reply> { self.ask(path, Cmd::new("STATUS ").string(path).raw(&format!(" ({items})"))).await }
+    /// Some servers hang up over one folder. Which one it was is known by this.
+    async fn ask(&mut self, path: &str, cmd: Cmd) -> Result<Reply> {
+        if let Some(why) = self.shut.get(path) { return Err(Error::Server(why.clone())); }
+        if !self.lost { self.opening = Some(path.into()); }
+        let r = self.run(cmd).await?;
+        self.opening = None;
+        Ok(r)
     }
 
     pub async fn list(&mut self) -> Result<Vec<ListEntry>> {

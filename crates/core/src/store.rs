@@ -26,7 +26,8 @@ pub enum Lost { /// All of it was found again.
 #[derive(Clone)]
 pub struct Store { inner: Arc<Inner>, lane: Lane }
 struct Inner { /// Until when alerts of the calendar were looked for.
-    alerts: Mutex<Option<i64>>, writer: Mutex<Connection>, readers: Vec<Mutex<Connection>>, stop_search: Option<InterruptHandle>, events: broadcast::Sender<Event> }
+    alerts: Mutex<Option<i64>>, /// See `untold`, only what could not be written.
+    unwritten: Mutex<Vec<Untold>>, writer: Mutex<Connection>, readers: Vec<Mutex<Connection>>, stop_search: Option<InterruptHandle>, events: broadcast::Sender<Event> }
 
 /// Reading has several connections, so that a long question holds up only its own kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,11 +89,16 @@ impl Store {
 
     fn with(writer: Connection, readers: Vec<Connection>) -> Result<Self> {
         let stop_search = readers.get(Lane::Search as usize).map(|c| c.get_interrupt_handle());
-        Ok(Self { lane: Lane::Front, inner: Arc::new(Inner { alerts: Mutex::default(), writer: Mutex::new(writer), readers: readers.into_iter().map(Mutex::new).collect(), stop_search, events: broadcast::channel(1024).0 }) })
+        Ok(Self { lane: Lane::Front, inner: Arc::new(Inner { alerts: Mutex::default(), unwritten: Mutex::default(), writer: Mutex::new(writer), readers: readers.into_iter().map(Mutex::new).collect(), stop_search, events: broadcast::channel(1024).0 }) })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.inner.events.subscribe() }
-    pub fn emit(&self, e: Event) { let _ = self.inner.events.send(e); }
+    /// What was refused is also kept until it was shown, see [`Store::hold_untold`].
+    pub fn emit(&self, e: Event) {
+        if let Event::Refused { text, .. } = &e { self.keep_untold(text) }
+        let _ = self.inner.events.send(e);
+    }
+    pub(crate) fn unwritten(&self) -> MutexGuard<'_, Vec<Untold>> { self.inner.unwritten.lock().unwrap_or_else(|e| e.into_inner()) }
 
     /// The copies from before an update that lie next to this database, newest first.
     pub fn copies(&self) -> Vec<copies::Kept> {
@@ -231,7 +237,7 @@ impl Store {
     /// Removes the account and its local mail. The caller deletes its secret.
     pub fn delete_account(&self, id: i64) -> Result<()> {
         self.write().execute("DELETE FROM accounts WHERE id = ?", [id])?;
-        self.write().execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?, ?)", [format!("health:{id}"), crate::actions::copying_key(id), format!("unlisted:{id}"), format!("looked_for:{id}"), format!("dropped:{id}"), format!("barred:{id}")])?;
+        self.write().execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?, ?, ?)", [format!("held:{id}"), format!("health:{id}"), crate::actions::copying_key(id), format!("unlisted:{id}"), format!("looked_for:{id}"), format!("dropped:{id}"), format!("barred:{id}")])?;
         self.emit(Event::Changed);
         Ok(())
     }

@@ -24,8 +24,6 @@ const UNLISTED: i64 = 3_600_000;
 /// Setting: the paths of those, and since when.
 fn unlisted_key(account: i64) -> String { format!("unlisted:{account}") }
 
-/// So often in a row may the line drop when a folder is opened. Then it is left alone as long as [`UNLISTED`].
-const DROPS: u32 = 3;
 /// Setting: how often folders were refused that a change waits for, and since when.
 fn barred_key(account: i64) -> String { format!("barred:{account}") }
 /// Setting: the paths of those, how often, and when last.
@@ -80,8 +78,17 @@ impl Worker<'_> {
 
     /// Learn which folders there are.
     pub(super) async fn arrange(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
-        self.push_folders(imap, false).await?;
-        if self.wake.asked() { (self.own.relist, self.own.swept, self.junked, self.own.hunted) = (true, None, None, None); self.next = None; }
+        if self.wake.asked() {
+            (self.own.relist, self.own.swept, self.junked, self.own.hunted) = (true, None, None, None);
+            self.next = None;
+            // Folders that are left alone are tried again, but not more often than once a minute, or whatever needs a good line for a while never gets done.
+            self.wake.anew.fetch_max(now_ms() - self.minute(), SeqCst);
+        }
+        self.own.style = self.store.folder_style(self.account.id)?;
+        self.reload()?;
+        self.rest(imap, folders)?;
+        // If it cost the line before, this waits until new mail was read, see `push`.
+        if self.held == 0 { self.push_folders(imap, false).await?; }
         if self.own.relist || self.own.listed.is_none_or(|t| t.elapsed() > LIST_AGAIN) { self.learn(imap, folders).await?; }
         self.reload()
     }
@@ -115,7 +122,7 @@ impl Worker<'_> {
         let (mut there, mut now, mut why) = (vec![], was.clone(), imap.unclear.then(|| t!("the folder could not be read completely").to_string()));
         for (path, since) in was.iter().filter(|x| x.0.starts_with(within)) {
             let f = Folder { id: 0, account_id: self.account.id, path: path.clone(), role: Role::Folder, uid_validity: None, last_uid: None };
-            let r = imap.run(Cmd::new("STATUS ").string(path).raw(" (UIDVALIDITY)")).await?;
+            let r = match imap.status(path, "UIDVALIDITY").await { Err(Error::Server(e)) if !imap.lost => { why = Some(e); continue; } r => r? };
             if r.ok { there.push(f); } else if r.code("NONEXISTENT").is_some() || now_ms() - since > UNLISTED { now.remove(path); } else { why = Some(self.unread(&f)); }
         }
         if now != was { self.store.set_setting(&unlisted_key(self.account.id), &now)?; }
@@ -126,18 +133,37 @@ impl Worker<'_> {
         let within = self.own.style.labels.clone();
         if within.is_empty() { Ok((vec![], None)) } else { self.unlisted(imap, &within).await }
     }
-    /// How often the line dropped just when a folder was opened, and when it last did.
-    pub(super) fn drops(&self) -> Result<BTreeMap<String, (u32, i64)>> {
+    /// How often in a row the line dropped while a folder was being opened, and when it last did.
+    fn drops(&self) -> Result<BTreeMap<String, (u32, i64)>> {
         let all: BTreeMap<String, (u32, i64)> = self.store.setting(&dropped_key(self.account.id))?.unwrap_or_default();
         Ok(all.into_iter().filter(|(_, x)| now_ms() - x.1 < UNLISTED).collect())
     }
-    /// A folder that costs the line each time is not opened for a while, or nothing after it is ever reached.
-    pub(super) fn deadly(&self, f: &Folder) -> Result<bool> { Ok(self.drops()?.get(&f.path).is_some_and(|x| x.0 >= DROPS)) }
-    /// Notes whether the line held while this folder was asked.
-    pub(super) fn opened(&self, imap: &Imap, f: &Folder, why: Option<&Error>) -> Result<()> {
-        let mut all = self.drops()?;
-        match why { Some(e) if imap.lost || !matches!(e, Error::Server(_)) => { let n = all.get(&f.path).map_or(0, |x| x.0); all.insert(f.path.clone(), (n + 1, now_ms())); } _ => if all.remove(&f.path).is_none() { return Ok(()); } }
-        Ok(self.store.set_setting(&dropped_key(self.account.id), &all)?)
+    /// Notes on which folder the line dropped, if on any, and whether that was while changes were sent. Only a drop that `counts` is held against them. What was done in a folder once it was open says nothing about it: a long download over a bad line drops often.
+    pub(super) fn note(&mut self, imap: &Imap, counts: bool) -> Result<()> {
+        if std::mem::take(&mut self.sending) && counts { let key = super::held_key(self.account.id); let n: u32 = self.store.setting(&key)?.unwrap_or(0); self.store.set_setting(&key, &(n + 1))?; }
+        let was = self.drops()?;
+        let mut all = was.clone();
+        all.retain(|p, _| !imap.opened.contains(p));
+        if let Some(p) = imap.opening.as_ref().filter(|_| counts) { let x = all.entry(p.clone()).or_default(); *x = (x.0 + 1, now_ms()); }
+        if all != was { self.store.set_setting(&dropped_key(self.account.id), &all)?; }
+        Ok(())
+    }
+    fn minute(&self) -> i64 { self.shared.services.pace.grace.as_millis() as i64 * 6 }
+    /// A folder that costs the line each time is left alone for a while, first for a minute and then longer, or nothing after it is ever reached. To whoever wants to open
+    /// it, it is as if the server had refused that. What is always read is always asked for.
+    fn rest(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
+        imap.shut.clear();
+        self.left = None;
+        for (path, (n, last)) in self.drops()? {
+            if n < super::DROPS || last <= self.wake.anew.load(SeqCst) || now_ms() - last > self.minute() << (n - super::DROPS).min(4) { continue; }
+            let known = folders.iter().chain(&self.own.list).find(|f| f.path == path).cloned();
+            let f = known.clone().unwrap_or(Folder { id: 0, account_id: self.account.id, path: path.clone(), role: Role::Folder, uid_validity: None, last_uid: None });
+            if matches!(f.role, Role::Inbox | Role::Sent | Role::Archive) { continue; }
+            if known.is_some() && self.left.is_none() { let name = self.called(&f); self.left = Some(t!("The folder {name} could not be read").into()); }
+            let why = self.unread(&f);
+            imap.shut.insert(path, why);
+        }
+        Ok(())
     }
     /// Whether changes to what is in this folder have waited long enough. The limit is that of `look_for`.
     pub(super) fn barred(&self, f: &Folder, shut: bool) -> Result<bool> {
@@ -151,9 +177,10 @@ impl Worker<'_> {
         self.store.set_setting(&key, &all)?;
         Ok(over)
     }
+    fn called(&self, f: &Folder) -> String { match f.role.name() { Some(n) => n.into(), None => readable(&f.path, &self.own.style) } }
     /// Why something stays that may be in this folder.
     pub(super) fn unread(&self, f: &Folder) -> String {
-        let name = match f.role.name() { Some(n) => n.into(), None => readable(&f.path, &self.own.style) };
+        let name = self.called(f);
         t!("the folder “{name}” could not be read").to_string()
     }
 
@@ -217,14 +244,12 @@ impl Worker<'_> {
             self.shared.check_at(self.account.id, Role::Folder, &name);
             let missed = t!("The folder {name} could not be read");
             let items = if imap.has("CONDSTORE") { "UIDNEXT UIDVALIDITY MESSAGES UNSEEN HIGHESTMODSEQ" } else { "UIDNEXT UIDVALIDITY MESSAGES UNSEEN" };
-            let r = imap.run(Cmd::new("STATUS ").string(&f.path).raw(&format!(" ({items})"))).await?;
+            let r = match imap.status(&f.path, items).await { Err(Error::Server(_)) if !imap.lost => { self.missed = Some(missed); continue; } r => r? };
             if !r.ok { (self.own.relist, self.missed) = (true, Some(missed)); continue; }
             let now = format!("{:?}", r.data);
             let known = self.own.status.get(&id).is_some_and(|(was, at)| *was == now && (imap.has("CONDSTORE") || at.elapsed() < REVISIT));
             if known && f.last_uid.is_some() { continue; }
-            if self.deadly(&f)? { self.missed = Some(missed); continue; }
             let r = if self.own.tags.contains(&id) { self.visit_label(imap, &f, folders, &mut budget).await } else { self.visit(imap, &f, folders, &mut budget).await };
-            self.opened(imap, &f, r.as_ref().err())?;
             match r {
                 Ok(true) => if !self.own.early.remove(&id) { self.own.status.insert(id, (now, Instant::now())); },
                 Ok(false) => { self.own.queue.push_front(id); break; }
@@ -287,7 +312,7 @@ impl Worker<'_> {
                 // One that cannot be delivered is not asked for again and again.
                 self.own.skip.entry(f.id).or_default().extend(batch);
                 self.show();
-                if self.wake.local.load(SeqCst) {
+                if self.wake.local.load(SeqCst) && self.held < super::DROPS {
                     self.push(imap, folders).await?;
                     // Renamed or deleted here just now.
                     if !spam && self.own.get(f.id).is_none_or(|n| n.path != f.path) { return Ok(false); }

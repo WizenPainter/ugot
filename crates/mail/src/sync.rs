@@ -20,7 +20,7 @@ pub(crate) fn folder_kept(change: Option<ugot_core::FolderChange>, name: &str, w
 use ugot_core::{actions::{Copying, DirtyMessage}, folders::Adopted, now_ms, store::Lost, Account, AccountStatus, Category, Event, Folder, Protocol, Role, Store};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc},
+    sync::{atomic::{AtomicBool, AtomicI64, Ordering::SeqCst}, Arc},
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time::sleep};
@@ -32,9 +32,29 @@ const BATCH: usize = 25;
 const RECHECK: Duration = Duration::from_secs(10 * 60);
 /// How often changed mail without a place is looked for while a folder cannot be asked. With the growing pauses that is about ten minutes.
 const TRIES: u32 = 6;
+/// So often in a row may the line drop over the same thing before the rest goes on without it.
+const DROPS: u32 = 3;
+
+/// Nothing stands still for so long unless the app does.
+const ASIDE: i64 = 3000;
+/// Does this, and tells whether the app stood still meanwhile, as a phone lets it while another one is open. What the line does then says nothing about the server.
+async fn aside<T>(f: impl std::future::Future<Output = T>) -> (T, bool) {
+    tokio::pin!(f);
+    let (mut seen, mut stood) = (now_ms(), false);
+    loop {
+        let r = tokio::select! { biased; r = &mut f => Some(r), _ = sleep(Duration::from_secs(1)) => None };
+        stood |= now_ms() - seen > ASIDE;
+        seen = now_ms();
+        if let Some(r) = r { return (r, stood); }
+    }
+}
+
+/// Setting: how often in a row the line dropped while changes were sent.
+fn held_key(account: i64) -> String { format!("held:{account}") }
 
 #[derive(Default)]
-pub struct Wake { notify: Notify, pub local: AtomicBool, asked: AtomicBool, insisted: AtomicBool, afresh: Notify, awaited: AtomicBool, hurry: Notify }
+pub struct Wake { notify: Notify, pub local: AtomicBool, asked: AtomicBool, insisted: AtomicBool, afresh: Notify, awaited: AtomicBool, hurry: Notify, /// Folders that were left alone before this are tried again.
+    anew: AtomicI64 }
 tokio::task_local! { static WAKE: Arc<Wake>; }
 /// Ends when a line that has not said anything yet is better given up for a new one: after a third of the usual patience,
 /// or after a twelfth if somebody pressed Refresh and is waiting. Some lines have no other end, as after a change of network,
@@ -57,7 +77,7 @@ impl Wake {
     pub fn hurry(&self) { self.awaited.store(true, SeqCst); self.hurry.notify_one(); }
     pub fn now(&self) { self.asked.store(true, SeqCst); self.notify.notify_one(); }
     /// Also after a refused sign-in, which [`Wake::now`] does not repeat.
-    pub fn insist(&self) { self.insisted.store(true, SeqCst); self.now(); }
+    pub fn insist(&self) { self.anew.store(now_ms(), SeqCst); self.insisted.store(true, SeqCst); self.now(); }
     /// Drop the connection, which may be dead, and try again at once.
     pub fn renew(&self) { self.afresh.notify_one(); }
     pub(crate) fn served(&self) { self.awaited.store(false, SeqCst); }
@@ -71,6 +91,7 @@ impl Wake {
 
 pub async fn run(shared: Arc<Shared>, account_id: i64, wake: Arc<Wake>) {
     let mut failures = 0;
+    wake.anew.store(now_ms(), SeqCst);
     loop {
         let account = match shared.store.account(account_id) {
             Ok(Some(a)) => a,
@@ -118,7 +139,7 @@ async fn stay(shared: &Arc<Shared>, account: Account, wake: &Wake) -> (Error, us
         Protocol::Jmap => { let Err(e) = jmap_sync::session(shared, &account, wake, &mut passes).await; return (e, passes) }
         Protocol::Imap => {}
     }
-    let mut w = Worker { shared, store: &shared.store, account, wake, passes: 0, row: 0, changed: false, again: false, notice: None, missed: None, missing: HashMap::new(), next: None, pruned: None, categories: HashMap::new(), categorized: None, own: folders::Own::default(), junked: None, sought: false };
+    let mut w = Worker { shared, store: &shared.store, account, wake, passes: 0, row: 0, changed: false, again: false, notice: None, missed: None, left: None, held: 0, sending: false, missing: HashMap::new(), next: None, pruned: None, categories: HashMap::new(), categorized: None, own: folders::Own::default(), junked: None, sought: false };
     let Err(e) = w.session().await;
     (e, w.passes)
 }
@@ -138,6 +159,12 @@ struct Worker<'a> {
     notice: Option<String>,
     /// A folder that could not be read this time, in words.
     missed: Option<String>,
+    /// The same of one that is left alone for now, because it costs the line.
+    left: Option<String>,
+    /// How often in a row the line dropped while changes were sent, as known when this pass began.
+    held: u32,
+    /// Changes are being sent.
+    sending: bool,
     /// Changed messages that no folder has, since when.
     missing: HashMap<i64, Instant>,
     /// When they are looked for again.
@@ -161,10 +188,13 @@ impl Worker<'_> {
         loop {
             self.again = false;
             self.shared.check_begins(self.account.id);
-            self.pass(&mut imap).await?;
+            // An app that is closed meanwhile never gets to the note, so that does not count either.
+            let (done, stood) = aside(self.pass(&mut imap)).await;
+            self.note(&imap, !stood)?;
+            done?;
             self.passes += 1;
             self.wake.served();
-            let notice = self.notice.clone().or_else(|| self.shared.cannot_send(self.account.id));
+            let notice = self.notice.clone().or_else(|| self.shared.cannot_send(self.account.id)).or_else(|| self.left.clone());
             self.store.set_account_status(self.account.id, AccountStatus::Ok, notice.as_deref())?;
             self.shared.received(self.account.id);
             if self.again { self.row += 1; continue; }
@@ -182,12 +212,13 @@ impl Worker<'_> {
         // Archive last: on Gmail it is All Mail, which repeats the other two.
         let order = [of(Role::Inbox)?, of(Role::Sent)?, of(Role::Archive)?];
         if order.iter().any(|f| f.last_uid.is_none()) { self.store.set_account_status(self.account.id, AccountStatus::Syncing, None)?; }
+        self.held = self.store.setting(&held_key(self.account.id))?.unwrap_or(0);
         self.arrange(imap, &folders).await?;
         // What the server says about one folder must not keep the others from being read. It is told in the end.
         let mut trouble = None;
-        // The line dropped while something of our own was looked for, so what is new comes first.
-        if !self.drops()?.is_empty() { match self.pull(imap, &order[0], &folders).await { Err(Error::Server(_)) if !imap.lost => {} r => { r?; self.show(); } } }
-        match self.push(imap, &folders).await { Err(Error::Server(e)) if !imap.lost => { log::warn!("account {}: changes could not be sent: {e}", self.account.id); trouble = Some(e); } r => r? }
+        // If the line dropped the last time changes were sent, new mail comes first. If it does so each time, all else does.
+        // A move that was cut off is finished before that, as long as the numbers it was noted with hold. That ends by itself.
+        if self.held == 0 { self.send(imap, &folders, &mut trouble).await?; } else { match self.finish_moves(imap, &folders).await { Err(Error::Server(e)) if !imap.lost => trouble = Some(e), r => r? } }
         let mut inbox = None;
         for f in &order {
             match self.pull(imap, f, &folders).await {
@@ -195,11 +226,13 @@ impl Worker<'_> {
                 Err(Error::Server(e)) if !imap.lost => { log::warn!("account {}: the folder with the role {} could not be read: {e}", self.account.id, f.role.as_str()); trouble.get_or_insert(e); }
                 Err(e) => return Err(e),
             }
+            if f.role == Role::Inbox && (1..DROPS).contains(&self.held) { self.show(); self.send(imap, &folders, &mut trouble).await?; }
         }
         self.show();
         match self.look_for(imap, &folders).await { Err(Error::Server(e)) if !imap.lost => { trouble.get_or_insert(e); } r => r? }
         self.junk(imap, &folders).await?;
         self.sweep(imap, &folders).await?;
+        if self.held >= DROPS { self.show(); self.send(imap, &folders, &mut trouble).await?; }
         if self.pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             self.store.prune()?;
             // Those with something still missing are looked at once more, to give it up in the end.
@@ -211,6 +244,10 @@ impl Worker<'_> {
         // Rest in the inbox. Whatever arrived while the other folders were read is picked up at once.
         if Some(imap.select(&order[0].path).await?) != inbox { self.again |= self.may_repeat(); }
         Ok(())
+    }
+
+    async fn send(&mut self, imap: &mut Imap, folders: &[Folder], trouble: &mut Option<String>) -> Result<()> {
+        match self.push(imap, folders).await { Err(Error::Server(e)) if !imap.lost => { log::warn!("account {}: changes could not be sent: {e}", self.account.id); trouble.get_or_insert(e); Ok(()) } r => r }
     }
 
     /// A server whose numbers never hold still must not keep us running in circles.
@@ -248,6 +285,14 @@ impl Worker<'_> {
     /// Make the server match every message changed here. What it says about one folder does not hold up the rest, and is told in the end.
     async fn push(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
         self.wake.local.store(false, SeqCst);
+        let (key, any) = (held_key(self.account.id), !self.store.dirty(self.account.id)?.is_empty() || !self.store.folder_changes(self.account.id)?.is_empty() || self.store.copying(self.account.id) != Copying::default());
+        self.sending = any;
+        let r = self.push_all(imap, folders).await;
+        // Otherwise the line is gone, see `note`.
+        if r.is_ok() || matches!(r, Err(Error::Server(_))) && !imap.lost { self.sending = false; if any || self.held > 0 { self.store.set_setting(&key, &0u32)?; } }
+        r
+    }
+    async fn push_all(&mut self, imap: &mut Imap, folders: &[Folder]) -> Result<()> {
         self.notice = None;
         // First, so that a message can go into a folder made a moment ago.
         self.push_folders(imap, false).await?;
@@ -322,7 +367,6 @@ impl Worker<'_> {
             alone.retain(|m| !hits.contains_key(&m.id));
             together.retain(|m| !hits.contains_key(&m.id));
             if alone.is_empty() && together.is_empty() || why.is_some() && self.own.tags.contains(&f.id) { break; }
-            if self.deadly(&f)? { why = Some(self.unread(&f)); continue; }
             let found = async {
                 let mut found = vec![];
                 let at = imap.everywhere(std::slice::from_ref(&f), &together.iter().map(|m| m.message_id.clone()).collect()).await?;
@@ -331,7 +375,6 @@ impl Worker<'_> {
                 for m in &alone { if let Some(at) = locate(imap, self.store, &f, m.id, &m.message_id).await? { found.push((m.id, at)); } }
                 Ok(found)
             }.await;
-            self.opened(imap, &f, found.as_ref().err())?;
             match found {
                 Err(Error::Server(e)) if !imap.lost => { why = Some(self.unread(&f)); if f.role == Role::Folder { self.own.look_again(); } else { trouble.get_or_insert(e); } }
                 r => hits.extend(r?.into_iter().map(|(id, at)| (id, (f.id, at)))),
@@ -373,7 +416,7 @@ impl Worker<'_> {
             }
             if n > 0 { self.took_back(not_accepted(&why, n)); self.changed = true; }
         }
-        if any { self.push(imap, folders).await?; }
+        if any && self.held < DROPS { self.push(imap, folders).await?; }
         trouble.map_or(Ok(()), |e| Err(Error::Server(e)))
     }
     /// Whether it has been looked for long enough, counted from the first time.
@@ -392,8 +435,7 @@ impl Worker<'_> {
 
     async fn push_batch(&mut self, imap: &mut Imap, from: &Folder, to: &Folder, (seen, flagged): (bool, bool), labels: &[(i64, i64)], batch: &[Placed]) -> Result<()> {
         let own = from.role == Role::Folder;
-        let r = if own && self.deadly(from)? { Err(Error::Server(String::new())) } else { let r = imap.select(&from.path).await; if own { self.opened(imap, from, r.as_ref().err())?; } r };
-        let now = match r {
+        let now = match imap.select(&from.path).await {
             // Renamed or deleted in another app. Its mail is looked for before the next try. If it is there and only never opens, the change does not wait for ever.
             Err(Error::Server(_)) if own && !imap.lost => {
                 self.own.look_again();
@@ -660,7 +702,7 @@ impl Worker<'_> {
             if first && n > 0 { self.shared.fetching(self.account.id, n * BATCH, uids.len()); }
             self.download(imap, folder, batch, &categories, !fresh).await?;
             self.show();
-            if self.wake.local.load(SeqCst) {
+            if self.wake.local.load(SeqCst) && self.held < DROPS {
                 self.push(imap, folders).await?;
                 if imap.select(&folder.path).await?.validity != selected.validity { return Err(Error::Server(t!("a folder changed while it was read").into())); }
             }

@@ -3047,6 +3047,10 @@
   "{n} mensaje nuevo",
   "{n} mensajes nuevos"
  ],
+ "{n} notices about your mail": [
+  "{n} aviso sobre tu correo",
+  "{n} avisos sobre tu correo"
+ ],
  "{n} private ones are only “Busy”": [
   "{n} privado solo aparece como «Ocupado»",
   "{n} privados solo aparecen como «Ocupado»"

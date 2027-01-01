@@ -3831,7 +3831,7 @@ mod walk {
             assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": format!("<{id}@x>"), "to": "Trash" })), true);
             for (n, e) in ends.iter().enumerate().skip(1) { a.server.call(json!({ "op": "append", "path": "Trash", "raw": letter(id, n, kind, e), "date": date(1.0) })); }
         }
-        a.until("the bin", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); a.store.discarded(View::Trash, None, None).unwrap().0.len() == ids.len() });
+        a.until("the bin", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); let there = a.view(View::Trash); ids.iter().all(|id| there.iter().any(|t| t.subject == *id)) });
         a.again();
     }
     fn empty(a: &App) -> usize { let ids = a.store.discarded(View::Trash, None, None).unwrap().0; a.store.purge(&ids).unwrap() }
@@ -3949,6 +3949,178 @@ mod walk {
             assert_eq!(refusals(|| events.try_recv().ok()), ["The mail server did not accept a change to 1 message: the folder “Work” could not be read"], "purge {purge}");
             assert_eq!(a.server.ids("Trash").len(), 1);
         }
+    }
+    /// An account that waits less, and says how much less.
+    fn quick(grace: u64, server: Fixture) -> App {
+        let (store, secrets, set) = (Store::open_in_memory().unwrap(), Arc::new(MemorySecrets::default()), server.settings());
+        let engine = Engine::start_with(store.clone(), secrets.clone(), Config::default(), Services { pace: Pace { poll: ms(300), retry: ms(40), longest: ms(150), grace: ms(grace), ..Pace::default() }, ..server.services() }).unwrap();
+        let account = block_on(engine.add_account(login("testpass", set))).unwrap().id;
+        let a = App { engine, store, secrets, account, server: server.into() };
+        a.until("the first sync", |a| a.status() == AccountStatus::Ok);
+        a
+    }
+    /// Lines that were made so far.
+    fn lines(a: &App) -> u64 { a.server.call(json!({ "op": "gates" }))["imap"]["tries"].as_u64().unwrap() }
+    fn asking(a: &App, secs: u64, f: impl Fn(&App) -> bool) -> bool { let end = Instant::now() + Duration::from_secs(secs); while !f(a) && Instant::now() < end { a.engine.sync_now(); std::thread::sleep(ms(50)); } f(a) }
+    const SHUT: &str = "The folder Work could not be read";
+
+    /// Whatever it is that costs the line each time while a letter is deleted for good: new mail comes in, also in the other folders. If it is a folder, the letter stays and
+    /// the person is told which one it was.
+    #[test]
+    fn what_costs_the_line_while_erasing_holds_up_no_mail() {
+        for (kind, command, name) in [(2, "(SELECT|EXAMINE) \"?Labels/Blue", "Blue”"), (0, "(SELECT|EXAMINE) \"?Trash", "“Trash”"), (0, "UID EXPUNGE", "")] { for phone in [false, true] {
+            let (a, what) = (App::new(server(kind)), format!("{command}, phone {phone}"));
+            a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w1", 0, kind, ""), "date": date(1.0) }));
+            a.again();
+            if kind == 2 { a.server.call(json!({ "op": "shift", "path": "INBOX", "has": "ownw10==", "to": "Labels/Blue", "copy": true })); a.again(); a.again(); }
+            if phone { a.server.call(json!({ "op": "shift", "path": "INBOX", "has": "<w1@x>", "to": "Trash" })); } else { a.store.act(Action::Trash, &[a.view(View::Inbox)[0].id]).unwrap(); a.settled("the bin"); }
+            a.until("the bin", |a| { a.engine.sync_now(); std::thread::sleep(ms(100)); a.store.discarded(View::Trash, None, None).unwrap().0.len() == 1 });
+            let mut events = a.store.subscribe();
+            a.server.call(json!({ "op": "refuse", "command": command, "answer": "CUT ALWAYS" }));
+            empty(&a);
+            let work = if kind == 2 { "Folders/Work" } else { "Work" };
+            for (id, path) in [("n1", "INBOX"), ("n2", work)] { a.server.call(json!({ "op": "append", "path": path, "raw": letter(id, 0, kind, "") })); }
+            assert!(asking(&a, 10, |a| a.find("n1").is_some()), "{what}: new mail does not come in, {:?}", a.status());
+            assert!(asking(&a, 20, |a| a.within("Work").len() == 1), "{what}: nor does that in a folder, {:?}", a.status());
+            if name.is_empty() { assert!(!a.clean(), "{what}"); a.server.call(json!({ "op": "refuse" })); }
+            assert!(asking(&a, 20, App::clean), "{what}: it waits for ever");
+            let told = refusals(|| events.try_recv().ok());
+            assert!(told.len() == usize::from(!name.is_empty()) && told.iter().all(|t| t.contains(name)), "{what}: {told:?}");
+            assert_eq!(a.server.ids("Trash").len(), told.len(), "{what}");
+        } }
+    }
+    /// The line drops again and again while a healthy folder is read, or looked through, or on opening it. That is no fault of the folder: when the line is good again all
+    /// of it comes in, without waiting, and with nobody asking twice.
+    #[test]
+    fn a_bad_line_shuts_no_healthy_folder_out() {
+        for command in ["UID ", "(SELECT|EXAMINE) \"?Work", "STATUS \"?Work"] { for again in [false, true] {
+            let mut a = App::new(server(0));
+            a.server.call(json!({ "op": "append", "path": "Work", "raw": letter("o1", 0, 0, "") }));
+            a.until("the first", |a| { a.engine.sync_now(); std::thread::sleep(ms(50)); a.within("Work").len() == 1 });
+            a.server.call(json!({ "op": "append", "path": "Work", "raw": letter("o2", 0, 0, "") }));
+            let opening = command != "UID ";
+            a.server.call(if opening { json!({ "op": "refuse", "command": command, "answer": "CUT ALWAYS" }) } else { json!({ "op": "refuse", "path": "Work", "command": command, "answer": "CUT ALWAYS" }) });
+            let before = lines(&a);
+            assert!(asking(&a, 15, |a| lines(a) > before + 5 || opening && a.store.account(a.account).unwrap().unwrap().error.as_deref() == Some(SHUT)), "{command}");
+            // While it is left alone, that is said where the account is shown.
+            if opening { assert_eq!((a.status(), a.store.account(a.account).unwrap().unwrap().error.as_deref()), (AccountStatus::Ok, Some(SHUT)), "{command}"); }
+            a.server.call(json!({ "op": "refuse" }));
+            a.server.call(json!({ "op": "append", "path": "Work", "raw": letter("o3", 0, 0, "") }));
+            if again { a.engine.shutdown(); a.engine = start(&a.store, &a.secrets, &a.server); } else { a.engine.check(a.account); }
+            let end = Instant::now() + Duration::from_secs(8);
+            while a.within("Work").len() < 3 { assert!(Instant::now() < end, "{command}, again {again}: {:?}", a.within("Work")); std::thread::sleep(ms(20)); }
+            a.until("no word of it", |a| a.store.account(a.account).unwrap().unwrap().error.is_none());
+        } }
+    }
+    /// What is held against a folder, and against what is sent: how often the line dropped.
+    fn held(a: &App) -> (Value, u32) { (a.store.setting(&format!("dropped:{}", a.account)).unwrap().unwrap_or(json!({})), a.store.setting(&format!("held:{}", a.account)).unwrap().unwrap_or(0)) }
+    const PLAIN: [&str; 2] = ["(SELECT|EXAMINE|STATUS) \"?Work", "UID (MOVE|STORE)"];
+    /// Something waits to be sent, and something to be read in a folder.
+    fn waiting(command: &str) -> App {
+        let a = quick(250, server(0));
+        for (id, path) in [("w1", "INBOX"), ("o1", "Work")] { a.server.call(json!({ "op": "append", "path": path, "raw": letter(id, 0, 0, "") })); }
+        a.until("the first", |a| { a.engine.sync_now(); std::thread::sleep(ms(50)); a.find("w1").is_some() && a.within("Work").len() == 1 });
+        a.settled("the first");
+        if command == PLAIN[1] { a.store.act(Action::Archive, &[a.id("w1")]).unwrap(); } else { a.server.call(json!({ "op": "append", "path": "Work", "raw": letter("o2", 0, 0, "") })); }
+        a
+    }
+    /// A phone closes the app while the server is still to answer, again and again. Neither the folder nor the change is to blame.
+    #[test]
+    fn an_app_that_is_closed_holds_it_against_nothing() {
+        for command in PLAIN {
+            let mut a = waiting("");
+            a.engine.shutdown();
+            if command == PLAIN[1] { a.store.act(Action::Archive, &[a.id("w1")]).unwrap(); }
+            a.server.call(json!({ "op": "refuse", "command": command, "answer": "SILENT" }));
+            for n in 0..5 {
+                a.server.log();
+                a.engine = start(&a.store, &a.secrets, &a.server);
+                let asked = |l: &String| if command == PLAIN[0] { l.contains("Work") } else { l.contains("UID MOVE") || l.contains("UID STORE") };
+                a.until("the question", |a| a.server.log().iter().any(asked));
+                std::thread::sleep(ms(100));
+                a.engine.shutdown();
+                assert_eq!(held(&a), (json!({}), 0), "{command}, {n}");
+            }
+        }
+    }
+    /// A phone lets the app stand still while another one is open, and the line is gone when it goes on. The server stops and wakes this whole process for that, so the test
+    /// has one of its own.
+    #[test]
+    #[cfg(unix)]
+    fn an_app_that_stood_still_holds_it_against_nothing() {
+        let r = Command::new(std::env::current_exe().unwrap()).args(["--exact", "walk::stands_still", "--ignored", "--nocapture"]).output().unwrap();
+        let said = String::from_utf8_lossy(&r.stdout).to_string() + &String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success() && said.contains("1 passed"), "{said}");
+    }
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "stops its own process, run by the one above"]
+    fn stands_still() {
+        for command in PLAIN {
+            let a = waiting("");
+            let before = lines(&a);
+            a.server.call(json!({ "op": "refuse", "command": command, "answer": "ASIDE" }));
+            if command == PLAIN[1] { a.store.act(Action::Archive, &[a.id("w1")]).unwrap(); } else { a.engine.sync_now(); }
+            let end = Instant::now() + Duration::from_secs(60);
+            while lines(&a) < before + 5 { assert!(Instant::now() < end, "{command}: {} lines", lines(&a) - before); assert_eq!(held(&a), (json!({}), 0), "{command}"); std::thread::sleep(ms(20)); }
+            a.server.call(json!({ "op": "refuse" }));
+            a.until("the end", App::clean);
+            assert_eq!(held(&a), (json!({}), 0), "{command}");
+        }
+    }
+    /// The same for a big folder that is read for the first time over lines that all drop after a while. Nobody is needed who asks for it again.
+    #[test]
+    fn a_big_folder_fills_over_short_lines() {
+        let a = quick(250, server(0));
+        a.server.call(json!({ "op": "refuse", "path": "Work", "command": "UID FETCH .*BODYSTRUCTURE", "answer": "CUT AFTER ALWAYS" }));
+        let before = lines(&a);
+        for n in 0..200 { a.server.call(json!({ "op": "append", "path": "Work", "raw": letter(&format!("m{n}"), 0, 0, "") })); }
+        assert!(asking(&a, 10, |a| lines(a) > before), "it is not read");
+        a.until("more lines to drop", |a| lines(a) > before + 5);
+        a.server.call(json!({ "op": "refuse" }));
+        a.until("all of it", |a| a.store.search("See you there", None, 1000).unwrap().len() == 200);
+    }
+    /// The same while a folder is asked for a letter that is deleted for good. The inbox and Sent are read all the time, and are never counted out.
+    #[test]
+    fn a_bad_line_in_the_inbox_keeps_nothing_from_being_deleted() {
+        for place in ["INBOX", "Sent"] { for command in ["UID SEARCH HEADER", "(SELECT|EXAMINE)"] {
+            let a = App::new(server(0));
+            binned(&a, 0, &["w1"], &[""]);
+            a.server.call(json!({ "op": "append", "path": place, "raw": letter("k1", 0, 0, "") }));
+            a.again();
+            let mut events = a.store.subscribe();
+            let before = lines(&a);
+            a.server.call(if command.starts_with('U') { json!({ "op": "refuse", "path": place, "command": command, "answer": "CUT ALWAYS" }) } else { json!({ "op": "refuse", "command": format!("{command} \"?{place}"), "answer": "CUT ALWAYS" }) });
+            empty(&a);
+            assert!(asking(&a, 15, |a| lines(a) > before + 4), "{place}, {command}");
+            a.server.call(json!({ "op": "refuse" }));
+            assert!(asking(&a, 15, App::clean), "{place}, {command}");
+            assert_eq!((a.server.ids("Trash").len(), refusals(|| events.try_recv().ok())), (0, vec![]), "{place}, {command}");
+        } }
+    }
+    /// Archived here, and filed by another app in a folder that costs the line each time. In the end it is no longer waited for. Then that folder is tried only now and then, and the
+    /// letter does not count as deleted: once the folder opens, it is shown there.
+    #[test]
+    fn a_folder_that_costs_the_line_is_left_in_peace() {
+        let a = quick(50, server(0));
+        a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w1", 0, 0, "") }));
+        a.until("the letter", |a| a.find("w1").is_some());
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "down" }));
+        a.store.act(Action::Archive, &[a.id("w1")]).unwrap();
+        assert_eq!(a.server.call(json!({ "op": "shift", "path": "INBOX", "has": "<w1@x>", "to": "Work" })), true);
+        a.server.call(json!({ "op": "refuse", "command": "(SELECT|EXAMINE) \"?Work", "answer": "CUT ALWAYS" }));
+        let mut events = a.store.subscribe();
+        a.server.call(json!({ "op": "gate", "what": "imap", "mode": "ok" }));
+        let end = Instant::now() + Duration::from_secs(40);
+        while !a.clean() { assert!(Instant::now() < end, "it waits for ever"); std::thread::sleep(ms(50)); }
+        assert_eq!(refusals(|| events.try_recv().ok()), ["The mail server did not accept a change to 1 message: the folder “Work” could not be read"]);
+        // By now it rests for 16 times as long as at first, which is 4.8 seconds here.
+        let (before, begin, mut bad) = (lines(&a), Instant::now(), 0);
+        while begin.elapsed() < Duration::from_secs(10) { bad += usize::from(a.status() != AccountStatus::Ok); std::thread::sleep(ms(50)); }
+        let more = lines(&a) - before;
+        assert!(more <= 5 && bad < 40, "{more} new lines in 10 seconds, trouble {bad} times of 200");
+        a.server.call(json!({ "op": "refuse" }));
+        a.until("the letter again", |a| a.within("Work").len() == 1);
     }
     /// A letter is in a folder that the server does not open any more, or that costs the line each time, and something is done with it here. That does not wait for ever: it
     /// is taken back, and the person is told which folder it was. New mail comes in meanwhile.
@@ -4073,7 +4245,7 @@ mod walk {
     /// With Proton another app takes a letter out of the inbox and leaves it under a label only, while a change made here still waits. It is found there and shown (seed 8000052).
     #[test]
     fn what_is_only_under_a_label_now_is_found_there() {
-        let a = App::new(server(2));
+        let a = quick(250, server(2));
         a.server.call(json!({ "op": "append", "path": "INBOX", "raw": letter("w1", 0, 2, ""), "date": date(1.0) }));
         a.again(); a.again();
         let id = a.view(View::Inbox)[0].id;
@@ -4156,7 +4328,7 @@ mod walk {
         alone: bool, /// With the scenes that go wrong more often, and how many folders another app has made.
         rough: bool, new: usize, again: bool, erased: BTreeMap<String, i64>, /// Which are old, all copies seen so far with their mark, which of them may go now, which were ever chosen, saved or touched by another app, and are gone.
         old: usize, /// For what was added later, so that the steps of a seed stay what they were.
-        more: Dice, both: Dice, extra: bool, seen: BTreeMap<String, String>, may: BTreeSet<String>, ever: BTreeSet<String>, saved: BTreeSet<String>, touched: BTreeSet<String>, gone: BTreeSet<String>, /// Chosen, but nobody can say which one of these it was.
+        more: Dice, both: Dice, falls: Dice, extra: bool, seen: BTreeMap<String, String>, may: BTreeSet<String>, ever: BTreeSet<String>, saved: BTreeSet<String>, touched: BTreeSet<String>, gone: BTreeSet<String>, /// Chosen, but nobody can say which one of these it was.
         any: Vec<String>, absent: Option<String>, known: BTreeMap<i64, String>, /// Those that were in two places, as after a copy whose answer got lost.
         doubled: BTreeSet<(String, String)>, /// Said once that it may be there twice, and so often it was deleted since and is still there.
         twice: BTreeMap<String, usize>, chosen: Vec<Chosen>, untold: Vec<(usize, usize)>, /// Told, when, and not yet known of which.
@@ -4247,6 +4419,9 @@ mod walk {
                         // Known by its id alone, and one like it is outside the bins: this may be the other one, so neither may go.
                         let vague = self.rough && self.kind != 3 && self.a.store.dirty(self.a.account).unwrap().iter().any(|d| d.id == id && (d.traced || d.uid.is_none())) && copies.all.iter().any(|x| x.0 != *o && is(&x.2, &mark) && !x.1.iter().any(|b| is_bin(b)));
                         if vague { self.say(format!("{o} must stay")); } else if copies.all.iter().find(|x| x.0 == *o).is_some_and(|x| only_binned(&x.1) || waiting && self.absent.as_ref() != Some(o)) { self.may.insert(o.clone()); self.saved.remove(o); }
+                        // That one has gone already, and the person was told that it may not have, so it was still shown. What is meant now is what is in the bin, and that is another
+                        // one just like it (seed 200002183). Chosen once only, nothing of this holds, see `chosen_once_only_one_goes`.
+                        else if self.kind != 3 && copies.all.iter().all(|x| x.0 != *o) && all.iter().any(|x| only_binned(&x.1)) { self.any.push(mark.clone()); }
                     }
                     None => if waiting && self.away.as_ref() != Some(&mark) || copies.all.iter().any(|x| is(&x.2, &mark) && only_binned(&x.1)) { self.any.push(mark.clone()); }
                 }
@@ -4293,6 +4468,11 @@ mod walk {
             let own: String = serde_json::from_value(self.call(json!({ "op": if self.kind == 3 { "jmapShifted" } else { "shifted" } }))).unwrap();
             self.touched.insert(own.clone());
             if to != self.trash() { self.may.remove(&own); self.saved.insert(own.clone()); } else { self.saved.remove(&own); if self.ever.contains(&own) { self.may.insert(own.clone()); } }
+            // One that had to stay because one like it was outside the bins may go once that is in the bin too, if it still waits. Then one of them is left (seed 41009).
+            if to == self.trash() {
+                let same: Vec<(String, Vec<String>)> = self.copies().all.into_iter().filter(|x| is(&x.2, m)).map(|x| (x.0, x.1)).collect();
+                if same.iter().all(|x| x.1.iter().any(|b| is_bin(b))) { for x in &same { if self.chosen.iter().any(|c| c.open && c.own.as_ref() == Some(&x.0)) && !self.saved.contains(&x.0) { self.may.insert(x.0.clone()); } } }
+            }
             self.say(format!("that was {own}"));
             self.moved = Some(own);
             // Thrown away there is not saved, and what was saved before is not saved twice, also when the person has thrown it into the junk in between.
@@ -4459,6 +4639,8 @@ mod walk {
             self.erase(&ids);
             // Another app had erased the chosen one just before, so there was nothing left to do, and nothing to tell (seeds 26131, 31499 and 35159).
             let gone = self.chosen.last().is_some_and(|c| c.mark == mark && c.own.as_ref().is_some_and(|o| self.gone.contains(o)));
+            // Nor is that one counted among those that are still there at the end (seed 66068).
+            if gone { self.count.get_mut(&mark).unwrap().asked -= 1; }
             // Another letter with the same subject may be the one that was in the bin.
             let asked = matches!(&ids[..], [id] if self.a.store.message(*id).unwrap().is_some_and(|m| m.role == Role::Gone && m.text.contains(&mark)));
             if ours.is_some() { self.call(json!({ "op": "jmapSet", "set": { "hold": null } })); }
@@ -4499,6 +4681,28 @@ mod walk {
             if self.a.store.message(m.id).unwrap().is_none() { return Err(format!("{mark} is in a folder that cannot be read, and Ugot has forgotten it")); }
             self.calm();
             self.a.again();
+            self.look()
+        }
+        /// New mail is in a healthy folder, and the line drops several times when that is opened, looked through or read. Then the line is good, and all of it has to come in soon.
+        fn falling(&mut self) -> Result<(), String> {
+            let path = self.work();
+            if self.down || self.steps.iter().any(|s| *s == format!("{path} stays shut")) { return Ok(()); }
+            self.calm();
+            let mut marks = vec![];
+            for _ in 0..1 + self.falls.next(3) {
+                let n = self.all.len();
+                marks.push(format!("mark{n}x"));
+                self.put(path, Sent { id: Some(100 + n), subject: format!("Falling {n}"), date: date(1.0), mark: format!("mark{n}x") });
+            }
+            let (command, within) = [(format!("(SELECT|EXAMINE) \"?{path}"), None), (format!("STATUS \"?{path}"), None), ("UID SEARCH".into(), Some(path)), ("UID FETCH".into(), Some(path))][self.falls.next(4)].clone();
+            let (answer, n) = (["CUT ALWAYS", "CUT AFTER ALWAYS"][self.falls.next(2)], 2 + self.falls.next(5) as u64);
+            self.say(format!("{marks:?} in {path}, {answer} {command}, {n} lines"));
+            self.call(json!({ "op": "refuse", "command": command, "path": within, "answer": answer }));
+            let before = lines(&self.a);
+            asking(&self.a, 3, |a| lines(a) >= before + n);
+            self.calm();
+            self.say("the line is good");
+            if !asking(&self.a, 12, |a| { let all = everywhere(a); marks.iter().all(|k| all.iter().any(|m| m.text.contains(k.as_str()))) }) { return Err(format!("{marks:?} in {path}, and the line is good, but Ugot does not show all of it")); }
             self.look()
         }
         /// A folder that another app has made just now.
@@ -4725,7 +4929,7 @@ mod walk {
         let account = block_on(engine.add_account(login("testpass", if kind == 3 { server.jmap_settings() } else { server.settings() }))).unwrap().id;
         let a = App { engine, store, secrets, account, server: server.clone() };
         a.until("the first sync", |a| a.status() == AccountStatus::Ok);
-        let mut w = Walk { a, d: Dice(seed), kind, all: BTreeMap::new(), count: BTreeMap::new(), steps: vec![], events, told: 0, copied: 0, twice: BTreeMap::new(), down: false, away: None, undo: None, alone: (seed / DEALT) % 5 == 1 || number("UGOT_ALONE").is_some(), rough: !ONCE_WRONG.contains(&seed) && !WRONG_LATER.contains(&seed) && number("UGOT_OLD").is_none(), new: 0, again: false, erased: BTreeMap::new(), old: if ONCE_WRONG.contains(&seed) { 4 } else { line.next(8) }, more: Dice(seed ^ 0x5EED), both: Dice(seed ^ 0x1ABE1), extra: number("UGOT_MORE") != Some(0), seen: BTreeMap::new(), may: BTreeSet::new(), ever: BTreeSet::new(), saved: BTreeSet::new(), touched: BTreeSet::new(), gone: BTreeSet::new(), any: vec![], absent: None, moved: None, known: BTreeMap::new(), doubled: BTreeSet::new(), chosen: vec![], untold: vec![], spare: vec![], looks: 0, tally };
+        let mut w = Walk { a, d: Dice(seed), kind, all: BTreeMap::new(), count: BTreeMap::new(), steps: vec![], events, told: 0, copied: 0, twice: BTreeMap::new(), down: false, away: None, undo: None, alone: (seed / DEALT) % 5 == 1 || number("UGOT_ALONE").is_some(), rough: !ONCE_WRONG.contains(&seed) && !WRONG_LATER.contains(&seed) && number("UGOT_OLD").is_none(), new: 0, again: false, erased: BTreeMap::new(), old: if ONCE_WRONG.contains(&seed) { 4 } else { line.next(8) }, more: Dice(seed ^ 0x5EED), both: Dice(seed ^ 0x1ABE1), falls: Dice(seed ^ 0xFA115), extra: number("UGOT_MORE") != Some(0), seen: BTreeMap::new(), may: BTreeSet::new(), ever: BTreeSet::new(), saved: BTreeSet::new(), touched: BTreeSet::new(), gone: BTreeSet::new(), any: vec![], absent: None, moved: None, known: BTreeMap::new(), doubled: BTreeSet::new(), chosen: vec![], untold: vec![], spare: vec![], looks: 0, tally };
         for i in 0..4 { let m = Sent { id: (kind == 2 || i != 3).then_some(i), subject: format!("Letter {i}"), date: date(1.0 + i as f64 + if i == w.old { 960.0 } else { 0.0 }), mark: format!("mark{i}x") }; let inbox = w.inbox(); w.put(inbox, m); }
         w.a.until("the first mail", |a| { a.again(); a.view(View::Inbox).len() == 4 });
         w.see();
@@ -4735,7 +4939,10 @@ mod walk {
     }
     fn walk(server: &Arc<Fixture>, seed: u64, kind: usize, tally: &mut Tally) -> Result<(), String> {
         let (mut w, slow, again) = begin(server, seed, kind, tally);
-        let r = (0..STEPS).try_for_each(|_| {
+        // UGOT_MORE=2 plays as before this.
+        let fall = (w.rough && !w.alone && w.extra && kind < 3 && number("UGOT_MORE").is_none() && w.falls.one_in(3)).then(|| w.falls.next(STEPS));
+        let r = (0..STEPS).try_for_each(|n| {
+            if Some(n) == fall { w.falling()?; }
             // Of seeds from before there were scenes each step stays what it was, see `UGOT_OLD`.
             if w.rough && !w.alone && w.d.one_in(4) { w.scene()?; } else { w.step(); }
             // Sometimes the next thing happens before the server has heard of this one.
@@ -4799,6 +5006,47 @@ mod walk {
         w.a.until("the second time", |a| { a.engine.sync_now(); a.clean() });
         let r = w.end();
         assert!(r.is_ok() && w.told == 1, "{r:?}\n{:#?}\n{:#?}", w.steps, w.story());
+    }
+    /// The server erases what was chosen, and the answer gets lost. Then another app puts one that is just the same into the bin. Chosen once, only the first goes, also when a folder
+    /// was shut meanwhile and the person is told. Chosen again after that, the second goes as well (seed 200002183). The walk sees the difference.
+    #[test]
+    fn chosen_once_only_one_goes() {
+        for kind in [0, 1, 2, 4] { for (shut, again) in [(false, false), (true, false), (true, true)] {
+            let (server, mut tally, what) = (Arc::new(server(kind)), Tally::default(), format!("{}, shut {shut}, again {again}", KINDS[kind]));
+            let mut w = begin(&server, 0, kind, &mut tally).0;
+            let t = w.view(View::Inbox).into_iter().find(|t| t.subject == "Letter 1").unwrap();
+            let id = w.a.messages(t.id)[0].id;
+            w.act("trash", Action::Trash, &t);
+            w.a.until("the bin", |a| { a.engine.sync_now(); a.clean() });
+            let cuts = w.call(json!({ "op": "cuts" }));
+            w.call(json!({ "op": "refuse", "command": "UID EXPUNGE", "answer": "CUT AFTER DOWN" }));
+            w.erase(&[id]);
+            w.a.until("the cut", |a| a.server.call(json!({ "op": "cuts" })) != cuts);
+            w.down = true;
+            let archive = w.archive();
+            if shut { w.call(json!({ "op": "close", "path": archive })); }
+            let trash = w.trash();
+            if !shut { w.twin(Some("mark1x".into()), trash, true); }
+            w.gate(false);
+            w.a.until("the first time", |a| { a.engine.sync_now(); a.clean() });
+            if shut {
+                w.look().unwrap();
+                w.twin(Some("mark1x".into()), trash, true);
+                w.call(json!({ "op": "close" }));
+                // With Gmail the closed folder is where everything is, so the letter is known to have gone.
+                let there = w.a.store.discarded(View::Trash, None, None).unwrap().0;
+                if again && there == [id] { w.erase(&[id]); w.a.until("the second time", |a| { a.engine.sync_now(); a.clean() }); }
+                for _ in 0..3 { w.a.again(); }
+                let left = w.copies().all.iter().filter(|x| is(&x.2, "mark1x")).count();
+                if !again { assert_eq!(left, 1, "{what}: {:#?}", w.story()); }
+            } else { for _ in 0..3 { w.a.again(); } assert_eq!(w.copies().all.iter().filter(|x| is(&x.2, "mark1x")).count(), 1, "{what}: {:#?}", w.story()); }
+            w.look().unwrap_or_else(|e| panic!("{what}: {e}\n{:#?}", w.story()));
+            if again { continue; }
+            // Were the second to go now, the walk would say so.
+            w.call(json!({ "op": "delete", "path": trash, "id": "<w1@x>" }));
+            let e = w.look().unwrap_err();
+            assert!(e.contains("nobody chose it"), "{what}: {e}");
+        } }
     }
     /// Two copies are the same in everything. The person throws the letter away, and another app is faster with the one that Ugot shows, so Ugot takes the other
     /// one to the bin and shows that. Deleted for good, that one goes, also when the other app then takes the first out again. The walk had not noticed the change (seed 240).
@@ -5389,10 +5637,30 @@ fn jmap_when_another_app_erased_the_chosen_one_the_person_hears_of_the_other() {
     a.server.call(json!({ "op": "jmapGone", "id": ours }));
     assert_eq!(a.store.purge(&a.store.discarded(View::Trash, None, Some(&[t])).unwrap().0).unwrap(), 1);
     a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "ok" }));
+    // What was done here while the line was down has used up the short pauses.
+    a.engine.sync_now();
     a.settled("the end");
     assert_eq!((copies().len(), a.find("Lunch").is_some()), (1, true));
     let told = refusals(|| events.try_recv().ok());
     assert_eq!(told.len(), 1, "{told:?}");
+}
+/// Two different letters have one id, and the second is in the bin and in the inbox as well. Everything is read anew. Each row still knows what it is called on the server, or
+/// it would be deleted here only, without a word (seed 55472).
+#[test]
+fn jmap_what_is_shown_has_a_name_on_the_server() {
+    let a = App::jmap(Fixture::jmap(&[]));
+    let raw = |text: &str| ana("p1", "Lunch", 1.0).body(text).raw();
+    a.server.call(json!({ "op": "jmapAdd", "raw": raw("one") }));
+    a.again();
+    a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "down" }));
+    a.server.call(json!({ "op": "jmapAdd", "raw": raw("two"), "to": "Trash" }));
+    assert_eq!(a.server.call(json!({ "op": "jmapShift", "from": "Trash", "has": "two", "to": "Inbox", "both": true })), true);
+    a.server.call(json!({ "op": "jmapSet", "set": { "forget": true } }));
+    a.server.call(json!({ "op": "gate", "what": "jmap", "mode": "ok" }));
+    a.again(); a.again();
+    let all: Vec<Message> = [View::Inbox, View::Trash].into_iter().flat_map(|v| a.view(v)).flat_map(|t| a.messages(t.id)).collect();
+    assert!(!all.is_empty());
+    for m in all { assert!(!a.store.remote_of(m.id).unwrap().is_empty(), "{} has no name there", m.text); }
 }
 /// Another app puts a second copy right into the bin and erases the one that Ugot goes by. The letter is still in the bin, so it is shown there, and
 /// if the person was just deleting it for good, they hear that it is not gone.

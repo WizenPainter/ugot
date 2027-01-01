@@ -2840,6 +2840,7 @@
  "{n} more messages to guests are in your drafts": "ゲストへのメッセージがほかに{n}件、下書きにあります",
  "{n} more on the server of {name}": "{name}のサーバーにあと{n}件",
  "{n} new messages": "新着メール{n}件",
+ "{n} notices about your mail": "メールに関するお知らせ{n}件",
  "{n} private ones are only “Busy”": "非公開の{n}件は「予定あり」とだけ表示",
  "{n} repeat in a way that Ugot cannot work out to the end, so later times are missing": "{n}件はUgotでは最後まで計算できない繰り返し方のため、後の日時がありません",
  "{n} runs on {}. Your mail does not leave it.": "{n}は{}で動作します。メールが外部に送られることはありません。",
